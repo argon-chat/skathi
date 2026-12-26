@@ -72,9 +72,7 @@ impl Drawings {
         if !self.images.is_empty() {
             let pages = self.image_pages.upgrade();
             let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
-                let mut pages = pages.lock();
-                pages.purge();
-                pages.pages().map(|page| page.id).collect()
+                pages.lock().pages().map(|page| page.id).collect()
             });
             self.images.retain(|id, _| live.contains(id));
         }
@@ -97,6 +95,14 @@ impl Encoding<'_> {
         let scene = self.scene;
         let mut written = Vec::new();
         let mut copied = 0;
+        for painted in &scene.vn_drawings {
+            self.meet_images(&painted.images);
+            let synced = &mut self.drawings.images_synced;
+            painted.drawing.lock().follow_pictures(painted, synced);
+        }
+        if let Some(painted) = scene.vn_drawings.first() {
+            self.sync_images(&painted.images, &mut written)?;
+        }
         for painted in &scene.vn_drawings {
             let mut state = painted.drawing.lock();
             let mut copy = (self.drawings.copies)
@@ -124,9 +130,6 @@ impl Encoding<'_> {
                     continue;
                 }
                 self.sync_atlas(&mut painted.glyphs.lock(), &mut written)?;
-                if self.sync_images(&painted.images, &mut written)? {
-                    state.put_off();
-                }
             } else {
                 state.put_off();
             }
@@ -299,18 +302,21 @@ impl Encoding<'_> {
         Ok(())
     }
 
-    /// Brings the textures of images up to date. Says whether some are left for the next frame.
-    fn sync_images(
-        &mut self,
-        pages: &Arc<Mutex<VnImagePages>>,
-        written: &mut Vec<ID3D12Resource>,
-    ) -> Result<bool> {
-        let mut own = pages.lock();
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
         if self.drawings.image_pages.as_ptr() != Arc::as_ptr(pages) {
             self.drawings.image_pages = Arc::downgrade(pages);
             self.drawings.images.clear();
             self.drawings.images_synced = 0;
         }
+    }
+
+    /// Copies what this frame has to of the images.
+    fn sync_images(
+        &mut self,
+        pages: &Arc<Mutex<VnImagePages>>,
+        written: &mut Vec<ID3D12Resource>,
+    ) -> Result<()> {
+        let mut own = pages.lock();
         let mut writable = Vec::new();
         for page in own.pages() {
             if self.drawings.images.contains_key(&page.id) {
@@ -331,8 +337,7 @@ impl Encoding<'_> {
             };
             self.drawings.images.insert(page.id, texture);
         }
-        let mut synced = self.drawings.images_synced;
-        let more = own.take_changes(&mut synced, |rows| {
+        own.take_changes(|rows| {
             let texture = self.drawings.images.get(&rows.page).cloned();
             let texture = texture.context("D3D12 image texture missing")?;
             if !writable.contains(&rows.page) {
@@ -347,9 +352,7 @@ impl Encoding<'_> {
                 writable.push(rows.page);
             }
             self.copy_rows(&texture, rows.level, rows.rect, rows.bytes, rows.pitch)
-        });
-        self.drawings.images_synced = synced;
-        more
+        })
     }
 
     pub(super) fn drawing(&mut self, index: usize) -> Result<()> {

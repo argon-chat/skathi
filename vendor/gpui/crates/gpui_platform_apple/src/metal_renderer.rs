@@ -3133,7 +3133,7 @@ mod tests {
     #[test]
     #[ignore = "installs the process-wide Metal shader set, run on its own"]
     fn metal_drawings_match_the_page() -> Result<()> {
-        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        use gpui::shader_fixture::drawing::{check_largest, check_strokes, frame, pairs, strokes};
         let bytes = std::fs::read(gpui::shader_fixture::generated("macos.skrs"))
             .context("reading macos.skrs")?;
         gpui::set_render_shaders(gpui::RenderShaderSet::for_host(bytes)?)?;
@@ -3152,7 +3152,11 @@ mod tests {
             pair.check(page.as_raw(), drawing.as_raw())?;
         }
         let scene = strokes(renderer.sprite_atlas.as_ref())?;
-        check_strokes(renderer.render_scene_to_image(&scene, frame())?.as_raw())
+        check_strokes(renderer.render_scene_to_image(&scene, frame())?.as_raw())?;
+        let atlas = renderer.sprite_atlas.clone();
+        check_largest(atlas.as_ref(), |scene| {
+            Ok(renderer.render_scene_to_image(scene, frame())?.into_raw())
+        })
     }
 
     #[cfg(target_os = "macos")]

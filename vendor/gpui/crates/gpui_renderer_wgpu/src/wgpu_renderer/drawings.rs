@@ -247,26 +247,27 @@ impl Drawings {
         }
         let pages = self.image_pages.upgrade();
         let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
-            let mut pages = pages.lock();
-            pages.purge();
-            pages.pages().map(|page| page.id).collect()
+            pages.lock().pages().map(|page| page.id).collect()
         });
         self.images.retain(|id, _| live.contains(id));
     }
 
-    /// Brings the textures of images up to date. Says whether some are left for the next frame.
-    fn sync_images(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pages: &Arc<Mutex<VnImagePages>>,
-    ) -> bool {
-        let mut own = pages.lock();
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
         if self.image_pages.as_ptr() != Arc::as_ptr(pages) {
             self.image_pages = Arc::downgrade(pages);
             self.images.clear();
             self.images_synced = 0;
         }
+    }
+
+    /// Copies what this frame has to of the images.
+    fn sync_images(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pages: &Arc<Mutex<VnImagePages>>,
+    ) {
+        let mut own = pages.lock();
         for page in own.pages() {
             self.images.entry(page.id).or_insert_with(|| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -289,7 +290,7 @@ impl Drawings {
             });
         }
         let images = &self.images;
-        let more = own.take_changes(&mut self.images_synced, |rows| {
+        let done = own.take_changes(|rows| {
             let Some(image) = images.get(&rows.page) else {
                 return Ok(());
             };
@@ -315,7 +316,7 @@ impl Drawings {
             );
             Ok::<_, std::convert::Infallible>(())
         });
-        more.unwrap_or_else(|never| match never {})
+        done.unwrap_or_else(|never| match never {})
     }
 }
 
@@ -338,8 +339,18 @@ impl WgpuRendererCore {
             return;
         }
         if self.vn_drawing_pipeline().is_none() {
+            for painted in &scene.vn_drawings {
+                painted.drawing.lock().give_up();
+            }
             return;
         }
+        for painted in &scene.vn_drawings {
+            drawings.meet_images(&painted.images);
+            let synced = &mut drawings.images_synced;
+            painted.drawing.lock().follow_pictures(painted, synced);
+        }
+        let (device, queue) = (&*self.resources.device, &*self.resources.queue);
+        drawings.sync_images(device, queue, &scene.vn_drawings[0].images);
         for painted in &scene.vn_drawings {
             let ready = self
                 .sync_drawing(&mut drawings, painted)
@@ -424,9 +435,6 @@ impl WgpuRendererCore {
         });
 
         let glyphs = drawings.sync_atlas(device, queue, &mut painted.glyphs.lock());
-        if drawings.sync_images(device, queue, &painted.images) {
-            state.put_off();
-        }
         drawings.shared(device);
         let shared = drawings
             .shared

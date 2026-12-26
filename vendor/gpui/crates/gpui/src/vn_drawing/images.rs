@@ -1,9 +1,10 @@
 use super::{VnDrawTexture, VnDrawingState, VnPaintedDrawing, record};
-use crate::support::collections::FxHashMap;
+use crate::support::collections::{FxHashMap, FxHashSet};
 use etagere::{AllocId, AllocatorOptions, BucketedAtlasAllocator, size2};
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 use std::{
     borrow::Cow,
+    collections::VecDeque,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -20,7 +21,7 @@ pub const VN_IMAGE_SIDE: u32 = 8192;
 const PAGE_SIDES: [u32; 3] = [512, 1024, 2048];
 /// Images with a longer side have a page of their own.
 const SHARED_SIDE: u32 = 1024;
-/// The pixels copied to the GPU for one frame; an image larger than that is copied alone.
+/// The pixels copied to the GPU for one frame at most, besides those of smaller levels.
 const FRAME_BYTES: u64 = 4 << 20;
 /// Changes of an image that are kept apart. A copy that is further behind gets all of it.
 const MAX_CHANGES: usize = 16;
@@ -53,6 +54,28 @@ struct Content {
     pixels: Vec<u8>,
     /// What changed, with the version that brought it.
     changes: Vec<(u64, [u32; 4])>,
+    /// A copy older than this version lacks more than `changes` say.
+    known_from: u64,
+}
+
+impl Content {
+    fn note(&mut self, version: u64, rect: [u32; 4]) {
+        self.changes.retain(|(_, older)| !covers(rect, *older));
+        if self.changes.len() == MAX_CHANGES {
+            self.known_from = self.changes.remove(0).0;
+        }
+        self.changes.push((version, rect));
+    }
+}
+
+fn covers(outer: [u32; 4], inner: [u32; 4]) -> bool {
+    (0..2).all(|axis| {
+        outer[axis] <= inner[axis] && outer[axis] + outer[axis + 2] >= inner[axis] + inner[axis + 2]
+    })
+}
+
+fn area([_, _, width, height]: [u32; 4]) -> u64 {
+    u64::from(width) * u64::from(height)
 }
 
 impl std::fmt::Debug for VnImage {
@@ -94,6 +117,7 @@ impl VnImage {
             content: Mutex::new(Content {
                 pixels,
                 changes: Vec::new(),
+                known_from: 0,
             }),
         })
     }
@@ -103,15 +127,16 @@ impl VnImage {
         self.size
     }
 
-    /// Replaces all pixels.
-    pub fn replace(&self, mut pixels: Vec<u8>) {
+    /// Replaces all pixels. Says whether it still has any.
+    pub fn replace(&self, mut pixels: Vec<u8>) -> bool {
         debug_assert_eq!(pixels.len(), byte_len(self.size));
         premultiply(&mut pixels);
-        self.change([0, 0, self.size[0], self.size[1]], |own| *own = pixels);
+        self.change([0, 0, self.size[0], self.size[1]], |own| *own = pixels)
     }
 
-    /// Replaces the pixels of `rect` (origin, then size), which lies within the image.
-    pub fn write(&self, rect: [u32; 4], pixels: &[u8]) {
+    /// Replaces the pixels of `rect` (origin, then size), which lies within the image. Says whether
+    /// it still has any.
+    pub fn write(&self, rect: [u32; 4], pixels: &[u8]) -> bool {
         let [x, y, width, height] = rect;
         debug_assert_eq!(pixels.len(), byte_len([width, height]));
         let stride = self.size[0] as usize * 4;
@@ -123,23 +148,52 @@ impl VnImage {
                 to.copy_from_slice(from);
                 premultiply(to);
             }
-        });
+        })
     }
 
-    fn change(&self, rect: [u32; 4], write: impl FnOnce(&mut Vec<u8>)) {
+    fn change(&self, rect: [u32; 4], write: impl FnOnce(&mut Vec<u8>)) -> bool {
         let mut content = self.content.lock();
         if self.is_released() {
-            return;
+            return false;
         }
         write(&mut content.pixels);
         let version = self.version.load(Ordering::Relaxed) + 1;
-        if content.changes.len() == MAX_CHANGES {
-            content.changes.remove(0);
-        }
-        content.changes.push((version, rect));
+        content.note(version, rect);
         self.version.store(version, Ordering::Release);
         drop(content);
         note_change();
+        true
+    }
+
+    /// The version it has, and what a copy with version `had` lacks of it, in whole texels of the
+    /// smallest level.
+    fn newer_than(&self, had: Option<u64>) -> (u64, Vec<[u32; 4]>) {
+        let content = self.content.lock();
+        let version = self.version.load(Ordering::Acquire);
+        let [width, height] = self.size;
+        let Some(had) = had.filter(|had| *had >= content.known_from) else {
+            return (version, vec![[0, 0, width, height]]);
+        };
+        let new = content.changes.iter().filter(|(v, _)| *v > had);
+        let rects = new.map(|(_, [x, y, w, h])| {
+            let [left, top] = [x, y].map(|v| v / ALIGN * ALIGN);
+            let right = (x + w).next_multiple_of(ALIGN).min(width);
+            let bottom = (y + h).next_multiple_of(ALIGN).min(height);
+            [left, top, right - left, bottom - top]
+        });
+        let rects: Vec<_> = rects.collect();
+        let around = rects.iter().copied().reduce(|a, b| {
+            let [x, y] = [a[0].min(b[0]), a[1].min(b[1])];
+            let right = (a[0] + a[2]).max(b[0] + b[2]);
+            let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+            [x, y, right - x, bottom - y]
+        });
+        match around {
+            Some(around) if rects.iter().map(|r| area(*r)).sum::<u64>() >= area(around) => {
+                (version, vec![around])
+            }
+            _ => (version, rects),
+        }
     }
 
     /// Gives its memory back. It shows nothing from the next frame on.
@@ -149,6 +203,7 @@ impl VnImage {
         *content = Content {
             pixels: Vec::new(),
             changes: Vec::new(),
+            known_from: 0,
         };
         drop(content);
         note_change();
@@ -192,6 +247,8 @@ struct Page {
     side: [u32; 2],
     /// Others may come to the image it was made for.
     shared: bool,
+    /// Its images are moving to others, and no new one comes.
+    closing: bool,
     allocator: BucketedAtlasAllocator,
 }
 
@@ -206,6 +263,7 @@ impl Page {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             side,
             shared,
+            closing: false,
             allocator: BucketedAtlasAllocator::with_options(size, &options),
         }
     }
@@ -217,14 +275,51 @@ impl Page {
     fn used(&self) -> u64 {
         self.allocator.allocated_space() as u64
     }
+
+    fn room(&mut self, size: [u32; 2]) -> Option<Room> {
+        let size = size2(size[0] as i32, size[1] as i32);
+        let alloc = self.allocator.allocate(size)?;
+        let min = alloc.rectangle.min;
+        Some(Room {
+            alloc: alloc.id,
+            place: Place {
+                page: self.id,
+                origin: [min.x as u32, min.y as u32],
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Room {
+    alloc: AllocId,
+    place: Place,
+}
+
+/// What is still to be copied to bring an image to `version`.
+struct Job {
+    version: u64,
+    rects: Vec<[u32; 4]>,
+    /// The rows of the last of them that are planned.
+    rows: u32,
 }
 
 struct Tile {
     image: Weak<VnImage>,
-    alloc: AllocId,
-    place: Place,
-    /// The version of the image the texture has, 0 for none.
-    synced: u64,
+    room: Room,
+    /// The version of the image `room` holds, or will once the plan is copied.
+    ready: Option<u64>,
+    /// Where it goes, once all of it is copied there.
+    moving: Option<Room>,
+    job: Option<Job>,
+    /// In which of the queues it waits.
+    queued: [bool; 2],
+}
+
+impl Tile {
+    fn has_work(&self, version: u64) -> bool {
+        self.moving.is_some() || self.ready != Some(version)
+    }
 }
 
 /// A page as a renderer makes it: a texture of RGBA with premultiplied alpha.
@@ -250,20 +345,33 @@ pub struct VnImageRows<'a> {
     pub pitch: u32,
 }
 
+/// A rectangle of an image to be copied for the frame that is being prepared.
+struct Planned {
+    image: u64,
+    place: Place,
+    rect: [u32; 4],
+}
+
 /// Which textures hold the images of one window's drawings, and what has to be copied into them.
+///
+/// A frame copies [`FRAME_BYTES`] at most, so a large image comes in bands. It is shown once all of
+/// it is there, and one that moves is shown where it was until then.
 #[derive(Default)]
 pub struct VnImagePages {
     pages: Vec<Page>,
     tiles: FxHashMap<u64, Tile>,
     max_side: u32,
-    /// The images to copy for the next frame, with the version their texture had.
-    queue: Vec<(Weak<VnImage>, u64)>,
-    queued: u64,
-    /// Images are left for a later frame.
-    waiting: bool,
+    /// The images with something to copy, those in sight first. One that is served goes to the
+    /// back, so that an image that always changes keeps none waiting.
+    queues: [VecDeque<u64>; 2],
+    plan: Vec<Planned>,
+    planned: u64,
+    /// The rooms images left. A drawing prepared before may still name them in this frame.
+    retired: Vec<Room>,
     /// Another number whenever an image lies elsewhere or came to its place.
     moves: u64,
     changes: u64,
+    /// Which of the renderers that ask has the textures.
     epoch: u64,
 }
 
@@ -304,8 +412,12 @@ impl VnImagePages {
         self.pages().map(texels).sum::<u64>() * 4
     }
 
-    /// Takes the room of images that were dropped or released.
-    pub fn purge(&mut self) {
+    /// Takes the room of images that were dropped or released. Only before the drawings of a frame
+    /// are prepared: they must not name a page that is gone.
+    pub(crate) fn purge(&mut self) {
+        for room in std::mem::take(&mut self.retired) {
+            self.free(room);
+        }
         let changes = vn_image_changes();
         if std::mem::replace(&mut self.changes, changes) == changes {
             return;
@@ -330,67 +442,180 @@ impl VnImagePages {
             return;
         };
         self.moves += 1;
-        let at = self.pages.iter().position(|p| p.id == tile.place.page);
+        self.plan.retain(|planned| planned.image != id);
+        self.free(tile.room);
+        if let Some(room) = tile.moving {
+            self.free(room);
+        }
+    }
+
+    fn free(&mut self, room: Room) {
+        let at = self.pages.iter().position(|p| p.id == room.place.page);
         let Some(at) = at else { return };
         let page = &mut self.pages[at];
-        page.allocator.deallocate(tile.alloc);
+        page.allocator.deallocate(room.alloc);
         if page.allocator.is_empty() {
             self.pages.remove(at);
         }
     }
 
-    /// Empties the page with the least on it when the others have room for that to spare: its images
-    /// get new places as they are asked for.
+    /// Has the images of the page with the least on it move, when the others have room for that to
+    /// spare.
     fn join_pages(&mut self) {
         let shared = || self.pages.iter().filter(|page| page.shared);
         let Some(least) = shared().min_by_key(|page| page.used()) else {
             return;
         };
-        let (id, used) = (least.id, least.used());
+        let (from, used) = (least.id, least.used());
         let room: u64 = shared()
-            .filter(|page| page.id != id)
+            .filter(|page| page.id != from)
             .map(|page| page.area() - page.used())
             .sum();
-        if used * 4 > FRAME_BYTES || used * 4 > least.area() || used * 4 > room {
+        let closing = shared().any(|page| page.closing);
+        if closing || used * 4 > FRAME_BYTES || used * 4 > least.area() || used * 4 > room {
             return;
         }
-        let there = self.tiles.iter().filter(|(_, t)| t.place.page == id);
-        let there: Vec<u64> = there.map(|(image, _)| *image).collect();
-        for image in there {
-            self.remove(image);
+        let there = self.tiles.iter().filter(|(_, t)| t.room.place.page == from);
+        let there: Vec<(u64, [u32; 2])> = there
+            .filter_map(|(id, tile)| Some((*id, tile.image.upgrade()?.size)))
+            .collect();
+        let mut rooms = Vec::new();
+        for (id, size) in &there {
+            let size = size.map(|side| side.next_multiple_of(ALIGN));
+            let others = self.pages.iter_mut();
+            let room = (others.filter(|page| page.shared && page.id != from))
+                .find_map(|page| page.room(size));
+            match room {
+                Some(room) => rooms.push((*id, room)),
+                None => {
+                    rooms.into_iter().for_each(|(_, room)| self.free(room));
+                    return;
+                }
+            }
+        }
+        for (id, room) in rooms {
+            self.plan.retain(|planned| planned.image != id);
+            if let Some(tile) = self.tiles.get_mut(&id) {
+                tile.moving = Some(room);
+                tile.job = None;
+                if !std::mem::replace(&mut tile.queued[1], true) {
+                    self.queues[1].push_back(id);
+                }
+            }
+        }
+        if let Some(page) = self.pages.iter_mut().find(|page| page.id == from) {
+            page.closing = true;
+        }
+        self.moves += 1;
+    }
+
+    /// Asks for the newest version of an image to be copied.
+    fn request(&mut self, image: &Arc<VnImage>, in_sight: bool) {
+        if image.is_released() {
+            return;
+        }
+        if !self.tiles.contains_key(&image.id) {
+            let Some(tile) = self.new_tile(image) else {
+                return;
+            };
+            self.tiles.insert(image.id, tile);
+        }
+        let Some(tile) = self.tiles.get_mut(&image.id) else {
+            return;
+        };
+        let queue = usize::from(!in_sight);
+        let waits = tile.queued[0] || tile.queued[queue];
+        if !waits && tile.has_work(image.version.load(Ordering::Acquire)) {
+            tile.queued[queue] = true;
+            self.queues[queue].push_back(image.id);
         }
     }
 
-    /// The place of an image, once its texture has it. Copying it is planned if this frame has
-    /// time for that.
-    fn want(&mut self, image: &Arc<VnImage>) -> Option<Place> {
-        if image.is_released() {
-            return None;
-        }
-        if !self.tiles.contains_key(&image.id) {
-            let tile = self.new_tile(image)?;
-            self.tiles.insert(image.id, tile);
-        }
-        let tile = self.tiles.get_mut(&image.id)?;
-        let version = image.version.load(Ordering::Acquire);
-        if tile.synced != version {
-            let bytes = byte_len(image.size) as u64;
-            if self.queue.is_empty() || self.queued + bytes <= FRAME_BYTES {
-                self.queue.push((Arc::downgrade(image), tile.synced));
-                self.queued += bytes;
-                self.moves += u64::from(tile.synced == 0);
-                tile.synced = version;
-            } else {
-                self.waiting = true;
+    /// Plans what is copied for the coming frame, as far as its budget goes.
+    fn plan(&mut self) {
+        for queue in 0..self.queues.len() {
+            while let Some(id) = self.queues[queue].front().copied() {
+                if !self.serve(id) {
+                    return;
+                }
+                self.queues[queue].pop_front();
+                if let Some(tile) = self.tiles.get_mut(&id) {
+                    tile.queued[queue] = false;
+                }
             }
         }
-        (tile.synced != 0).then_some(tile.place)
+    }
+
+    /// Plans the copies of one image. Says whether the budget was enough for all of them.
+    fn serve(&mut self, id: u64) -> bool {
+        let Some(tile) = self.tiles.get_mut(&id) else {
+            return true;
+        };
+        let Some(image) = tile.image.upgrade().filter(|image| !image.is_released()) else {
+            return true;
+        };
+        if !tile.has_work(image.version.load(Ordering::Acquire)) {
+            return true;
+        }
+        let had = tile.ready.filter(|_| tile.moving.is_none());
+        let job = tile.job.get_or_insert_with(|| {
+            let (version, rects) = image.newer_than(had);
+            Job {
+                version,
+                rects,
+                rows: 0,
+            }
+        });
+        let place = tile.moving.unwrap_or(tile.room).place;
+        while let Some([x, y, width, height]) = job.rects.last().copied() {
+            let row = u64::from(width) * 4;
+            let room = (FRAME_BYTES.saturating_sub(self.planned) / row).min(u64::from(u32::MAX));
+            let left = height - job.rows;
+            // A band ends at a whole texel of every level.
+            let rows = match u64::from(left) <= room {
+                true => left,
+                false => room as u32 / ALIGN * ALIGN,
+            };
+            if rows == 0 {
+                return false;
+            }
+            self.plan.push(Planned {
+                image: id,
+                place,
+                rect: [x, y + job.rows, width, rows],
+            });
+            self.planned += row * u64::from(rows);
+            job.rows += rows;
+            if job.rows == height {
+                job.rects.pop();
+                job.rows = 0;
+            }
+        }
+        if tile.ready.is_none() || tile.moving.is_some() {
+            self.moves += 1;
+        }
+        tile.ready = Some(job.version);
+        tile.job = None;
+        if let Some(room) = tile.moving.take() {
+            self.retired.push(std::mem::replace(&mut tile.room, room));
+        }
+        true
+    }
+
+    /// Where an image is, once all of it is there.
+    fn place(&self, image: &VnImage) -> Option<Place> {
+        let tile = self.tiles.get(&image.id)?;
+        (tile.ready.is_some() && !image.is_released()).then_some(tile.room.place)
+    }
+
+    /// Whether the next frame has something to do here.
+    fn is_waiting(&self) -> bool {
+        self.queues.iter().any(|queue| !queue.is_empty()) || !self.retired.is_empty()
     }
 
     fn new_tile(&mut self, image: &Arc<VnImage>) -> Option<Tile> {
-        let [width, height] = image.size.map(|side| side.next_multiple_of(ALIGN));
-        let wanted = size2(width as i32, height as i32);
-        let long = width.max(height);
+        let size = image.size.map(|side| side.next_multiple_of(ALIGN));
+        let long = size[0].max(size[1]);
         if long > self.max_side {
             log::error!(
                 "an image of {} by {} pixels is not shown: this GPU has textures of up to {}",
@@ -402,101 +627,84 @@ impl VnImagePages {
         }
         let shared = long <= SHARED_SIDE;
         let known = (self.pages.iter_mut())
-            .filter(|page| shared && page.shared)
-            .find_map(|page| Some((page.id, page.allocator.allocate(wanted)?)));
-        let (page, alloc) = match known {
-            Some(known) => known,
+            .filter(|page| shared && page.shared && !page.closing)
+            .find_map(|page| page.room(size));
+        let room = match known {
+            Some(room) => room,
             None => {
                 let count = self.pages.iter().filter(|page| page.shared).count();
                 let side = PAGE_SIDES[count.min(PAGE_SIDES.len() - 1)].max(long);
                 let side = side.next_power_of_two().min(self.max_side);
-                let side = if shared { [side; 2] } else { [width, height] };
+                let side = if shared { [side; 2] } else { size };
                 let mut page = Page::new(side, shared);
-                let alloc = page.allocator.allocate(wanted)?;
+                let room = page.room(size)?;
                 self.pages.push(page);
-                (self.pages.last()?.id, alloc)
+                room
             }
         };
-        let min = alloc.rectangle.min;
         Some(Tile {
             image: Arc::downgrade(image),
-            alloc: alloc.id,
-            place: Place {
-                page,
-                origin: [min.x as u32, min.y as u32],
-            },
-            synced: 0,
+            room,
+            ready: None,
+            moving: None,
+            job: None,
+            queued: [false; 2],
         })
     }
 
-    /// Hands `copy` what a renderer's textures lack. One that has none yet (0), or lost them, gets
-    /// the images anew with the next frames, and this says that there are more to come.
-    pub fn take_changes<E>(
-        &mut self,
-        synced: &mut u64,
-        mut copy: impl FnMut(VnImageRows) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        let queue = std::mem::take(&mut self.queue);
-        self.queued = 0;
-        let lost = *synced != self.epoch;
+    /// Forgets what was copied unless `synced` says that this renderer has it. One without its
+    /// textures passes 0.
+    fn meet(&mut self, synced: &mut u64) {
+        if *synced == self.epoch && *synced != 0 {
+            return;
+        }
         self.epoch += 1;
         *synced = self.epoch;
-        if lost {
-            for tile in self.tiles.values_mut() {
-                tile.synced = 0;
-            }
-            self.moves += 1;
+        self.moves += 1;
+        self.plan.clear();
+        self.planned = 0;
+        for tile in self.tiles.values_mut() {
+            tile.ready = None;
+            tile.job = None;
         }
-        for (image, had) in queue {
-            let Some(image) = image.upgrade() else {
-                continue;
-            };
-            let Some(tile) = self.tiles.get_mut(&image.id) else {
+    }
+
+    /// Hands `copy` what was planned for this frame, once the pages have their textures.
+    pub fn take_changes<E>(
+        &mut self,
+        mut copy: impl FnMut(VnImageRows) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.planned = 0;
+        for Planned { image, place, rect } in std::mem::take(&mut self.plan) {
+            let tile = self.tiles.get(&image);
+            let Some(image) = tile.and_then(|tile| tile.image.upgrade()) else {
                 continue;
             };
             let content = image.content.lock();
             if image.is_released() {
                 continue;
             }
-            // It may have changed again since the frame was prepared.
-            let had = if lost { 0 } else { had };
-            tile.synced = image.version.load(Ordering::Acquire);
-            for rect in changed(&image, &content, had) {
-                copy_levels(&image, &content, tile.place, rect, &mut copy)?;
+            if let Err(error) = copy_levels(&image, &content, place, rect, &mut copy) {
+                // Nobody knows what the textures hold now.
+                self.epoch += 1;
+                return Err(error);
             }
         }
-        Ok(std::mem::take(&mut self.waiting) || lost)
+        Ok(())
     }
-}
-
-/// The parts of an image a texture that has version `had` lacks.
-fn changed(image: &VnImage, content: &MutexGuard<Content>, had: u64) -> Vec<[u32; 4]> {
-    let known = content.changes.first().is_some_and(|(v, _)| *v <= had + 1);
-    if had == 0 || !known {
-        return vec![[0, 0, image.size[0], image.size[1]]];
-    }
-    let new = content.changes.iter().filter(|(v, _)| *v > had);
-    new.map(|(_, rect)| *rect).collect()
 }
 
 fn copy_levels<E>(
     image: &VnImage,
     content: &Content,
     place: Place,
-    rect: [u32; 4],
+    [x, y, width, height]: [u32; 4],
     copy: &mut impl FnMut(VnImageRows) -> Result<(), E>,
 ) -> Result<(), E> {
-    let [width, height] = image.size;
-    // Whole texels of the smallest level: none of them has a source outside.
-    let from = [rect[0], rect[1]].map(|v| v / ALIGN * ALIGN);
-    let to = [
-        (rect[0] + rect[2]).next_multiple_of(ALIGN).min(width),
-        (rect[1] + rect[3]).next_multiple_of(ALIGN).min(height),
-    ];
-    let mut size = [to[0] - from[0], to[1] - from[1]];
-    let at = (from[1] as usize * width as usize + from[0] as usize) * 4;
+    let at = (y as usize * image.size[0] as usize + x as usize) * 4;
     let mut rows = Cow::Borrowed(&content.pixels[at..]);
-    let mut pitch = width * 4;
+    let mut size = [width, height];
+    let mut pitch = image.size[0] * 4;
     for level in 0..LEVELS {
         if level > 0 {
             let (smaller, half) = halved(&rows, pitch, size);
@@ -506,8 +714,8 @@ fn copy_levels<E>(
             page: place.page,
             level,
             rect: [
-                (place.origin[0] + from[0]) >> level,
-                (place.origin[1] + from[1]) >> level,
+                (place.origin[0] + x) >> level,
+                (place.origin[1] + y) >> level,
                 size[0],
                 size[1],
             ],
@@ -543,6 +751,16 @@ fn halved(rows: &[u8], pitch: u32, [width, height]: [u32; 2]) -> (Vec<u8>, [u32;
 }
 
 impl VnDrawingState {
+    /// Readies the pictures for a renderer that is about to copy the drawing. `synced` is its own
+    /// for the textures of this window's images, 0 while it has none.
+    pub fn follow_pictures(&mut self, painted: &VnPaintedDrawing, synced: &mut u64) {
+        painted.images.lock().meet(synced);
+        if self.picture_count > 0 {
+            self.refresh_pictures(painted);
+            self.refresh_order();
+        }
+    }
+
     /// Follows the pictures: which are where, and what has to be copied for them. Those in sight
     /// come first.
     pub(crate) fn refresh_pictures(&mut self, painted: &VnPaintedDrawing) {
@@ -552,40 +770,43 @@ impl VnDrawingState {
         if settled && self.pictures_seen == (seen, pages.moves) {
             return;
         }
-        for in_sight in [true, false] {
-            for index in 0..self.order.len() {
-                let part = self.order[index];
-                let meta = &self.meta[part as usize];
-                if meta.pictures.is_empty()
-                    || self.in_sight(part, &meta.bounds, painted) != in_sight
-                {
-                    continue;
+        for part in &self.order {
+            let meta = &self.meta[*part as usize];
+            if !meta.pictures.is_empty() {
+                let in_sight = self.in_sight(*part, &meta.bounds, painted);
+                for picture in &meta.pictures {
+                    pages.request(&picture.image, in_sight);
                 }
-                let data = meta.span.start + meta.span.items;
-                let mut pictures = std::mem::take(&mut self.meta[part as usize].pictures);
-                for picture in &mut pictures {
-                    let queued = pages.queue.len();
-                    let place = pages.want(&picture.image);
-                    if pages.queue.len() != queued {
-                        self.version += 1;
-                    }
-                    if place == picture.shown {
-                        continue;
-                    }
-                    let texture = picture.texture();
-                    picture.shown = place;
-                    self.order_changed |= picture.texture() != texture;
-                    let at = data + picture.record + record::PICTURE_PLACE;
-                    let mut words = self.items.data()[at as usize];
-                    record::place_picture(&mut words, place.map(|place| place.origin), LEVELS);
-                    self.items.set(at, words);
-                    self.version += 1;
-                }
-                self.meta[part as usize].pictures = pictures;
             }
         }
-        self.pictures_changed = pages.waiting;
-        self.unfinished |= pages.waiting;
+        pages.plan();
+        let planned: FxHashSet<u64> = pages.plan.iter().map(|planned| planned.image).collect();
+        for index in 0..self.order.len() {
+            let part = self.order[index] as usize;
+            if self.meta[part].pictures.is_empty() {
+                continue;
+            }
+            let data = self.meta[part].span.start + self.meta[part].span.items;
+            let mut pictures = std::mem::take(&mut self.meta[part].pictures);
+            for picture in &mut pictures {
+                self.version += u64::from(planned.contains(&picture.image.id));
+                let place = pages.place(&picture.image);
+                if place == picture.shown {
+                    continue;
+                }
+                let texture = picture.texture();
+                picture.shown = place;
+                self.order_changed |= picture.texture() != texture;
+                let at = data + picture.record + record::PICTURE_PLACE;
+                let mut words = self.items.data()[at as usize];
+                record::place_picture(&mut words, place.map(|place| place.origin), LEVELS);
+                self.items.set(at, words);
+                self.version += 1;
+            }
+            self.meta[part].pictures = pictures;
+        }
+        self.pictures_changed = pages.is_waiting();
+        self.unfinished |= self.pictures_changed;
         self.pictures_seen = (seen, pages.moves);
     }
 }
@@ -598,43 +819,102 @@ mod tests {
         VnImage::new(size, color.repeat((size[0] * size[1]) as usize))
     }
 
-    type Copied = Vec<(u64, u32, [u32; 4], Vec<u8>)>;
+    /// A renderer with the largest level of its textures.
+    #[derive(Default)]
+    struct Gpu {
+        textures: FxHashMap<u64, (u32, Vec<u8>)>,
+        synced: u64,
+        copied: Vec<(u32, [u32; 4])>,
+    }
 
-    fn copied(pages: &mut VnImagePages, synced: &mut u64) -> (Copied, bool) {
-        let mut all = Vec::new();
-        let more = pages.take_changes(synced, |rows| {
-            let [_, _, width, height] = rows.rect;
-            let lines = (0..height).flat_map(|y| {
-                rows.bytes[(y * rows.pitch) as usize..][..width as usize * 4].to_vec()
+    impl Gpu {
+        /// Shows `images` once, with the steps a window and a renderer take.
+        fn frame(&mut self, pages: &mut VnImagePages, images: &[Arc<VnImage>]) {
+            let ask = |pages: &mut VnImagePages| {
+                images.iter().for_each(|image| pages.request(image, true));
+                pages.plan();
+            };
+            pages.purge();
+            ask(pages);
+            pages.meet(&mut self.synced);
+            ask(pages);
+            let known = std::mem::take(&mut self.textures);
+            for page in pages.pages() {
+                let texels = (page.width * page.height) as usize;
+                let made = || (page.width, vec![0xee; texels * 4]);
+                let texture = known.get(&page.id).cloned().unwrap_or_else(made);
+                self.textures.insert(page.id, texture);
+            }
+            self.copied.clear();
+            let done = pages.take_changes(|rows| {
+                self.copied.push((rows.level, rows.rect));
+                if rows.level > 0 {
+                    return Ok::<_, ()>(());
+                }
+                let (side, texels) = self.textures.get_mut(&rows.page).unwrap();
+                let [x, y, width, height] = rows.rect;
+                for line in 0..height {
+                    let from = &rows.bytes[(line * rows.pitch) as usize..][..width as usize * 4];
+                    let at = ((y + line) * *side + x) as usize * 4;
+                    texels[at..at + from.len()].copy_from_slice(from);
+                }
+                Ok(())
             });
-            all.push((rows.page, rows.level, rows.rect, lines.collect()));
-            Ok::<_, ()>(())
-        });
-        (all, more.unwrap())
+            done.unwrap();
+            let bytes = |rect: &[u32; 4]| area(*rect) * 4;
+            let largest = self.copied.iter().filter(|(level, _)| *level == 0);
+            assert!(largest.map(|(_, rect)| bytes(rect)).sum::<u64>() <= FRAME_BYTES);
+        }
+
+        /// What is seen of an image, all of it, if it is shown.
+        fn seen(&self, pages: &VnImagePages, image: &VnImage) -> Option<Vec<u8>> {
+            let Place { page, origin } = pages.place(image)?;
+            let (side, texels) = &self.textures[&page];
+            let row = |y: u32| {
+                let at = ((origin[1] + y) * side + origin[0]) as usize * 4;
+                &texels[at..at + image.size[0] as usize * 4]
+            };
+            Some((0..image.size[1]).flat_map(row).copied().collect())
+        }
+
+        fn shows(&self, pages: &VnImagePages, image: &VnImage) -> bool {
+            let seen = self.seen(pages, image);
+            // Shown is shown whole: no texel of a texture nothing was copied to.
+            seen.is_some_and(|seen| {
+                assert!(seen == image.content.lock().pixels);
+                true
+            })
+        }
     }
 
     #[test]
     fn five_hundred_images_take_a_few_pages_and_none_when_they_are_dropped() {
         let mut pages = VnImagePages::new(16384);
-        let images: Vec<_> = (0..500).map(|_| flat([256, 256], [9; 4])).collect();
-        let mut synced = 0;
-        let mut frames = 0;
-        while images.iter().any(|image| pages.want(image).is_none()) {
-            copied(&mut pages, &mut synced);
-            frames += 1;
-            assert!(frames < 100);
+        let mut images: Vec<_> = (0..500)
+            .map(|i| flat([256, 256], [i as u8, 9, 9, 255]))
+            .collect();
+        let mut gpu = Gpu::default();
+        for frame in 0.. {
+            gpu.frame(&mut pages, &images);
+            if images.iter().all(|image| pages.place(image).is_some()) {
+                break;
+            }
+            assert!(frame < 100);
         }
+        assert!(images.iter().all(|image| gpu.shows(&pages, image)));
         assert!(pages.pages.len() <= 11, "{:?}", pages.pages.len());
         let whole = pages.bytes();
-        let kept = images[..40].to_vec();
-        drop(images);
-        pages.purge();
-        for _ in 0..100 {
-            kept.iter().for_each(|image| drop(pages.want(image)));
-            copied(&mut pages, &mut synced);
+        // What is left moves together, seen all the while.
+        while images.len() > 8 {
+            images.truncate(images.len() * 2 / 3);
+            for _ in 0..4 {
+                gpu.frame(&mut pages, &images);
+                assert!(images.iter().all(|image| gpu.shows(&pages, image)));
+            }
         }
+        assert!(!pages.is_waiting());
         assert!(pages.bytes() * 4 < whole);
-        drop(kept);
+        drop(images);
         pages.purge();
         assert_eq!((pages.bytes(), pages.tiles.len()), (0, 0));
     }
@@ -642,57 +922,128 @@ mod tests {
     #[test]
     fn a_change_copies_its_rectangle_and_a_lost_gpu_gets_everything() {
         let mut pages = VnImagePages::new(4096);
-        let image = flat([200, 100], [255, 0, 0, 255]);
-        let mut synced = 0;
-        pages.want(&image);
-        let (first, _) = copied(&mut pages, &mut synced);
-        assert_eq!(first.len(), LEVELS as usize);
-        assert_eq!(first[0].2[2..], [200, 100]);
+        let images = [flat([200, 100], [255, 0, 0, 255])];
+        let mut gpu = Gpu::default();
+        gpu.frame(&mut pages, &images);
+        assert_eq!(gpu.copied.len(), LEVELS as usize);
+        let [x, y, ..] = gpu.copied[0].1;
+        images[0].write([70, 40, 2, 2], &[0, 255, 0, 255].repeat(4));
+        gpu.frame(&mut pages, &images);
+        assert_eq!(gpu.copied[0].1, [x + 64, y + 32, 32, 32]);
+        assert_eq!(gpu.copied[5].1[2..], [1, 1]);
+        assert!(gpu.shows(&pages, &images[0]));
+        gpu.frame(&mut pages, &images);
+        assert!(gpu.copied.is_empty());
 
-        image.write([70, 40, 2, 2], &[0, 255, 0, 255].repeat(4));
-        pages.want(&image);
-        let (change, more) = copied(&mut pages, &mut synced);
-        assert!(!more);
-        let origin = first[0].2;
-        assert_eq!(change[0].2, [origin[0] + 64, origin[1] + 32, 32, 32]);
-        // Of the 1024 pixels under the smallest level's texel, four are green.
-        assert_eq!(change[5].2[2..], [1, 1]);
-        assert_eq!(change[5].3, [254, 1, 0, 255]);
-        pages.want(&image);
-        assert!(copied(&mut pages, &mut synced).0.is_empty());
+        gpu = Gpu::default();
+        gpu.frame(&mut pages, &images);
+        assert!(gpu.shows(&pages, &images[0]));
+    }
 
-        synced = 0;
-        assert!(copied(&mut pages, &mut synced).1);
-        pages.want(&image);
-        let (again, more) = copied(&mut pages, &mut synced);
-        assert_eq!((again[0].2[2..].to_vec(), more), (vec![200, 100], false));
-        assert_eq!(again[0].3[(40 * 200 + 70) * 4..][..4], [0, 255, 0, 255]);
+    #[test]
+    fn a_renderer_that_lost_its_textures_shows_only_what_it_has_again() {
+        let mut pages = VnImagePages::new(4096);
+        let images: Vec<_> = (1..4).map(|i| flat([1024, 1024], [i, i, i, 255])).collect();
+        let mut gpu = Gpu::default();
+        (0..3).for_each(|_| gpu.frame(&mut pages, &images));
+        assert!(images.iter().all(|image| gpu.shows(&pages, image)));
+        gpu = Gpu::default();
+        for shown in 1..=3 {
+            gpu.frame(&mut pages, &images);
+            let seen = images.iter().filter(|image| gpu.shows(&pages, image));
+            assert_eq!(seen.count(), shown);
+        }
+    }
+
+    #[test]
+    fn the_largest_image_comes_in_bands() {
+        let mut pages = VnImagePages::new(16384);
+        let side = VN_IMAGE_SIDE;
+        let image = VnImage::new([side, side], vec![0; byte_len([side, side])]);
+        let (mut synced, mut frames, mut rows) = (0, 0, 0);
+        pages.meet(&mut synced);
+        while pages.place(&image).is_none() {
+            pages.request(&image, true);
+            pages.plan();
+            let mut bytes = 0;
+            let done = pages.take_changes(|copy| {
+                bytes += area(copy.rect) * 4;
+                rows += copy.rect[3] * u32::from(copy.level == 0);
+                Ok::<_, ()>(())
+            });
+            done.unwrap();
+            assert!(bytes <= FRAME_BYTES * 4 / 3 && frames < 100);
+            frames += 1;
+        }
+        assert_eq!((rows, pages.is_waiting()), (side, false));
+    }
+
+    #[test]
+    fn changes_between_two_frames_are_copied_once() {
+        let mut pages = VnImagePages::new(4096);
+        let images = [flat([512, 512], [1; 4])];
+        let mut gpu = Gpu::default();
+        gpu.frame(&mut pages, &images);
+        for i in 0..40u8 {
+            images[0].replace(vec![i; byte_len([512, 512])]);
+        }
+        gpu.frame(&mut pages, &images);
+        assert_eq!(gpu.copied.len(), LEVELS as usize);
+        for i in 0..40 {
+            images[0].write([i, i, 64, 64], &[i as u8; 64 * 64 * 4]);
+        }
+        gpu.frame(&mut pages, &images);
+        let largest = gpu.copied.iter().filter(|(level, _)| *level == 0);
+        assert!(largest.map(|(_, rect)| area(*rect)).sum::<u64>() <= 512 * 512);
+        assert!(gpu.shows(&pages, &images[0]) && !pages.is_waiting());
+    }
+
+    #[test]
+    fn an_image_that_always_changes_keeps_no_other_waiting() {
+        let mut pages = VnImagePages::new(4096);
+        let mut images = vec![flat([1024, 1024], [0; 4])];
+        images.extend((1..6).map(|i| flat([256, 256], [i, i, i, 255])));
+        let mut gpu = Gpu::default();
+        for i in 0..4 {
+            images[0].replace(vec![i; byte_len([1024, 1024])]);
+            gpu.frame(&mut pages, &images);
+        }
+        assert!(images[1..].iter().all(|image| gpu.shows(&pages, image)));
+        assert!(pages.place(&images[0]).is_some());
     }
 
     #[test]
     fn a_released_image_gives_its_place_to_others() {
         let mut pages = VnImagePages::new(4096);
-        let image = flat([256, 256], [1, 2, 3, 255]);
-        assert!(pages.want(&image).is_some());
-        image.release();
-        image.replace(vec![0; 256 * 256 * 4]);
-        assert!(image.content.lock().pixels.is_empty());
-        pages.purge();
-        assert_eq!(pages.bytes(), 0);
-        assert!(pages.want(&image).is_none());
-        assert!(copied(&mut pages, &mut 0).0.is_empty());
+        let images = [flat([256, 256], [1, 2, 3, 255])];
+        let mut gpu = Gpu::default();
+        gpu.frame(&mut pages, &images);
+        images[0].release();
+        assert!(!images[0].replace(vec![0; 256 * 256 * 4]));
+        assert!(images[0].content.lock().pixels.is_empty());
+        assert!(pages.place(&images[0]).is_none());
+        gpu.frame(&mut pages, &images);
+        assert_eq!((pages.bytes(), gpu.copied.len()), (0, 0));
     }
 
     #[test]
     fn odd_sizes_shrink_without_a_foreign_edge() {
         let image = flat([5, 3], [10, 20, 30, 255]);
         let mut pages = VnImagePages::new(4096);
-        pages.want(&image);
-        let (levels, _) = copied(&mut pages, &mut 0);
-        let sizes: Vec<_> = levels.iter().map(|(_, _, r, _)| [r[2], r[3]]).collect();
+        pages.meet(&mut 0);
+        pages.request(&image, true);
+        pages.plan();
+        let mut sizes = Vec::new();
+        let done = pages.take_changes(|rows| {
+            let [_, _, width, height] = rows.rect;
+            sizes.push([width, height]);
+            for y in 0..height {
+                let line = &rows.bytes[(y * rows.pitch) as usize..][..width as usize * 4];
+                assert!(line.chunks(4).all(|p| p == [10, 20, 30, 255]));
+            }
+            Ok::<_, ()>(())
+        });
+        done.unwrap();
         assert_eq!(sizes, [[5, 3], [3, 2], [2, 1], [1, 1], [1, 1], [1, 1]]);
-        for (.., pixels) in levels {
-            assert!(pixels.chunks(4).all(|p| p == [10, 20, 30, 255]));
-        }
     }
 }

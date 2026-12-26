@@ -98,6 +98,15 @@ impl Window {
         }
     }
 
+    /// Asks for one more frame while a drawing has pictures left to make or to copy.
+    pub(super) fn vn_finish_drawings(&self) {
+        let mut drawings = self.rendered_frame.scene.vn_drawings.iter();
+        if drawings.any(|painted| painted.drawing.lock().is_unfinished()) {
+            self.want_frame();
+            self.request_present();
+        }
+    }
+
     /// vue-native fork: runs `paint` into a list instead of the scene, without snapping to device
     /// pixels, clips and transforms of the page left out. It works outside a draw as well.
     pub fn vn_record(
@@ -256,5 +265,75 @@ impl Window {
     pub fn vn_glyph_style(&self, color: Hsla) -> (u32, u8) {
         let mode = u32::from(self.text_system().linear_glyph_coverage());
         (mode, self.glyph_dilation(color))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TestAppContext, VnImage, VnPartPaint, canvas};
+
+    struct Shown(Arc<VnDrawing>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drawing = self.0.clone();
+            let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                let origin = bounds.origin;
+                window.vn_paint_drawing(VnDrawingPlace { bounds, origin }, &drawing);
+            };
+            canvas(|_, _, _| (), paint).size_full()
+        }
+    }
+
+    /// The renderer of a test window draws nothing, so the test copies.
+    #[gpui::test]
+    fn an_idle_window_gets_the_frames_a_large_image_takes(cx: &mut TestAppContext) {
+        const SIDE: u32 = 2048;
+        let image = VnImage::new([SIDE; 2], vec![9; (SIDE * SIDE * 4) as usize]);
+        let drawing = Arc::new(VnDrawing::default());
+        {
+            let mut state = drawing.lock();
+            let world = state.add_world().unwrap();
+            let part = state.add_part(world);
+            let mut paint = VnPartPaint::default();
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(9.), px(9.)));
+            let source = [0., 0., SIDE as f32, SIDE as f32];
+            paint.picture(&image, source, bounds, false, 1.);
+            assert!(state.store_part(part, &mut paint).is_ok());
+            state.set_order(&[part]);
+        }
+        let window = cx.add_window(|_, _| Shown(drawing));
+        let platform = cx.test_window(window.into());
+        let (mut synced, mut rows, mut frames) = (0, 0, 0);
+        loop {
+            let wakes = platform.frame_wake_count();
+            platform.simulate_frame_request(crate::RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
+            let wanted = window.update(cx, |_, window, _| {
+                let painted = window.rendered_frame.scene.vn_drawings[0].clone();
+                painted
+                    .drawing
+                    .lock()
+                    .follow_pictures(&painted, &mut synced);
+                let mut pages = painted.images.lock();
+                let copied = pages.take_changes(|copy| {
+                    rows += copy.rect[3] * u32::from(copy.level == 0);
+                    Ok::<_, ()>(())
+                });
+                copied.unwrap();
+                window.needs_present.get()
+            });
+            if !wanted.unwrap() {
+                break;
+            }
+            assert!(platform.frame_wake_count() > wakes);
+            frames += 1;
+            assert!(frames < 20);
+        }
+        assert!(frames > 1);
+        assert_eq!(rows, SIDE);
     }
 }

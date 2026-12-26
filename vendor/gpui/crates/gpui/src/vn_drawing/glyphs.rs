@@ -36,7 +36,8 @@ const NO_TILE: u32 = u32::MAX;
 /// How the text of a drawing follows a changing zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VnTextZoom {
-    /// The ratio between two sizes glyphs are made at while the zoom changes, 1 for every size.
+    /// The ratio between two sizes glyphs are made at while the zoom changes: 1 for every size, 4 at
+    /// most.
     pub step: f32,
     /// How long a view holds still before its picture is drawn exactly.
     pub rest: Duration,
@@ -190,7 +191,7 @@ impl Zoom {
     }
 
     pub fn rests_at(&self, zoom: &VnTextZoom) -> Option<Instant> {
-        self.moved_at.map(|at| at + zoom.rest)
+        self.moved_at.and_then(|at| at.checked_add(zoom.rest))
     }
 
     pub fn glyphs_changed(&mut self) {
@@ -993,7 +994,7 @@ mod tests {
         shown.show([0..60]);
         let zoom = VnTextZoom {
             step: 1.02,
-            ..Default::default()
+            rest: Duration::MAX,
         };
         shown.painted.drawing.lock().set_text_zoom(zoom);
         for frame in 0..1000 {

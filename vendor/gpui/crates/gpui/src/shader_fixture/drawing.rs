@@ -4,8 +4,8 @@ use crate::{
     AtlasKey, BorderStyle, Bounds, ContentMask, CornerShape, CornerShapes, Corners,
     DecorationStyle, DevicePixels, Edges, ImageId, PlatformAtlas, PolychromeSprite, Primitive,
     Quad, RenderImage, RenderImageParams, ScaledPixels, Scene, Shadow, Size, TransformationMatrix,
-    Underline, VnDrawing, VnGlyphAtlas, VnImage, VnImagePages, VnPaintedDrawing, VnPartPaint,
-    VnRecorded, VnScope, VnStroke, VnWidth, linear_color_stop, linear_gradient,
+    Underline, VN_IMAGE_SIDE, VnDrawing, VnGlyphAtlas, VnImage, VnImagePages, VnPaintedDrawing,
+    VnPartPaint, VnRecorded, VnScope, VnStroke, VnWidth, linear_color_stop, linear_gradient,
     linear_gradient_stops, point, px, radians, rgb, rgba, size,
     window::{SHADOW_INSET, SHADOW_UNDER_BOX},
 };
@@ -388,6 +388,58 @@ fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
         page,
         drawing,
     })
+}
+
+/// The largest image there may be is copied over several frames, not seen before all of it is there.
+pub fn check_largest(
+    atlas: &dyn PlatformAtlas,
+    mut render: impl FnMut(&Scene) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let side = VN_IMAGE_SIDE;
+    let half = side as usize * side as usize / 2;
+    let (above, below) = ([204, 34, 34, 255], [34, 34, 204, 255]);
+    let mut pixels = above.repeat(half);
+    pixels.extend_from_slice(&below.repeat(half));
+    let image = VnImage::new([side; 2], pixels);
+    let mut paint = VnPartPaint::default();
+    let bounds = Bounds::new(point(px(20.), px(20.)), size(px(100.), px(100.)));
+    let source = [0., 0., side as f32, side as f32];
+    paint.picture(&image, source, bounds, false, 1.);
+    let mut kept = place(kept(atlas, 1., &mut paint)?);
+    kept.images = Arc::new(Mutex::new(VnImagePages::new(side)));
+    let drawing = kept.drawing.clone();
+    let mut scene = Scene::default();
+    page_around(&mut scene, |scene| scene.insert_primitive(kept));
+
+    let places = [
+        (21, 21),
+        (118, 21),
+        (70, 60),
+        (70, 80),
+        (21, 118),
+        (118, 118),
+    ];
+    let mut before = None;
+    for _ in 0..100 {
+        // What a window does before it presents.
+        drawing.lock().give_up();
+        let shown = render(&scene)?;
+        let seen = places.map(|(x, y)| {
+            let at = (y * WIDTH as usize + x) * 4;
+            [shown[at], shown[at + 1], shown[at + 2], shown[at + 3]]
+        });
+        if !drawing.lock().is_unfinished() {
+            let expected = [above, above, above, below, below, below];
+            anyhow::ensure!(seen == expected, "the largest image shows {seen:?}");
+            anyhow::ensure!(before.is_some(), "the largest image came in one frame");
+            return Ok(());
+        }
+        anyhow::ensure!(
+            *before.get_or_insert(seen) == seen,
+            "a part of the largest image is seen: {seen:?}"
+        );
+    }
+    anyhow::bail!("the largest image never comes")
 }
 
 fn size_of_tile(side: f32) -> Size<DevicePixels> {

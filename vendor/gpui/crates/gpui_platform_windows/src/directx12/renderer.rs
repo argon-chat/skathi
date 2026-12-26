@@ -5395,7 +5395,7 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
     fn native_drawings_match_the_page_and_outlive_their_device() -> Result<()> {
-        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        use gpui::shader_fixture::drawing::{check_largest, check_strokes, frame, pairs, strokes};
         let appearance = WindowBackgroundAppearance::Transparent;
         let (width, height) = (frame().width.0 as u32, frame().height.0 as u32);
         let mut renderer = offscreen(width, height)?;
@@ -5407,6 +5407,10 @@ mod tests {
         let scene = strokes(renderer.atlas.as_ref())?;
         let first = renderer.render_to_image(&scene, appearance)?;
         check_strokes(first.as_raw())?;
+        let atlas = renderer.atlas.clone();
+        check_largest(atlas.as_ref(), |scene| {
+            Ok(renderer.render_to_image(scene, appearance)?.into_raw())
+        })?;
         let mut again = offscreen(width, height)?;
         assert_eq!(again.render_to_image(&scene, appearance)?, first);
         Ok(())

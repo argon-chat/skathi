@@ -82,15 +82,41 @@ fn copy_rows(
     rect: [u32; 4],
     rows: &[u8],
 ) -> Result<()> {
-    let [x, y, width, height] = rect.map(|v| v as usize);
     let staged = writer.write(rows)?;
-    // SAFETY: the rectangle lies in the level, and the staged rows hold all of it.
+    // SAFETY: the staged rows hold the whole rectangle, which lies in the level.
+    unsafe {
+        copy_staged(
+            blit,
+            (&staged.buffer, staged.offset),
+            texture,
+            level,
+            rect,
+            rows.len(),
+        );
+    }
+    Ok(())
+}
+
+/// Copies `bytes` of rows without a gap from a buffer.
+///
+/// # Safety
+/// The buffer holds them from the offset on, and the rectangle lies in the level.
+unsafe fn copy_staged(
+    blit: &Blit,
+    (buffer, offset): (&ProtocolObject<dyn MTLBuffer>, usize),
+    texture: &ProtocolObject<dyn MTLTexture>,
+    level: usize,
+    rect: [u32; 4],
+    bytes: usize,
+) {
+    let [x, y, width, height] = rect.map(|v| v as usize);
+    // SAFETY: as the caller says.
     unsafe {
         blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-            &staged.buffer,
-            staged.offset,
-            rows.len() / height,
-            rows.len(),
+            buffer,
+            offset,
+            bytes / height,
+            bytes,
             MTLSize { width, height, depth: 1 },
             texture,
             0,
@@ -98,7 +124,6 @@ fn copy_rows(
             MTLOrigin { x, y, z: 0 },
         );
     }
-    Ok(())
 }
 
 /// What a renderer holds for the drawings it shows. Empty until one is shown.
@@ -209,27 +234,27 @@ impl Drawings {
         }
         let pages = self.image_pages.upgrade();
         let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
-            let mut pages = pages.lock();
-            pages.purge();
-            pages.pages().map(|page| page.id).collect()
+            pages.lock().pages().map(|page| page.id).collect()
         });
         self.images.retain(|id, _| live.contains(id));
     }
 
-    /// Brings the textures of images up to date. Says whether some are left for the next frame.
-    fn sync_images(
-        &mut self,
-        device: &ProtocolObject<dyn MTLDevice>,
-        blit: &Blit,
-        writer: &mut InstanceBufferWriter,
-        pages: &Arc<Mutex<VnImagePages>>,
-    ) -> Result<bool> {
-        let mut own = pages.lock();
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
         if self.image_pages.as_ptr() != Arc::as_ptr(pages) {
             self.image_pages = Arc::downgrade(pages);
             self.images.clear();
             self.images_synced = 0;
         }
+    }
+
+    /// Copies what this frame has to of the images.
+    fn sync_images(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        blit: &Blit,
+        pages: &Arc<Mutex<VnImagePages>>,
+    ) -> Result<()> {
+        let mut own = pages.lock();
         for page in own.pages() {
             if !self.images.contains_key(&page.id) {
                 let size = [page.width as usize, page.height as usize];
@@ -239,15 +264,46 @@ impl Drawings {
             }
         }
         let images = &self.images;
-        own.take_changes(&mut self.images_synced, |rows| {
+        let mut bytes = Vec::new();
+        let mut copies = Vec::new();
+        own.take_changes(|rows| {
             let texture = images.get(&rows.page).context("image texture missing")?;
-            let row = rows.rect[2] as usize * 4;
-            let lines = rows.bytes.chunks(rows.pitch as usize);
-            let lines = lines.take(rows.rect[3] as usize);
-            let tight: Vec<u8> = lines.flat_map(|line| &line[..row]).copied().collect();
-            let level = rows.level as usize;
-            copy_rows(blit, writer, texture, level, rows.rect, &tight)
-        })
+            bytes.resize(bytes.len().next_multiple_of(INSTANCE_BUFFER_ALIGNMENT), 0);
+            let start = bytes.len();
+            for line in 0..rows.rect[3] {
+                let line = &rows.bytes[(line * rows.pitch) as usize..];
+                bytes.extend_from_slice(&line[..rows.rect[2] as usize * 4]);
+            }
+            let range = start..bytes.len();
+            copies.push((texture, rows.level as usize, rows.rect, range));
+            anyhow::Ok(())
+        })?;
+        if copies.is_empty() {
+            return Ok(());
+        }
+        // The command buffer keeps it until the copies are done. The frames' own buffers would stay
+        // as large as the largest image.
+        // SAFETY: Metal copies the bytes, whose length is given.
+        let staged = unsafe {
+            device.newBufferWithBytes_length_options(
+                ptr::NonNull::from(&bytes[..]).cast(),
+                bytes.len(),
+                MTLResourceOptions::StorageModeShared,
+            )
+        };
+        let Some(staged) = staged else {
+            // The pages take these rows for copied.
+            self.images_synced = 0;
+            anyhow::bail!("no Metal buffer for {} bytes of images", bytes.len());
+        };
+        for (texture, level, rect, range) in copies {
+            // SAFETY: `range` of the buffer holds the rows of `rect`, which lies in the level.
+            unsafe {
+                let from = (&*staged, range.start);
+                copy_staged(blit, from, texture, level, rect, range.len());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -293,6 +349,12 @@ impl MetalRenderer {
         let mut sync = || -> Result<()> {
             let mut copied = 0;
             for painted in &scene.vn_drawings {
+                drawings.meet_images(&painted.images);
+                let synced = &mut drawings.images_synced;
+                painted.drawing.lock().follow_pictures(painted, synced);
+            }
+            drawings.sync_images(&self.device, &blit, &scene.vn_drawings[0].images)?;
+            for painted in &scene.vn_drawings {
                 let mut state = painted.drawing.lock();
                 let id = painted.drawing.id();
                 let copy = (drawings.copies).entry(id).or_insert_with(|| Copied {
@@ -324,9 +386,6 @@ impl MetalRenderer {
                     .painted
                     .push(Some((painted.drawing.clone(), views)));
                 drawings.sync_atlas(device, &blit, writer, &mut painted.glyphs.lock())?;
-                if drawings.sync_images(device, &blit, writer, &painted.images)? {
-                    state.put_off();
-                }
             }
             Ok(())
         };

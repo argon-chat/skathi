@@ -493,6 +493,11 @@ impl VnDrawingState {
         self.unfinished = true;
     }
 
+    /// A renderer cannot draw it: further frames would not help.
+    pub fn give_up(&mut self) {
+        self.unfinished = false;
+    }
+
     /// The images shown, for the window to keep in its atlas.
     pub(crate) fn images(
         &self,
