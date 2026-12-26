@@ -2630,7 +2630,10 @@ fn build_node<V: 'static>(
         sticky,
         moves: crate::layout_move::spec_of(&extras).filter(|_| {
             let display = node.computed.as_ref().and_then(|cs| cs.base.display);
-            id != root && display != Some(gpui::Display::None) && !inline_box
+            id != root
+                && display != Some(gpui::Display::None)
+                && !inline_box
+                && !(anchored.is_some() && crate::anchor::follows_picture(id))
         }),
     };
     let split = Cell::new(false);

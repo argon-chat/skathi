@@ -5,6 +5,7 @@
 //!
 //! This API is unstable: it may change in a minor release.
 
+mod anchors;
 mod boxes;
 mod canvas;
 mod input;
@@ -24,6 +25,7 @@ use gpui::{Refineable as _, Styled as _, VnDrawingPlace};
 use sk_runtime::redjs::api::{Context, Value as JsValue};
 
 pub use crate::surface::KeyCode;
+pub(crate) use anchors::{drawn, in_picture};
 pub use canvas::{Align, Baseline, Canvas, Radii, Shadow, TextMetrics, Width};
 pub(crate) use input::wants_motion;
 pub(crate) use input::{handled, passes, tap};
@@ -244,6 +246,10 @@ struct Live {
     woken: bool,
     /// The version of the drawing on screen.
     shown: u64,
+    /// The version of the anchors its children were placed by.
+    anchored: u64,
+    /// The content box as it was last laid out, and the transform it is under.
+    content: (Bounds<Pixels>, gpui::TransformationMatrix),
     /// The content box's top left from the border box's, before any transform.
     inset: Point<Pixels>,
     pointer: input::PointerState,
@@ -553,24 +559,28 @@ pub(crate) fn layer(id: u32, node: &Node, style: &gpui::StyleRefinement) -> AnyE
     let mut own = Box::<gpui::Style>::default();
     own.refine(style);
     let attributes = node.props.clone();
+    // The children are placed by its anchors, so it is up to date before they prepaint.
     let layer = gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, app| {
+        move |bounds, window, app| {
             let rem = window.rem_size();
             let scrolled = crate::render::scroll_handle_of(id).map(|h| h.offset());
             let mut border_box = bounds.extend(own.border_widths.to_pixels(rem));
             border_box.origin -= scrolled.unwrap_or_default();
             let boxes = own.vn_mask_boxes(border_box, rem);
-            show(id, boxes, attributes, window, app);
+            let light = own.vn_light_limit.or(window.vn_light_limit());
+            refresh(id, &boxes, light, attributes, window, app);
+            boxes
         },
+        move |_, boxes, window, app| show(id, boxes, window, app),
     );
     layer.absolute().inset_0().into_any_element()
 }
 
-/// Brings the element up to date with the page and paints its picture into the frame being drawn.
-fn show(
+/// Brings the element up to date with the page.
+fn refresh(
     id: u32,
-    [border, padding, content]: gpui::VnMaskBoxes,
+    [border, _, content]: &gpui::VnMaskBoxes,
+    light: Option<f32>,
     attributes: Vec<(u32, String, u32)>,
     window: &mut Window,
     app: &mut App,
@@ -582,14 +592,26 @@ fn show(
         visible: true,
     };
     if INSTANCES.with_borrow(|all| !all.contains_key(&id)) {
-        make(id, place, attributes, window, app);
+        make(id, place, light, attributes, window, app);
     } else {
-        follow(id, place, attributes, window, app);
+        follow(id, place, light, attributes, window, app);
     }
     paint(id, window, app);
-    let shown = with(id, |i| {
+    with(id, |i| {
         i.live.window = windows::key(window);
         i.live.inset = content.0.origin - border.0.origin;
+        i.live.content = (content.0, window.element_transform());
+        i.live.anchored = i.kept.anchors.version();
+    });
+}
+
+/// Paints its picture into the frame being drawn.
+fn show(id: u32, [_, padding, content]: gpui::VnMaskBoxes, window: &mut Window, app: &mut App) {
+    // Only painting knows the limit of every ancestor.
+    let light = window.vn_light_limit();
+    with(id, |i| i.kept.set_light(light));
+    paint(id, window, app);
+    let shown = with(id, |i| {
         i.live.shown = i.kept.drawing.lock().version();
         (i.kept.drawing.clone(), i.live.actions.is_empty())
     });
@@ -613,6 +635,7 @@ fn show(
 fn make(
     id: u32,
     place: kept::Place,
+    light: Option<f32>,
     attributes: Vec<(u32, String, u32)>,
     window: &mut Window,
     app: &mut App,
@@ -627,7 +650,7 @@ fn make(
     };
     let mut kept = Kept::new(id, tag);
     kept.place = place;
-    kept.light = window.vn_light_limit();
+    kept.light = light;
     tree::read_tree(|t| kept.follow(t, Instant::now()));
     let mut live = Live {
         serial: SERIAL.fetch_add(1, Ordering::Relaxed),
@@ -641,6 +664,8 @@ fn make(
         autoscroll: None,
         woken: false,
         shown: 0,
+        anchored: 0,
+        content: Default::default(),
         inset: Point::default(),
         pointer: Default::default(),
         time_ns: 0,
@@ -665,15 +690,13 @@ fn make(
 fn follow(
     id: u32,
     place: kept::Place,
+    light: Option<f32>,
     attributes: Vec<(u32, String, u32)>,
     window: &mut Window,
     app: &mut App,
 ) {
-    let light = window.vn_light_limit();
     let changed = with(id, |i| {
-        if std::mem::replace(&mut i.kept.light, light) != light {
-            i.kept.mark_read(|_| true);
-        }
+        i.kept.set_light(light);
         let old = std::mem::replace(&mut i.kept.place, place);
         let resized = old.size != place.size || old.scale_factor != place.scale_factor;
         if resized {
@@ -844,6 +867,13 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
         paint(id, window, app);
     }
     settle(id, window, app);
+    let anchors = with(id, |i| {
+        let version = i.kept.anchors.version();
+        std::mem::replace(&mut i.live.anchored, version) != version
+    });
+    if seen && windows::is_primary(here) {
+        crate::anchor::follow_drawing(id, anchors == Some(true), now, window);
+    }
     let Some((moved, rests_at, again)) = with(id, |i| {
         let drawing = i.kept.drawing.lock();
         let version = drawing.version();
