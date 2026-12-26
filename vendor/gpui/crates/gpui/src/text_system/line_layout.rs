@@ -3678,6 +3678,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_the_space_hangs_past_a_line_of_right_to_left_text() {
+        let text = "אבג דהו";
+        let glyphs = [11, 9, 7, 6, 4, 2, 0].into_iter().enumerate();
+        let mut unwrapped = make_layout(
+            glyphs
+                .map(|(position, index)| glyph_at(position as f32 * 10., index))
+                .collect(),
+        );
+        unwrapped.width = px(70.);
+        unwrapped.len = text.len();
+        let line = crate::WrappedLine {
+            layout: Arc::new(WrappedLineLayout {
+                unwrapped_layout: Arc::new(unwrapped),
+                wrap_boundaries: smallvec::smallvec![WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 4
+                }],
+                ..Default::default()
+            }),
+            text: text.into(),
+            decoration_runs: Default::default(),
+        };
+        assert_eq!(line.vn_hanging(0).1, px(10.));
+        assert_eq!(
+            line.vn_row_start(0, crate::TextAlign::Right, px(40.)),
+            px(10.)
+        );
+    }
+
+    #[test]
     fn test_wrap_ignores_breaks_inside_shaped_clusters() {
         let text = "x a-bcde";
         let mut layout = make_layout(

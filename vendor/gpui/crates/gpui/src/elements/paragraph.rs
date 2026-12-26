@@ -865,7 +865,7 @@ impl LinesFrame {
             return;
         };
         let layout = self.state.layout.borrow().clone().unwrap_or_default();
-        for (ix, (origin, mark)) in layout.ellipses.iter().enumerate() {
+        for (ix, (origin, mark, _)) in layout.ellipses.iter().enumerate() {
             let shift = self.ellipsis_shifts.get(ix).copied().unwrap_or_default();
             let line = WrappedLine {
                 layout: mark.clone(),

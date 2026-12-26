@@ -268,6 +268,22 @@ test.skipIf(!SCREENSHOTS)("the ellipsis stays in the paragraph", async () => {
   }
 });
 
+test("a paragraph made narrower during the roll keeps the line in it", async () => {
+  await reset("10,204", "120");
+  await change("9", "120");
+  await drawn();
+  // Its padding is 10px, and the line without a roll fits.
+  const end = (await boxes("left", "plain")).at(-1)![2];
+  const width = Math.ceil(end) + 12;
+  expect((await boxes("left", "holds")).at(-1)![2]).toBeGreaterThan(width - 10);
+  await app.eval(`(document.getElementById("left-holds").style.width = "${width}px", 0)`);
+  await drawn();
+  const [moved] = (await boxes("left", "holds")).slice(-1);
+  await app.eval(`(document.getElementById("left-holds").style.width = "", 0)`);
+  expect(moved![2]).toBeGreaterThan(end);
+  expect(moved![2]).toBeLessThanOrEqual(width - 10 + 0.5);
+});
+
 test("reduced motion changes the number at once", async () => {
   await reset("9", "120");
   await app.send("emulate", { feature: "prefers-reduced-motion", value: "reduce" });

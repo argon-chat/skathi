@@ -622,9 +622,12 @@ impl WrappedLine {
         if self.layout.break_spaces {
             return (next.index, px(0.));
         }
-        let start = match ix {
-            0 => 0,
-            _ => glyph(&self.wrap_boundaries[ix - 1]).index,
+        let (start, row_left) = match ix {
+            0 => (0, px(0.)),
+            _ => {
+                let first = glyph(&self.wrap_boundaries[ix - 1]);
+                (first.index, first.position.x)
+            }
         };
         let shown = self.text.get(start..next.index).unwrap_or_default();
         let end = next.index - (shown.len() - shown.trim_end_matches([' ', '\t']).len());
@@ -636,7 +639,11 @@ impl WrappedLine {
                     .rev()
                     .flat_map(|run| run.glyphs.iter().rev()),
             )
-            .take_while(|glyph| glyph.index >= end)
+            // Not by `end`: the bytes of right-to-left glyphs go down along the line.
+            .take_while(|glyph| {
+                glyph.position.x >= row_left
+                    && matches!(self.text.as_bytes().get(glyph.index), Some(b' ' | b'\t'))
+            })
             .last()
             .map_or(next.position.x, |space| space.position.x);
         (end, (next.position.x - left).max(px(0.)))

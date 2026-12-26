@@ -321,7 +321,8 @@ pub(crate) struct InlineLayout {
     pub clamped_atoms: Range<usize>,
     pub breaks: Vec<Bounds<Pixels>>,
     pub out_of_flow: Vec<Point<Pixels>>,
-    pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>); 1]>,
+    /// Each with its line.
+    pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>, usize); 1]>,
 }
 
 impl InlineLayout {
@@ -1615,11 +1616,15 @@ impl Placer<'_> {
             crate::TextAlign::Right => spare,
             _ => px(0.),
         } + indent;
+        let takes_room = |cell: &Cell| {
+            cell.ch != ' ' || (self.shaped.break_spaces && content.rules_of(cell).1.break_spaces)
+        };
         let last_content = (line.start..shown)
             .rev()
-            .find(|ix| {
-                matches!(cells[*ix].kind, CellKind::Atom)
-                    || (matches!(cells[*ix].kind, CellKind::Glyphs { .. }) && cells[*ix].ch != ' ')
+            .find(|ix| match cells[*ix].kind {
+                CellKind::Atom => true,
+                CellKind::Glyphs { .. } => takes_room(&cells[*ix]),
+                _ => false,
             })
             .filter(|_| line.cut.is_none());
         let gaps = if content.align == crate::TextAlign::Justify && !line.hard && line.cut.is_none()
@@ -1895,6 +1900,7 @@ impl Placer<'_> {
                     leading: strut.rules.leading,
                     ..Default::default()
                 }),
+                self.out.lines.len() - 1,
             ));
         }
         top + height

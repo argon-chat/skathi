@@ -66,9 +66,10 @@ struct Roll {
     leaving: Vec<Slot>,
     edges: [Tween; 2],
     /// In a line with other elements: how far the start of the text is from its place, and how far
-    /// past its place the end of the line may be. The slots and the edges count from that start.
+    /// past the paragraph the line went before the change. The slots and the edges count from that
+    /// start.
     lead: Tween,
-    limit: f32,
+    past: f32,
 }
 
 /// A change found while its text was laid out, for the boxes around it that are placed first.
@@ -455,7 +456,7 @@ impl Roll {
             leaving: Vec::new(),
             edges: [start, start + f32::from(line.width)].map(Tween::length),
             lead: Tween::length(0.0),
-            limit: 0.0,
+            past: 0.0,
         }
     }
 
@@ -856,10 +857,9 @@ impl State {
             Some((change.along, grown))
         });
         let change = changes.reduce(|all, next| (all.0, all.1 + next.1));
+        let [left, right] = place.ends.map(f32::from);
         if let Some(((along, grown), was)) = change.zip(was) {
-            let [left, right] = place.ends.map(f32::from);
-            let room = f32::from(place.space).max(f32::from(was.ends[1]));
-            roll.limit = (room - right).max(0.0);
+            roll.past = f32::from(was.ends[1] - place.space).max(0.0);
             let moved = f32::from(was.left - place.left);
             let by = moved + f32::from(was.shift);
             // More than the texts grew by is not their doing: the line broke elsewhere.
@@ -876,7 +876,7 @@ impl State {
         Some(VnLineMove {
             start,
             end: start + px(end.value(now) - end.target()),
-            limit: px(roll.limit),
+            limit: px((f32::from(place.space) + roll.past - right).max(0.0)),
         })
     }
 

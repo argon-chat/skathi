@@ -130,13 +130,9 @@ impl LineMovers {
         layout
             .ellipses
             .iter()
-            .map(|(mark, line)| {
-                let middle = mark.y + line.unwrapped_layout.ascent;
-                let on = |shift: &&LineShift| {
-                    let line = &layout.lines[shift.line];
-                    line.top <= middle && middle <= line.top + line.height
-                };
-                let texts = shifts.iter().find(on).and_then(|shift| shift.texts.last());
+            .map(|(_, _, line)| {
+                let shift = shifts.iter().find(|shift| shift.line == *line);
+                let texts = shift.and_then(|shift| shift.texts.last());
                 texts.map_or(px(0.), |(_, [_, end])| *end)
             })
             .collect()
