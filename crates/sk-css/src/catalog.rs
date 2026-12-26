@@ -444,6 +444,7 @@ pub const CATALOG: &[Entry] = &[
     e("position", Supported, &["absolute", "fixed", "sticky"], &[], ""),
     e("position-anchor", Supported, &["--a", "auto", "normal", "none", "match-parent"], &[], ""),
     e("position-area", Supported, &["bottom span-right", "block-end", "center", "none"], &[], ""),
+    e("position-scale", Supported, &["none", "anchor"], &[], "Grows a box with the zoom of the native element that draws its anchor"),
     e("position-try", Supported, &["flip-block", "most-height --a, flip-inline", "none"], &[], ""),
     e("position-try-fallbacks", Supported, &["flip-block, flip-inline", "--a flip-start", "top span-left", "none"], &[], ""),
     e("position-try-order", Supported, &["normal", "most-width", "most-height", "most-block-size", "most-inline-size"], &[], ""),

@@ -862,6 +862,8 @@ pub struct AnchorStyle {
     pub fallbacks: Option<Rc<[Fallback]>>,
     pub order: Option<TryOrder>,
     pub visibility: Option<Visibility>,
+    /// `position-scale`: whether the box grows with the world its anchor is drawn in.
+    pub scaled: Option<bool>,
     /// What [`Self::fallbacks`] stand for, read from the `@position-try` rules when the cascade
     /// ends.
     pub options: Rc<[TryOption]>,
@@ -1277,6 +1279,7 @@ impl AnchorStyle {
         take(&mut self.fallbacks, &other.fallbacks);
         take(&mut self.order, &other.order);
         take(&mut self.visibility, &other.visibility);
+        take(&mut self.scaled, &other.scaled);
         for (to, from) in self.values.iter_mut().zip(&other.values) {
             take(to, from);
         }
@@ -1321,6 +1324,10 @@ impl AnchorStyle {
                 Some(order) => format!("{} {}", order.to_css(), fallbacks_css(this)),
             },
             "position-visibility" => this.and_then(|a| a.visibility).unwrap_or_default().to_css(),
+            "position-scale" => match this.and_then(|a| a.scaled) {
+                Some(true) => "anchor".into(),
+                _ => "none".into(),
+            },
             _ => return None,
         })
     }
@@ -1347,7 +1354,7 @@ pub fn alignment_css(align: Option<SelfAlign>) -> Option<&'static str> {
     })
 }
 
-const PROPERTIES: [&str; 8] = [
+const PROPERTIES: [&str; 9] = [
     "anchor-name",
     "anchor-scope",
     "position-anchor",
@@ -1356,6 +1363,7 @@ const PROPERTIES: [&str; 8] = [
     "position-try-fallbacks",
     "position-try-order",
     "position-visibility",
+    "position-scale",
 ];
 
 pub fn property(name: &str) -> Option<&'static str> {
@@ -1452,6 +1460,15 @@ pub(crate) fn apply(property: &str, value: &str, x: &mut crate::Extras) -> Resul
                 Visibility::parse(&keyword)
             };
             patch.visibility.is_some()
+        }
+        "position-scale" => {
+            patch.scaled = match keyword.as_str() {
+                _ if initial => Some(false),
+                "none" => Some(false),
+                "anchor" => Some(true),
+                _ => None,
+            };
+            patch.scaled.is_some()
         }
         _ => false,
     };
@@ -1709,6 +1726,19 @@ mod tests {
             crate::Engine::compile(".box { font-size: 32px; width: anchor-size(width, 2em) }");
         let cs = engine.compute(crate::tests::box_node(), None, &crate::Env::default());
         assert_eq!(cs.base.size.width, Some(gpui::px(64.).into()));
+    }
+
+    #[test]
+    fn a_later_rule_takes_the_scale_of_the_anchor_back() {
+        assert_eq!(computed("position-scale", "ANCHOR"), "anchor");
+        let engine = crate::Engine::compile(
+            ".box { position-anchor: --a; position-scale: anchor } .box { position-scale: none }",
+        );
+        let cs = engine.compute(crate::tests::box_node(), None, &crate::Env::default());
+        let anchor = cs.extras.anchor.as_deref();
+        assert_eq!(AnchorStyle::css(anchor, "position-scale").unwrap(), "none");
+        assert_eq!(AnchorStyle::css(anchor, "position-anchor").unwrap(), "--a");
+        assert!(!accepts("position-scale", "2"));
     }
 
     #[test]
