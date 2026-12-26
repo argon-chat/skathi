@@ -217,7 +217,8 @@ pub use sk_app::embed::{
     PartitionKind, PartitionUsage,
 };
 pub use sk_app::embed::{
-    monotonic_ns, FrameDropReason, FrameEvent, FramePrecision, FramePresent, FrameWatch,
+    monotonic_ns, EstimateReason, FrameDropReason, FrameEvent, FramePrecision, FramePresent,
+    FrameWatch, PresentTiming, WindowFrameEvent, WindowFrameWatch,
 };
 #[cfg(feature = "types")]
 pub use sk_app::embed::{specta, Type};

@@ -904,6 +904,7 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
         present(window);
     }
     if again {
+        window.want_frame();
         next_frame(window);
     }
     if let Some(at) = rests_at.filter(|at| *at > now) {
@@ -940,6 +941,7 @@ fn changed_by_input(id: u32, window: &mut Window) {
         i.kept.dirty || i.kept.drawing.lock().version() != i.live.shown || i.live.animate
     });
     if changed == Some(true) {
+        window.want_frame();
         match windows::is_primary(windows::key(window)) {
             true => sk_runtime::frames::wake(),
             false => window.refresh(),

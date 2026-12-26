@@ -456,6 +456,8 @@ With `SK_LOG=sk_tree::surface::feedback=debug`, each `Superseded` frame logs its
 | macOS                                                      | the drawable's `presentedTime`; `refresh_interval` is the nominal period                                                 | a drawable macOS hands back without a `presentedTime`, as it can at sparse presents and during a live resize, that no later present was aimed at the same refresh: placed on the refresh it was aimed at, the display link's target or, while the window is resized, a refresh after its present                               |
 | Linux                                                      |                                                                                                                          | about a refresh after the window's tick                                                                                                                                                                                                                                                                                        |
 
+A frame of a window that cannot be seen is always `Estimated` on Windows. The system goes on taking the presents of a window other windows cover, and shows none of them. A window opened with `SK_WINDOW_FOCUS=never` starts behind every other one, so it is often covered: to measure frames, leave a part of it in sight. It needs no focus.
+
 On Windows, gpui presents with `Present(0)` on a flip-model swap chain. Its vsync thread waited for each refresh in `DwmFlush`, which returns when DWM is done composing, anywhere in the refresh; it waits on the vblank of the display showing the first shown window (`IDXGIOutput::WaitForVBlank`), with `DwmFlush` as the fallback, so the tick keeps its place in the refresh, about 0.05 to 0.15 of it after the vblank, at low present rates too. DWM silently discards a present that a newer one replaced before its vblank. Skathi records which frame of each surface every window present carries, and its vsync thread reads the outcome every refresh while any frame waits, and once more after each present. On Windows 11 it reads DirectComposition's frame statistics (`DCompositionGetStatistics`, `DCompositionGetTargetStatistics`), which say when DWM started each of its frames and when each display showed it; Windows keeps the last 300, so a late read loses nothing. On Windows 10, and while Windows flips a window straight to its display on a hardware plane without DWM, it reads the swap chain's `GetFrameStatistics` (`PresentCount`, `PresentRefreshCount`, `SyncQPCTime`). DWM stamps those of a composed window with the primary display's refreshes, whichever display the window is on. A frame is `Presented` by the first window present the display showed that carried it; a present whose place in a DWM frame a newer one took was discarded. With the swap chain's statistics alone, so was one they skipped over, unless a refresh was free for it between its neighbours, in which case it is placed there as `Estimated`. While no frame waits, the vsync thread sleeps as before, so an idle window costs nothing.
 
 ### Threading
@@ -597,6 +599,40 @@ With several displays, each window's events are timed by the display it is on. T
 DWM starts its frames on the primary display's vblanks, also those for other displays. The low shares are stretches where a window's presents kept finishing just as DWM started a frame, with nothing changing on the primary display: the frame a present reached cannot be told then, and those events are `Estimated`, at most a refresh off. A window on a hardware plane is timed by its own flips instead: 97–99.6 % at 60 fps and every refresh, on either 165 Hz display. On Windows 10 a window on another display than the primary gets mostly `Estimated` events, with the option on or off.
 
 The option is off by default and applies to the whole process. It costs nothing while no frame waits for its event, and macOS and Linux ignore it.
+
+## When a window's frames are on screen
+
+`on_frame` follows one surface. `Handle::on_window_frame` follows what the windows themselves present, whatever is in them: a page, or an element your program paints. Use it to count the frames an animation or a scroll dropped:
+
+```rust
+use skathi::{PresentTiming, WindowFrameEvent};
+
+let _frames = handle.on_window_frame(move |event| match event {
+    WindowFrameEvent::Presented { shown_at, missed, timing, .. } => {
+        stats.shown(shown_at, missed);
+        if let PresentTiming::Estimated(reason) = timing {
+            stats.estimated(reason);
+        }
+    }
+    WindowFrameEvent::Dropped { .. } => stats.replaced(),
+    _ => {}
+});
+```
+
+- **`missed`** is the number of refreshes that repeated the frame before because this one came late. It is counted on the display's own refreshes, and only from the moment the window wanted a frame: while an animation or `requestAnimationFrame` runs, that is every refresh; after a rest, it is from the input or the change that ended it. A window with nothing new to show misses none, and neither does one Skathi draws at a lower rate on purpose. The sum over a scroll is its number of dropped frames.
+- **`Dropped`** is a frame the next one replaced before any refresh. The refresh it was meant for is in the next frame's `missed`, so do not count it twice.
+- **`timing`** is `Exact`, or `Estimated` with the reason:
+
+| `EstimateReason` | What happened                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NotVisible`     | the window was covered by other windows, minimized, hidden or on another desktop. It was not on screen: `shown_at` is when it would have been           |
+| `NoStatistics`   | the system said nothing about the frame                                                                                                                 |
+| `Undecided`      | the frame was ready just as the compositor began one of its own, and nothing told whether that one or the next took it: `shown_at` can be a refresh off |
+| `NotedLate`      | the system noted the time only after a later frame was shown: `shown_at` is the refresh the compositor made the frame for                               |
+
+To compare two runs, look at their estimates first: each `Undecided` frame can put one missed refresh more or less into the sum.
+
+The watch works from any thread and needs no surface and no focus. It costs nothing while the windows rest, and ends when you drop it. The callback follows the [threading rules](#threading) of `on_frame`. Windows and macOS report window frames; on Linux it is never called. This API is unstable: it may change in a minor release.
 
 ## Device loss
 

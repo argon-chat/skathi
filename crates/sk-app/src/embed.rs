@@ -108,6 +108,9 @@ pub use sk_tree::surface::{
     MetalDevice, MetalEvent, SharedTexture, SurfaceDisplay, SurfaceError, SurfaceEvent,
     SurfaceFormat, SurfaceHandle, SurfaceInfo, SurfaceInput, SurfaceStats, SurfaceWatch, WheelUnit,
 };
+pub use sk_tree::window_frames::{
+    EstimateReason, PresentTiming, WindowFrameEvent, WindowFrameWatch,
+};
 #[cfg(feature = "types")]
 pub use specta::{self, Type};
 
@@ -1632,6 +1635,19 @@ impl Handle {
     /// [`Self::display`] for an open window's Skathi ID.
     pub fn display_for(&self, id: u64) -> Option<SurfaceDisplay> {
         sk_tree::surface::watched_display(Some(id))
+    }
+
+    /// Hears when each frame the app's windows present reached the screen, how that time is known,
+    /// and how many refreshes the window missed before it, until the returned guard drops. Windows
+    /// and macOS; elsewhere it is never called. It runs on the thread that paces the windows, or on
+    /// one of the system's: record and return.
+    ///
+    /// Unstable: this API may change in a minor release.
+    pub fn on_window_frame(
+        &self,
+        hear: impl FnMut(WindowFrameEvent) + Send + 'static,
+    ) -> WindowFrameWatch {
+        sk_tree::window_frames::on_window_frame(hear)
     }
 
     /// Asks the main window to draw HDR on a display that can, whatever the page shows: for HDR
