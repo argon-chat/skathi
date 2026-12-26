@@ -118,3 +118,19 @@ test(
   },
   T,
 );
+
+test(
+  "a large image comes to a window that asks for no frame",
+  async () => {
+    const scale = Number(await app.eval("devicePixelRatio"));
+    await set({ still: "", image: "" });
+    await Bun.sleep(500);
+    await set({ image: "large" });
+    // Any command would bring a frame of its own, so there is none before the one that looks.
+    await Bun.sleep(5000);
+    const [red, green, blue] = (await shot()).at(Math.round(30 * scale), Math.round(30 * scale));
+    expect([red, green, blue]).toEqual([255, 0, 0]);
+    await app.expectNoErrors();
+  },
+  T,
+);

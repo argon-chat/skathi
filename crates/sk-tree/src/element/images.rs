@@ -9,7 +9,8 @@ use super::{Canvas, ElementContext, Rect};
 /// An image of RGBA pixels for [`Canvas::draw_image`]. A clone is the same image.
 ///
 /// It can be made, changed and dropped on any thread, and drawn in several elements. A change is
-/// shown with the next frame, records nothing again and copies only what changed to the GPU.
+/// shown with the next frame, records nothing again and copies only what changed to the GPU. At most
+/// 4 MB of all images are copied in a frame: a larger one appears, or changes, a few frames later.
 ///
 /// The pixels stay in memory beside those on the GPU, which may lose them. Both are given back when
 /// the last clone is dropped and no picture shows the image any more, or by [`Self::release`].
@@ -17,11 +18,18 @@ use super::{Canvas, ElementContext, Rect};
 pub struct Image(Arc<Shared>);
 
 #[derive(Debug)]
-struct Shared(Arc<VnImage>);
+struct Shared {
+    image: Arc<VnImage>,
+    /// After the image: the frame it asks for must find the image gone.
+    _wake: WakeOnDrop,
+}
 
-impl Drop for Shared {
+/// Asks for the frame that gives the video memory back.
+#[derive(Debug)]
+struct WakeOnDrop;
+
+impl Drop for WakeOnDrop {
     fn drop(&mut self) {
-        // The frame that gives the video memory back.
         sk_runtime::frames::wake();
     }
 }
@@ -36,6 +44,8 @@ pub enum ImageError {
     Length { expected: usize, given: usize },
     /// The rectangle is not within the image.
     Outside,
+    /// [`Image::release`] was called, on this clone or another.
+    Released,
 }
 
 impl std::fmt::Display for ImageError {
@@ -51,6 +61,7 @@ impl std::fmt::Display for ImageError {
                 "{given} bytes of pixels where {expected} are needed, four for each pixel"
             ),
             Self::Outside => write!(f, "the rectangle to change is not within the image"),
+            Self::Released => write!(f, "the image was released: make a new one"),
         }
     }
 }
@@ -59,6 +70,7 @@ impl std::error::Error for ImageError {}
 
 /// How pixels are drawn at a size that is not their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageFilter {
     /// Blended with their neighbours.
     #[default]
@@ -75,6 +87,15 @@ fn check_length(width: u32, height: u32, given: usize) -> Result<(), ImageError>
     }
 }
 
+/// Asks for the frame that shows a change, unless the image `has` no pixels any more.
+fn woken(has: bool) -> Result<(), ImageError> {
+    if !has {
+        return Err(ImageError::Released);
+    }
+    sk_runtime::frames::wake();
+    Ok(())
+}
+
 impl Image {
     pub const MAX_SIDE: u32 = VN_IMAGE_SIDE;
 
@@ -86,22 +107,22 @@ impl Image {
             return Err(ImageError::Size { width, height });
         }
         check_length(width, height, pixels.len())?;
-        let image = VnImage::new([width, height], pixels);
-        Ok(Self(Arc::new(Shared(image))))
+        Ok(Self(Arc::new(Shared {
+            image: VnImage::new([width, height], pixels),
+            _wake: WakeOnDrop,
+        })))
     }
 
     pub fn size(&self) -> Size<u32> {
-        let [width, height] = self.0 .0.size();
+        let [width, height] = self.0.image.size();
         size(width, height)
     }
 
     /// Replaces all pixels. The size stays.
     pub fn update(&self, pixels: Vec<u8>) -> Result<(), ImageError> {
-        let [width, height] = self.0 .0.size();
+        let [width, height] = self.0.image.size();
         check_length(width, height, pixels.len())?;
-        self.0 .0.replace(pixels);
-        sk_runtime::frames::wake();
-        Ok(())
+        woken(self.0.image.replace(pixels))
     }
 
     /// Replaces the pixels of the rectangle that starts at `x`, `y`.
@@ -111,23 +132,22 @@ impl Image {
         [width, height]: [u32; 2],
         pixels: &[u8],
     ) -> Result<(), ImageError> {
-        let own = self.0 .0.size();
+        let own = self.0.image.size();
         let within = |at: u32, side: u32, of: u32| at.checked_add(side).is_some_and(|v| v <= of);
         if !within(x, width, own[0]) || !within(y, height, own[1]) {
             return Err(ImageError::Outside);
         }
         check_length(width, height, pixels.len())?;
-        if !pixels.is_empty() {
-            self.0 .0.write([x, y, width, height], pixels);
-            sk_runtime::frames::wake();
+        if pixels.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        woken(self.0.image.write([x, y, width, height], pixels))
     }
 
     /// Gives its memory back at once, whoever still holds or shows it: nothing is drawn in its
-    /// place from now on.
+    /// place from now on, and it cannot be changed any more.
     pub fn release(&self) {
-        self.0 .0.release();
+        self.0.image.release();
         sk_runtime::frames::wake();
     }
 }
@@ -184,7 +204,7 @@ impl Canvas<'_> {
         };
         let bounds = self.state.rect(rect);
         self.emit(super::canvas::Op::Image(Drawn {
-            image: image.0 .0.clone(),
+            image: image.0.image.clone(),
             source: [source.x, source.y, source.width, source.height],
             bounds,
             filter: self.state.filter,

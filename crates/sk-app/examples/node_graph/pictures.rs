@@ -63,7 +63,8 @@ pub struct Counted {
 }
 
 /// `<picture-probe>`: text at the `scale` it is given, followed as `step` and `rest` say, and an
-/// image that `image` makes on another thread, changes, drops or releases.
+/// image that `image` makes on another thread, changes, drops or releases. With `still` it asks for
+/// no frame of its own.
 #[derive(Default)]
 pub struct Probe {
     image: Option<Image>,
@@ -72,25 +73,31 @@ pub struct Probe {
     asked: String,
     paints: u32,
     said: Option<Counted>,
+    still: bool,
 }
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
+/// The side of an image that takes many frames to reach the GPU.
+const LARGE: u32 = 4096;
 
 impl Probe {
     pub fn new(cx: &mut ElementContext) -> Self {
         let mut own = Self::default();
         own.read(cx);
-        cx.animate();
         own
     }
 
     fn read(&mut self, cx: &mut ElementContext) {
+        self.still = cx.attribute("still").is_some();
+        if !self.still {
+            cx.animate();
+        }
         let mut number = |name: &str| cx.attribute(name).and_then(|v| v.parse::<f32>().ok());
         let scale = number("scale").unwrap_or(1.);
         if let (Some(step), Some(rest)) = (number("step"), number("rest")) {
             let rest = Duration::from_secs_f32(rest / 1000.);
-            cx.set_text_zoom(TextZoom { step, rest });
+            cx.set_text_zoom(TextZoom::new(step, rest));
         }
         cx.set_view("text", View::new(scale, at(10.3, 60.4)));
         let asked = cx.attribute("image").unwrap_or_default();
@@ -98,10 +105,12 @@ impl Probe {
             return;
         }
         match (asked.as_str(), &self.image) {
-            ("load", _) => {
+            ("load" | "large", _) => {
                 let (loaded, handle) = (self.loaded.clone(), cx.handle());
+                let side = if asked == "large" { LARGE } else { 2 };
                 std::thread::spawn(move || {
-                    let image = Image::new(2, 2, RED.repeat(4)).expect("four pixels");
+                    let pixels = RED.repeat((side * side) as usize);
+                    let image = Image::new(side, side, pixels).expect("four bytes a pixel");
                     *loaded.lock().unwrap() = Some(image);
                     handle.wake();
                 });
@@ -159,7 +168,9 @@ impl NativeElement for Probe {
                     cx.emit("counted", &counted);
                     self.said = Some(counted);
                 }
-                cx.animate();
+                if !self.still {
+                    cx.animate();
+                }
             }
             _ => {}
         }
