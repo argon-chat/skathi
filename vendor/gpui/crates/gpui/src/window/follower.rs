@@ -24,6 +24,28 @@ impl VnDrawnTransform {
             None => self.drawn,
         }
     }
+
+    /// Where `at`, a point of the window, is in what is drawn under it. `None` when nothing is, as
+    /// under `scale(0)`.
+    pub fn point_in(&self, at: Point<Pixels>, scale_factor: f32) -> Option<Point<Pixels>> {
+        let by = self.get();
+        if by.is_unit() {
+            return Some(at);
+        }
+        let at = by.inverse()?.apply(at.map(|v| v * scale_factor));
+        let at = at.map(|v| v / scale_factor);
+        (at.x.0.is_finite() && at.y.0.is_finite()).then_some(at)
+    }
+}
+
+impl DeferredDraw {
+    /// The mask it is drawn under.
+    pub(super) fn vn_mask(&self) -> Option<ContentMask<Pixels>> {
+        match self.vn_unseen {
+            true => Some(ContentMask::default()),
+            false => self.content_mask,
+        }
+    }
 }
 
 /// Where a follower goes ([`Window::vn_move_followers`]).
@@ -98,6 +120,14 @@ impl Window {
         result
     }
 
+    /// `f` out of sight. It is painted all the same, for a text input in it to keep the keyboard.
+    fn vn_out_of_sight<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = mem::replace(&mut self.vn_unseen, true);
+        let result = self.with_content_mask(Some(ContentMask::default()), f);
+        self.vn_unseen = outer;
+        result
+    }
+
     /// Prepaints the follower `key`, which [`Self::vn_paint_follower`] paints with the same `shown`:
     /// false for one that is out of sight for now.
     pub fn vn_prepaint_follower<R>(
@@ -109,7 +139,7 @@ impl Window {
         if self.vn_follower_shift.is_some() {
             return match shown {
                 true => f(self),
-                false => self.vn_with_hidden(f),
+                false => self.vn_out_of_sight(f),
             };
         }
         let shift = Shift::default();
@@ -120,7 +150,7 @@ impl Window {
         let result = self.vn_in_follower(shift.clone(), f);
         let frame = &mut self.next_frame;
         for draw in &mut frame.deferred_draws[deferred..] {
-            draw.vn_hidden |= !shown;
+            draw.vn_unseen = self.vn_unseen || !shown;
             draw.content_mask = Some(match &draw.content_mask {
                 Some(mask) => clip.intersect(mask),
                 None => clip,
@@ -157,25 +187,25 @@ impl Window {
     pub fn vn_paint_follower(&mut self, key: u32, shown: bool, f: impl FnOnce(&mut Self)) {
         let clip = self.snapped_content_mask();
         let mut all = self.next_frame.vn_followers.iter();
-        let Some(at) = all.rposition(|own| own.key == key) else {
-            if shown {
-                f(self);
-            }
-            return;
+        let can_follow = self.next_frame.scene.vn_can_follow();
+        let at = all.rposition(|own| own.key == key).filter(|at| {
+            let own = &mut self.next_frame.vn_followers[*at];
+            own.moves &= can_follow;
+            own.moves
+        });
+        let Some(at) = at else {
+            return match shown {
+                true => f(self),
+                false => self.vn_out_of_sight(f),
+            };
         };
-        let own = &mut self.next_frame.vn_followers[at];
-        let shift = own.shift.clone();
-        own.moves &= self.next_frame.scene.vn_can_follow();
-        if own.moves {
-            let controls = self.next_frame.window_control_hitboxes.len();
-            self.next_frame.scene.vn_begin_follower(key, clip, shown);
-            self.vn_in_follower(shift, f);
-            self.next_frame.scene.vn_end_follower();
-            self.next_frame.vn_followers[at].moves =
-                self.next_frame.window_control_hitboxes.len() == controls;
-        } else if shown {
-            f(self);
-        }
+        let shift = self.next_frame.vn_followers[at].shift.clone();
+        let controls = self.next_frame.window_control_hitboxes.len();
+        self.next_frame.scene.vn_begin_follower(key, clip, shown);
+        self.vn_in_follower(shift, f);
+        self.next_frame.scene.vn_end_follower();
+        self.next_frame.vn_followers[at].moves =
+            self.next_frame.window_control_hitboxes.len() == controls;
     }
 
     pub(super) fn vn_reuse_followers(&mut self, range: &Range<PrepaintStateIndex>) {
@@ -222,5 +252,78 @@ impl Window {
             self.invalidate_character_coordinates();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        AnyElement, AvailableSpace, Context, TestAppContext, Window, canvas, deferred, div,
+        prelude::*, px, size,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    /// What was painted, and whether any of it could be seen.
+    type Log = Rc<RefCell<Vec<(&'static str, bool)>>>;
+
+    fn probe(name: &'static str, log: &Log) -> AnyElement {
+        let log = log.clone();
+        let paint = move |_, _, window: &mut Window, _: &mut _| {
+            let seen = !window.content_mask().bounds.is_empty();
+            log.borrow_mut().push((name, seen));
+        };
+        canvas(|_, _, _| (), paint).size(px(10.)).into_any_element()
+    }
+
+    struct Page {
+        shown: bool,
+        log: Log,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (shown, log) = (self.shown, self.log.clone());
+            canvas(
+                move |_, window, cx| {
+                    let nested = deferred(probe("nested", &log));
+                    let mut child = div()
+                        .child(probe("in flow", &log))
+                        .child(deferred(div().child(probe("deferred", &log)).child(nested)))
+                        .into_any_element();
+                    window.vn_prepaint_follower(1, shown, |window| {
+                        child.layout_as_root(AvailableSpace::min_size(), window, cx);
+                        child.prepaint(window, cx);
+                    });
+                    child
+                },
+                move |_, mut child, window, cx| {
+                    window.vn_paint_follower(1, shown, |window| child.paint(window, cx));
+                },
+            )
+            .size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn what_cannot_move_is_painted_out_of_sight_and_keeps_its_input(cx: &mut TestAppContext) {
+        let log = Log::default();
+        let view_log = log.clone();
+        let window = cx.open_window(size(px(200.), px(200.)), move |_, _| Page {
+            shown: true,
+            log: view_log,
+        });
+        for shown in [true, false, true] {
+            cx.run_until_parked();
+            log.borrow_mut().clear();
+            window
+                .update(cx, |page, _, cx| {
+                    page.shown = shown;
+                    cx.notify();
+                })
+                .unwrap();
+            let painted = log.borrow().clone();
+            let all = ["in flow", "deferred", "nested"];
+            assert_eq!(painted, all.map(|name| (name, shown)));
+        }
     }
 }
