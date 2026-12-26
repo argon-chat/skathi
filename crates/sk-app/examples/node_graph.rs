@@ -12,11 +12,14 @@
 //! the page for another: it puts an `<input>` on the anchor `--title`. Attributes: `count` makes that
 //! many nodes, `locked` keeps them in place, `names` is a JSON object of titles by node.
 
+#[path = "node_graph/pictures.rs"]
+mod pictures;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use sk_app::embed::element::{
-    at, rgb, Canvas, Change, Cursor, ElementContext, ElementInput, Handled, KeyCode, NativeElement,
-    Point, Pointer, Rect, StyledBox, View, Width,
+    at, rgb, Canvas, Change, Cursor, ElementContext, ElementInput, Handled, Image, KeyCode,
+    NativeElement, Point, Pointer, Rect, StyledBox, TextZoom, View, Width,
 };
 use sk_app::embed::Builder;
 use skathi_macros::data;
@@ -62,6 +65,8 @@ struct Node {
     /// How often it was renamed.
     renamed: u64,
     rows: [String; ROWS],
+    /// Which of the images it shows.
+    picture: Option<usize>,
     /// The wires that end in it.
     wires: Vec<usize>,
 }
@@ -118,6 +123,7 @@ impl Graph {
                     home: place,
                     at: place,
                     title: format!("{name} {i}"),
+                    picture: pictures::PICTURED.iter().position(|n| *n == name),
                     renamed: 0,
                     rows: std::array::from_fn(|_| {
                         format!("{} {:.2}", random.pick(&PORTS), random.next() * 9.99)
@@ -179,6 +185,7 @@ enum Drag {
 
 struct NodeGraph {
     graph: Graph,
+    pictures: [Image; 2],
     /// Counts the graphs made. A node or a wire of another graph is another picture.
     made: u64,
     view: View,
@@ -194,6 +201,7 @@ impl NodeGraph {
     fn new(cx: &mut ElementContext) -> Self {
         let mut own = Self {
             graph: Graph::default(),
+            pictures: pictures::thumbnails(),
             made: 0,
             view: View::new(1., at(24., 24.)),
             hovered: None,
@@ -203,6 +211,7 @@ impl NodeGraph {
             locked: false,
         };
         own.read_attributes(cx);
+        cx.set_text_zoom(TextZoom::SHARP);
         cx.set_view("graph", own.view);
         own
     }
@@ -270,6 +279,13 @@ impl NodeGraph {
                 c.element("row", Rect::new(x, top, NODE.0 - 2., 20.), |c| {
                     c.text(row.clone())
                 });
+            }
+            if let Some(picture) = node.picture {
+                let place = Rect::new(x + 8., y + 53., 36., 36.);
+                c.save();
+                c.clip_round_rect(place, 4.);
+                c.draw_image(&self.pictures[picture], place);
+                c.restore();
             }
             for (port, side) in [(at(0., 42.), NODE.0), (at(0., 62.), 0.)] {
                 let accent = c.token("--accent").and_then(|t| t.color());
@@ -637,7 +653,9 @@ fn main() {
                 Box::new(Probe)
             })
             .event::<()>("frame-probe", "frame")
-            .event::<bool>("frame-probe", "visible");
+            .event::<bool>("frame-probe", "visible")
+            .element("picture-probe", |cx| Box::new(pictures::Probe::new(cx)))
+            .event::<pictures::Counted>("picture-probe", "counted");
     }
     #[cfg(target_os = "macos")]
     if let Err(e) = builder.run_on_main_thread(|exit| i32::from(!exit.clean)) {
