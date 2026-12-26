@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::boxes::{Placed, Texts};
+use super::images::{Drawn, ImageFilter};
 use super::kept::{Kept, Part, PartKey, Reads, Source, Value, View};
 use super::looks::StyledBox;
 use super::{Rect, Token};
@@ -67,7 +68,7 @@ pub struct Shadow {
 pub(super) struct State {
     origin: Point<f32>,
     scale: f32,
-    alpha: f32,
+    pub(super) alpha: f32,
     /// `None` is the colour the element inherits.
     fill: Option<Background>,
     stroke: Option<Hsla>,
@@ -81,6 +82,7 @@ pub(super) struct State {
     italic: Option<bool>,
     align: Align,
     baseline: Baseline,
+    pub(super) filter: ImageFilter,
     pub(super) scope: VnScope,
 }
 
@@ -102,6 +104,7 @@ impl Default for State {
             italic: None,
             align: Align::Left,
             baseline: Baseline::Alphabetic,
+            filter: ImageFilter::Smooth,
             scope: VnScope::default(),
         }
     }
@@ -192,6 +195,7 @@ impl Op {
             }
             Op::Line(from, to, _) => is_finite_point(from) && is_finite_point(to),
             Op::Wire(points, _) => points.iter().all(is_finite_point),
+            Op::Image(image) => image.is_finite(),
             Op::Text(line, origin, _) => {
                 is_finite_point(&origin.map(f32::from)) && f32::from(line.width).is_finite()
             }
@@ -206,6 +210,7 @@ pub(super) enum Op {
     Shadow(Bounds<Pixels>, Corners<Pixels>, BoxShadow),
     Line(Point<f32>, Point<f32>, VnStroke),
     Wire([Point<f32>; 4], VnStroke),
+    Image(Drawn),
     /// The top left of the line's box.
     Text(Box<ShapedLine>, Point<Pixels>, f32),
 }
@@ -901,7 +906,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn emit(&mut self, op: Op) {
+    pub(super) fn emit(&mut self, op: Op) {
         let scope = self.state.scope;
         if !op.is_finite() || !is_finite_scope(&scope) {
             return self.say_not_finite();
@@ -915,7 +920,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn say_not_finite(&self) {
+    pub(super) fn say_not_finite(&self) {
         self.el.advise(
             "not-finite",
             "something was given a coordinate or a size that is not a finite number: it is not \
@@ -948,6 +953,7 @@ impl<'a> Canvas<'a> {
             }
             Op::Line(from, to, stroke) => return out.line(*from, *to, &stroked(stroke)),
             Op::Wire(points, stroke) => return out.wire(*points, &stroked(stroke)),
+            Op::Image(image) => return image.paint(out, alpha),
             Op::Shadow(..) | Op::Text(..) => {}
         }
         let scale = self.window.scale_factor();

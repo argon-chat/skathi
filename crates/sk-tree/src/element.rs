@@ -8,9 +8,11 @@
 mod anchors;
 mod boxes;
 mod canvas;
+mod images;
 mod input;
 mod kept;
 mod looks;
+mod text;
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -27,12 +29,14 @@ use sk_runtime::redjs::api::{Context, Value as JsValue};
 pub use crate::surface::KeyCode;
 pub(crate) use anchors::{drawn, in_picture};
 pub use canvas::{Align, Baseline, Canvas, Radii, Shadow, TextMetrics, Width};
+pub use images::{Image, ImageError, ImageFilter};
 pub(crate) use input::wants_motion;
 pub(crate) use input::{handled, passes, tap};
 pub use input::{ElementInput, Handled, Pointer, PointerKind};
 pub use kept::{PartKey, View};
 pub use looks::StyledBox;
 pub use sk_css::Token;
+pub use text::{TextMemory, TextZoom};
 
 pub use gpui::{
     hsla, linear_color_stop, linear_gradient, point as at, rgb, rgba, Background,
@@ -793,6 +797,11 @@ pub(crate) fn cursor(id: u32) -> Option<CursorStyle> {
 /// Once a frame and window, before the draw: what changed without the page is recorded, and the
 /// last scene is presented again.
 pub(crate) fn tick(window: &mut Window, app: &mut App) {
+    // The memory of an image is given back by a frame, also after its element went away.
+    let images = ANY.load(Ordering::Relaxed) && images::changed(window);
+    if images {
+        present(window);
+    }
     if none_live() {
         return;
     }
@@ -809,7 +818,7 @@ pub(crate) fn tick(window: &mut Window, app: &mut App) {
         }
         for i in all.values().filter(|i| i.live.window != here) {
             let due = i.kept.drawing.lock().rests_at().is_some_and(|at| at <= now);
-            elsewhere |= i.live.woken || due;
+            elsewhere |= i.live.woken || due || images;
         }
         elsewhere
     });
