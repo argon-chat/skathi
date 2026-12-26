@@ -80,7 +80,7 @@ In your own executable's Cargo manifest, enable the loader along with the featur
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.7", default-features = false, features = ["prod", "native-aot", "no-devtools"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "native-aot", "no-devtools"] }
 ```
 
 Build the exe with that environment and use the embedder's [static CRT configuration](/embedding/first-embedder/#3-the-static-crt-windows) and [build script](/embedding/first-embedder/#4-the-build-script) to apply Skathi's Windows linker arguments and resources. Put the built `skimage.dll` next to it for packaging. Then compile the payload for that exact exe:

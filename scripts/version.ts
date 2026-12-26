@@ -61,6 +61,12 @@ export function rewritePackage(pkg: Package, names: Set<string>, version: string
   pkg.version = version;
 }
 
+/** Moves the `skathi` dependency of the Cargo.toml samples in the docs. */
+export function rewriteSamples(text: string, version: string): string {
+  const minor = version.slice(0, version.lastIndexOf("."));
+  return text.replace(/^(skathi = (?:\{ version = )?")\d+\.\d+"/gm, (_, prefix: string) => prefix + minor + '"');
+}
+
 function bump(version: string | undefined): void {
   if (!version || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) || process.argv.length !== 3) {
     throw new Error("Usage: bun run version <x.y.z>");
@@ -77,6 +83,11 @@ function bump(version: string | undefined): void {
   for (const { path, pkg } of packages) {
     rewritePackage(pkg, names, version);
     writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
+  }
+  const pages = new Bun.Glob("docs/pages/embedding/*.{md,mdx}").scanSync(root);
+  for (const path of ["crates/skathi/README.md", ...pages]) {
+    const file = join(root, path);
+    writeFileSync(file, rewriteSamples(readFileSync(file, "utf8"), version));
   }
   for (const cwd of workspaces) execFileSync("cargo", ["update", "-w", "--offline"], { cwd, stdio: "inherit" });
   execFileSync("bun", ["install"], { cwd: root, stdio: "inherit" });

@@ -10,7 +10,7 @@ The default features give your exe everything Skathi's own host has. Most progra
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
 ```
 
 `default-features = false` drops everything; list what the app uses. Features are additive across your dependency graph, so one crate that depends on `skathi` with the defaults turns them back on for all.
@@ -118,7 +118,7 @@ Forms, lists, settings, a dashboard: the app is HTML and CSS, the logic is in yo
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
 ```
 
 For the release build, also `icu-root` (if the app formats in one language, or ships `icu.skpk`) and `no-devtools`. Measured: 86.0 MB and 361 crates as listed, 75.2 MB with those two.
@@ -131,7 +131,7 @@ A player, a chat client with stickers, a visualiser. Start from the defaults and
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = [
+skathi = { version = "0.15", default-features = false, features = [
     "prod", "types", "storages", "clipboard", "indexeddb",
     "audio", "video", "lottie", "webgpu",
 ] }
@@ -145,7 +145,7 @@ A background service with a tray icon, global hotkeys, and a window that opens n
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys"] }
 ```
 
 See [Window, tray and hotkeys](/embedding/desktop/) for the Rust API.

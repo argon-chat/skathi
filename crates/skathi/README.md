@@ -5,7 +5,7 @@ JavaScriptCore) inside your own Rust executable.
 
 ```toml
 [dependencies]
-skathi = "0.3"
+skathi = "0.15"
 ```
 
 ```rust,ignore

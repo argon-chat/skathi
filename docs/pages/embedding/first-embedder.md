@@ -56,7 +56,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-skathi = "0.4"
+skathi = "0.15"
 
 [build-dependencies]
 embed-resource = "3"
