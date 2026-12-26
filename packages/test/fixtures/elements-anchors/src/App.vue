@@ -19,7 +19,13 @@ function finish() {
 </script>
 
 <template>
-  <node-graph class="graph" tabindex="0" :names="JSON.stringify(names)" @rename="rename($event.detail)">
+  <node-graph
+    class="graph"
+    tabindex="0"
+    aria-label="Graph"
+    :names="JSON.stringify(names)"
+    @rename="rename($event.detail)"
+  >
     <template v-if="renaming">
       <input ref="field" v-model="renaming.title" class="rename" @keydown.enter="finish" />
       <span class="note">node {{ renaming.id }}</span>

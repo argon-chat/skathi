@@ -47,6 +47,7 @@ const target = computed(() => win.value?.el ?? null);
             class="graph"
             :class="{ light }"
             tabindex="0"
+            aria-label="Graph"
             :count="count"
             :locked="locked"
             :names="JSON.stringify(names)"
