@@ -493,8 +493,12 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
             output.color = hsla_to_rgba(u.color);
         } else if (kind == ITEM_PICTURE) {
             uint row = head.y >> 2u;
-            if ((items[row + 2u].z & 15u) == 0u) return output;
+            uint levels = items[row + 2u].z & 15u;
+            if (levels == 0u) return output;
             b = place_box(asfloat(items[row]), place, at_rest);
+            float2 density = asfloat(items[row + 1u]).zw / max(b.size, 1e-6);
+            float smaller = max(density.x, density.y);
+            output.color = float4(smaller, clamp(log2(smaller), 0.0, float(levels - 1u)), 0.0, 0.0);
             transform.rotation_scale[0] = float2(1.0, 0.0);
             transform.rotation_scale[1] = float2(0.0, 1.0);
             transform.translation = float2(0.0);
@@ -555,10 +559,10 @@ float4 sample_image(uint page, float2 texel, bool aligned) {
     return sample_drawing(image3, texel);
 }
 
-float4 sample_level(Texture2D<float4> source, float2 texel, uint level) {
-    uint width, height, levels;
-    source.GetDimensions(level, width, height, levels);
-    float2 uv = texel / float2(width, height);
+float4 sample_level(Texture2D<float4> source, float2 texel, uint level, float k) {
+    uint width, height;
+    source.GetDimensions(width, height);
+    float2 uv = texel / (float2(width, height) * k);
 #if defined(SK_METAL)
     return sample_linear_level(source, uv, float(level));
 #else
@@ -572,13 +576,15 @@ float4 sample_picture(uint page, float2 origin, float2 texel, float2 low, float2
     float k = 1.0 / float(1u << level);
     float2 from = low * k + 0.5;
     float2 at = origin * k + clamp(texel * k, from, max(high * k - 0.5, from));
-    if (page == 0u) return sample_level(image0, at, level);
-    if (page == 1u) return sample_level(image1, at, level);
-    if (page == 2u) return sample_level(image2, at, level);
-    return sample_level(image3, at, level);
+    if (page == 0u) return sample_level(image0, at, level, k);
+    if (page == 1u) return sample_level(image1, at, level, k);
+    if (page == 2u) return sample_level(image2, at, level, k);
+    return sample_level(image3, at, level, k);
 }
 
-float4 picture_color(uint page, uint row, float2 along, float2 size, bool at_rest) {
+// `smaller` and `level` come from the vertex stage: a GPU may sample four pixels with the level of
+// the first, and one outside the picture reads nothing from `items`.
+float4 picture_color(uint page, uint row, float2 along, float2 size, bool at_rest, float smaller, float level) {
     float4 source = asfloat(items[row + 1u]);
     uint4 tile = items[row + 2u];
     float2 origin = unsigned_pair(tile.x);
@@ -586,12 +592,10 @@ float4 picture_color(uint page, uint row, float2 along, float2 size, bool at_res
     float2 high = clamp(source.xy + source.zw, 0.0, unsigned_pair(tile.y));
     float2 texel = source.xy + along * source.zw;
     float2 density = source.zw / max(size, 1e-6);
-    float smaller = max(density.x, density.y);
     float4 color;
     if (smaller <= 1.0 & ((tile.z & PICTURE_NEAREST) != 0u | (at_rest & all(density == 1.0) & all(frac(source.xy) == 0.0)))) {
         color = sample_image(page, origin + clamp(floor(texel), floor(low), max(ceil(high) - 1.0, floor(low))) + 0.5, true);
     } else {
-        float level = clamp(log2(smaller), 0.0, float((tile.z & 15u) - 1u));
         uint whole = uint(level);
         color = sample_picture(page, origin, texel, low, high, whole);
         float rest = level - float(whole);
@@ -759,7 +763,7 @@ float4 vn_drawing_fragment(ItemVarying input) : SV_Target {
 
     if (kind == ITEM_PICTURE) {
         float2 along = (input.local - b.origin) / max(b.size, 1e-6);
-        float4 color = picture_color(head.w & 3u, head.y >> 2u, along, b.size, at_rest);
+        float4 color = picture_color(head.w & 3u, head.y >> 2u, along, b.size, at_rest, input.color.x, input.color.y);
         float2 edge = min(input.local - b.origin, b.origin + b.size - input.local) + 0.5;
         return blend_color(color, saturate(edge.x) * saturate(edge.y) * mask);
     }

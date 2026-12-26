@@ -346,7 +346,7 @@ fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
             scene.insert_primitive(quad_at(110. + x, 30. + y, 20., 20., color, 1.));
         }
         scene.insert_primitive(quad_at(120., 40., 10., 40., 0xffffff, 0.5));
-        scene.insert_primitive(quad_at(180., 20., 8., 8., 0x808080, 1.));
+        scene.insert_primitive(quad_at(181., 21., 8., 8., 0x808080, 1.));
         scene.insert_primitive(quad_at(200., 20., 20., 10., 0x2222cc, 1.));
         scene.insert_primitive(quad_at(240., 20., 10., 20., 0x0000ff, 1.));
     });
@@ -365,7 +365,8 @@ fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
     paint.picture(&four, two, at(110., 30., 40., 40.), true, 1.);
     fill(&mut paint, at(120., 40., 10., 40.), rgba(0xffffff80));
     let all = [0., 0., 64., 64.];
-    paint.picture(&checks, all, at(180., 20., 8., 8.), false, 1.);
+    // On odd pixels, so that the first of four at its edges is outside.
+    paint.picture(&checks, all, at(181., 21., 8., 8.), false, 1.);
     let scope = |x, y, w, h| VnScope {
         clip: Some(ContentMask::rect(at(x, y, w, h))),
         ..Default::default()
