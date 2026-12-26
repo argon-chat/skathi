@@ -28,34 +28,48 @@ const app = await launch({
 afterAll(() => app.close());
 
 type View = { scale: number; x: number; y: number };
-type Box = { x: number; y: number; width: number; height: number };
+const SIDES = ["x", "y", "width", "height"] as const;
+type Box = Record<(typeof SIDES)[number], number>;
+type Field = Box & { value: string; focused: boolean; from: number; to: number };
 
 const { x: left, y: top } = await app.locator(".graph").boundingBox();
 const dpr = Number(await app.eval("devicePixelRatio"));
 
-const view = async () => JSON.parse(String(await app.eval("JSON.stringify(page.heard.view)"))) as View;
+/** What `js` gives, of the shape of `like`. */
+async function read<T>(js: string, like: T): Promise<T> {
+  const value: unknown = JSON.parse(String(await app.eval(`JSON.stringify(${js})`)));
+  if (!isLike(value, like)) throw new Error(`${js} gave ${JSON.stringify(value)}`);
+  return value;
+}
+function isLike<T>(value: unknown, like: T): value is T {
+  if (typeof like !== "object" || like === null) return typeof value === typeof like;
+  if (typeof value !== "object" || value === null) return false;
+  const own = new Map<string, unknown>(Object.entries(value));
+  return Object.entries(like).every(([key, wanted]) => isLike(own.get(key), wanted));
+}
+const BOX: Box = { x: 0, y: 0, width: 0, height: 0 };
+
+const view = () => read<View>("page.heard.view", { scale: 0, x: 0, y: 0 });
 const draws = async () => Number((await app.send("perf")).builds);
-const field = async () =>
-  JSON.parse(
-    String(
-      await app.eval(`(() => {
-        const field = document.querySelector(".rename");
-        const { x, y, width, height } = field.getBoundingClientRect();
-        return JSON.stringify({ x, y, width, height, value: field.value, focused: document.activeElement === field,
-          from: field.selectionStart, to: field.selectionEnd });
-      })()`),
-    ),
+const field = () =>
+  read<Field>(
+    `(() => {
+      const field = document.querySelector(".rename");
+      const { x, y, width, height } = field.getBoundingClientRect();
+      return { x, y, width, height, value: field.value, focused: document.activeElement === field,
+        from: field.selectionStart, to: field.selectionEnd };
+    })()`,
+    { ...BOX, value: "", focused: false, from: 0, to: 0 },
   );
 /** Several boxes at one moment. */
-const boxes = async (...of: string[]) =>
-  JSON.parse(
-    String(
-      await app.eval(`JSON.stringify(${JSON.stringify(of)}.map(at => {
-        const { x, y, width, height } = document.querySelector(at).getBoundingClientRect();
-        return { x, y, width, height };
-      }))`),
-    ),
-  ) as Box[];
+const boxes = (...of: string[]) =>
+  read<Box[]>(
+    `${JSON.stringify(of)}.map(at => {
+      const { x, y, width, height } = document.querySelector(at).getBoundingClientRect();
+      return { x, y, width, height };
+    })`,
+    of.map(() => BOX),
+  );
 const wheel = (dx: number, dy: number, ctrl = false) => app.send("wheel", { x: left + 90, y: top + 60, dx, dy, ctrl });
 /** The press and the release are two inputs, as those of a mouse. */
 async function click(x: number, y: number, clicks = 1) {
@@ -180,7 +194,7 @@ test("it pans and zooms with the picture in the same frame, without a draw", asy
   await drawn();
   const seen = await look();
   standsByTheTitle(seen);
-  for (const side of ["x", "y", "width", "height"]) expect(Math.abs(seen.box[side] - moved[side])).toBeLessThan(0.6);
+  for (const side of SIDES) expect(Math.abs(seen.box[side] - moved[side])).toBeLessThan(0.6);
 });
 
 test("a click, typing and a composition work in it while it is scaled", async () => {
@@ -238,19 +252,20 @@ test("the parts of a control are where a scaled child shows them", async () => {
   await Bun.sleep(300);
   const { scale } = await view();
   expect(scale).toBeGreaterThan(1.9);
-  const read = (what: string) => app.eval(`document.querySelector(${JSON.stringify(what)}).value`);
+  const value = (of: string) => app.eval(`document.querySelector(${JSON.stringify(of)}).value`);
   const [amount, share, scroller] = await boxes(".amount", ".share", ".scroller");
   await click(amount!.x + amount!.width - 17 * scale, amount!.y + amount!.height / 4);
-  await until("a step up", async () => (await read(".amount")) === "1");
+  await until("a step up", async () => (await value(".amount")) === "1");
   await click(amount!.x + amount!.width - 17 * scale, amount!.y + (amount!.height * 3) / 4);
-  await until("a step down", async () => (await read(".amount")) === "0");
+  await until("a step down", async () => (await value(".amount")) === "0");
   await click(share!.x + share!.width * 0.75, share!.y + share!.height / 2);
-  expect(Math.abs(Number(await read(".share")) - 76)).toBeLessThan(4);
-  const bar = [scroller!.x + scroller!.width - 4 * scale, scroller!.y + scroller!.height * 0.75] as const;
+  expect(Math.abs(Number(await value(".share")) - 76)).toBeLessThan(4);
+  const bar = [scroller!.x + scroller!.width - 4 * scale, scroller!.y + scroller!.height * 0.6] as const;
   await app.send("mouse", { x: bar[0], y: bar[1], kind: "move" });
   await click(...bar);
   const scrolled = Number(await app.eval("document.querySelector('.scroller').scrollTop"));
-  expect(Math.abs(scrolled - 648 * 0.78)).toBeLessThan(60);
+  // The middle of the thumb, 28 of the 72 px of the track, goes to the press; 648 px are out of sight.
+  expect(scrolled).toBeCloseTo(((72 * 0.6 - 28 / 2) / (72 - 28)) * 648, 0);
 });
 
 test("a child taller than the window comes into sight whole, without a draw", async () => {
@@ -277,11 +292,13 @@ test("it goes with its node, which the arrow keys move", async () => {
   const now = await view();
   await click(left + now.x + 100 * now.scale, top + now.y + 90 * now.scale);
   await Bun.sleep(300);
-  const { shot, box } = await caught(() => app.press("right"));
+  // A press that a draw came after is made again.
+  let presses = 0;
+  const { shot, box } = await caught(() => {
+    presses++;
+    return app.press("right");
+  });
   const moved = box.x - left - now.x - now.scale;
-  // A press is ten of the graph, and one that a draw came after is made again.
-  const presses = Math.round(moved / now.scale / 10);
-  expect(presses).toBeGreaterThan(0);
   expect(Math.abs(moved - presses * 10 * now.scale)).toBeLessThan(0.6);
   standsByTheTitle({ shot, box, now: { ...now, x: now.x + moved } });
   await app.expectNoErrors();
