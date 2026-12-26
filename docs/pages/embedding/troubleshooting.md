@@ -22,11 +22,11 @@ order: 10
 
   **Fix:** Install LLVM and put its `bin` on `PATH`.
 
-- The first build takes long and downloads gigabytes
+- The first build takes long
 
-  **Cause:** The pinned JavaScriptCore prebuilt, about 1.6 GB unpacked on Windows, plus mimalloc, SQLite and ThorVG.
+  **Cause:** It compiles the whole engine, some 460 crates, after downloading the JavaScriptCore prebuilt, mimalloc, SQLite and ThorVG.
 
-  **Fix:** Nothing to fix: it happens once per machine. On CI, cache the folders `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` point at.
+  **Fix:** Nothing to fix: later builds reuse it. On CI, cache `target` and the folders `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` point at.
 
 - Windows refuses to start the exe
 

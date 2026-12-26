@@ -25,7 +25,9 @@ Skathi's root `Cargo.toml` pins taffy for gpui and patches it by path.
 1. Pick a Bun `main` commit that is green on Buildkite
    (`gh api repos/oven-sh/bun/commits/<sha>/status`). Its `scripts/build/deps/webkit.ts` and
    `webkit.sha256` give the engine commit and archive hashes. Bun's `canary` tag is stale; don't use it.
-2. Update redjs (`vendor/redjs`) to that engine and its prebuilt hashes; PR there.
+2. Update redjs (`vendor/redjs`) to that engine and its prebuilt hashes; PR there. Then push a tag
+   `webkit-slim-<first 12 of the engine>-1` in redjs and set `slim.*` in `pins.txt` from the release's
+   `SHA256SUMS`; until then embedders download the full archives.
 3. No-JIT inventories: `bun scripts/aot/no-jit.ts --write` (with `--remove JIT,WebAssembly,Interpreter`)
    for Windows. macOS inventories can be produced from Windows with `--platform macos-arm64` after the
    new macOS AOT prebuilt is placed in `vendor/redjs/prebuilt/bun-webkit-macos-arm64`.

@@ -56,7 +56,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-skathi = "0.4"
+skathi = "0.15"
 
 [build-dependencies]
 embed-resource = "3"
@@ -153,7 +153,7 @@ On macOS, `spawn` is replaced by `run_on_main_thread`; see [Shipping](/embedding
 cargo run --release
 ```
 
-The first build downloads the pinned JavaScriptCore prebuilt (about 1.6 GB unpacked on Windows), mimalloc, SQLite3 Multiple Ciphers and a ThorVG archive, and checks each against its hash. Later builds use the cache. `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` move it, for example onto a CI cache volume.
+The first build downloads the pinned JavaScriptCore prebuilt (50 to 75 MB, about 300 MB unpacked on Windows), mimalloc, SQLite3 Multiple Ciphers and a ThorVG archive, and checks each against its hash. Later builds use the cache. `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` move it, for example onto a CI cache volume.
 
 The window that opens belongs to your process. Close it and `wait` returns; your `main` decides what happens next.
 

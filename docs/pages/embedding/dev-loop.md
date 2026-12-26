@@ -17,7 +17,7 @@ Give your crate a feature that turns `prod` on, on by default:
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["types", "audio", "storages", "clipboard", "indexeddb", "webgpu", "lottie", "video", "hotkeys", "webview"] }
+skathi = { version = "0.15", default-features = false, features = ["types", "audio", "storages", "clipboard", "indexeddb", "webgpu", "lottie", "video", "hotkeys", "webview"] }
 
 [features]
 default = ["release"]

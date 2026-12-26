@@ -10,7 +10,7 @@ The default features give your exe everything Skathi's own host has. Most progra
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
 ```
 
 `default-features = false` drops everything; list what the app uses. Features are additive across your dependency graph, so one crate that depends on `skathi` with the defaults turns them back on for all.
@@ -70,7 +70,7 @@ Removed together, the optional features save 16.5 MB, a little less than the col
 
 The `fs` figure is from the release `sk-app` host with Skathi's own release profile, the defaults with and without `fs` (114.8 MB and 114.6 MB), not from the minimal embedder.
 
-What every build needs whatever the features: the JavaScriptCore prebuilt (a download of about 1.6 GB unpacked on Windows, cached), mimalloc, and on Windows the MSVC tools and `clang-cl`. None of the features above adds CMake, nasm or another toolchain: ThorVG, libvpx and SQLite are compiled by `cc` with the C and C++ compiler the build already needs.
+What every build needs whatever the features: the JavaScriptCore prebuilt (a download of 50 to 75 MB, about 300 MB unpacked on Windows, cached), mimalloc, and on Windows the MSVC tools and `clang-cl`. None of the features above adds CMake, nasm or another toolchain: ThorVG, libvpx and SQLite are compiled by `cc` with the C and C++ compiler the build already needs.
 
 On a clean target directory, with the JavaScriptCore prebuilt and the ThorVG archive already in their caches, the release build of that embedder took 3 min 39 s with the defaults and 2 min 36 s with everything off but `prod`, on a 24-thread machine. The second one fetches and compiles no ThorVG, libvpx or SQLite: their crates are not in the graph, and without `indexeddb` the engine's build script skips SQLite.
 
@@ -118,7 +118,7 @@ Forms, lists, settings, a dashboard: the app is HTML and CSS, the logic is in yo
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "clipboard"] }
 ```
 
 For the release build, also `icu-root` (if the app formats in one language, or ships `icu.skpk`) and `no-devtools`. Measured: 86.0 MB and 361 crates as listed, 75.2 MB with those two.
@@ -131,7 +131,7 @@ A player, a chat client with stickers, a visualiser. Start from the defaults and
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = [
+skathi = { version = "0.15", default-features = false, features = [
     "prod", "types", "storages", "clipboard", "indexeddb",
     "audio", "video", "lottie", "webgpu",
 ] }
@@ -145,7 +145,7 @@ A background service with a tray icon, global hotkeys, and a window that opens n
 
 ```toml title="Cargo.toml"
 [dependencies]
-skathi = { version = "0.4", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys"] }
+skathi = { version = "0.15", default-features = false, features = ["prod", "types", "storages", "tray", "hotkeys"] }
 ```
 
 See [Window, tray and hotkeys](/embedding/desktop/) for the Rust API.

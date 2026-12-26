@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rewriteCargo, rewritePackage } from "./version";
+import { rewriteCargo, rewritePackage, rewriteSamples } from "./version";
 
 test("only the workspace and its path dependencies follow the release", () => {
   const manifest = `[workspace.package]
@@ -29,6 +29,22 @@ version = "1.0.0"
 sk-tree = { path = "crates/sk-tree" }
 `;
   expect(() => rewriteCargo(manifest, "1.1.0")).toThrow("Cannot update Cargo.toml safely");
+});
+
+test("the skathi dependency of the docs samples moves, other versions stay", () => {
+  const page = `Since 0.4 the crate reads it.
+[package]
+version = "0.4.0"
+[dependencies]
+skathi = "0.4"
+skathi = { version = "0.7", features = [
+    "prod",
+] }
+embed-resource = "3"
+`;
+  expect(rewriteSamples(page, "0.15.2")).toBe(
+    page.replace('skathi = "0.4"', 'skathi = "0.15"').replace('version = "0.7"', 'version = "0.15"'),
+  );
 });
 
 test("only local npm dependencies on the old version move", () => {

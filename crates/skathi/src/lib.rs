@@ -127,10 +127,10 @@
 //!
 //! # Building
 //!
-//! The first build downloads the pinned JavaScriptCore prebuilt (about 1.6 GB unpacked on Windows),
-//! mimalloc, SQLite3 Multiple Ciphers and a ThorVG archive, and checks each against its hash.
-//! `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` move their caches. bun is not needed to build the
-//! Rust side.
+//! The first build downloads the pinned JavaScriptCore prebuilt (50 to 75 MB, about 300 MB unpacked
+//! on Windows), mimalloc, SQLite3 Multiple Ciphers and a ThorVG archive, and checks each against its
+//! hash. `REDJS_CACHE_DIR` and `SK_THORVG_CACHE_DIR` move their caches. bun is not needed to build
+//! the Rust side.
 //!
 //! On Windows (x86_64 MSVC) the build needs the MSVC tools and Windows SDK, `clang-cl` from LLVM on
 //! `PATH`, and the static CRT, which redjs's build checks for. In `.cargo/config.toml`:
