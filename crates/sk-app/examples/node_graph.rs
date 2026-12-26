@@ -8,10 +8,11 @@
 //!
 //! The wheel and a drag of the background pan, Ctrl+wheel and a pinch zoom, a double click of the
 //! background shows the whole graph. A node is selected by a click and dragged with the others that
-//! are selected; the arrow keys nudge them, Escape puts a drag back. Attributes: `count` makes that
-//! many nodes, `locked` keeps them in place.
+//! are selected; the arrow keys nudge them, Escape puts a drag back. A double click on a title asks
+//! the page for another: it puts an `<input>` on the anchor `--title`. Attributes: `count` makes that
+//! many nodes, `locked` keeps them in place, `names` is a JSON object of titles by node.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sk_app::embed::element::{
     at, rgb, Canvas, Change, Cursor, ElementContext, ElementInput, Handled, KeyCode, NativeElement,
@@ -24,6 +25,7 @@ const NODE: (f32, f32) = (200., 116.);
 const ROWS: usize = 4;
 const STEP: (f32, f32) = (264., 156.);
 const EDGE: f32 = 36.;
+const HEAD: f32 = 28.;
 
 /// Where a drag left the nodes.
 #[data(crate = sk_app::embed)]
@@ -34,6 +36,14 @@ struct Moved {
     dy: f32,
     /// The drag was given up, and the nodes went back.
     cancelled: bool,
+}
+
+/// The user wants another title for a node. The anchor `--title` is on the one it has.
+#[data(crate = sk_app::embed)]
+#[derive(serde::Serialize)]
+struct Rename {
+    id: u32,
+    title: String,
 }
 
 #[data(crate = sk_app::embed)]
@@ -49,6 +59,8 @@ struct Node {
     home: Point<f32>,
     at: Point<f32>,
     title: String,
+    /// How often it was renamed.
+    renamed: u64,
     rows: [String; ROWS],
     /// The wires that end in it.
     wires: Vec<usize>,
@@ -101,10 +113,12 @@ impl Graph {
         let mut nodes: Vec<Node> = (0..count)
             .map(|i| {
                 let place = at((i % columns) as f32 * STEP.0, (i / columns) as f32 * STEP.1);
+                let name = random.pick(&NAMES);
                 Node {
                     home: place,
                     at: place,
-                    title: format!("{} {i}", random.pick(&NAMES)),
+                    title: format!("{name} {i}"),
+                    renamed: 0,
                     rows: std::array::from_fn(|_| {
                         format!("{} {:.2}", random.pick(&PORTS), random.next() * 9.99)
                     }),
@@ -170,6 +184,8 @@ struct NodeGraph {
     view: View,
     hovered: Option<usize>,
     selected: BTreeSet<usize>,
+    /// The node with the anchor `--title`.
+    titled: Option<usize>,
     drag: Drag,
     locked: bool,
 }
@@ -182,6 +198,7 @@ impl NodeGraph {
             view: View::new(1., at(24., 24.)),
             hovered: None,
             selected: BTreeSet::new(),
+            titled: None,
             drag: Drag::None,
             locked: false,
         };
@@ -201,10 +218,21 @@ impl NodeGraph {
             self.made += 1;
             self.hovered = None;
             self.selected.clear();
+            self.titled = None;
             self.drag = Drag::None;
             cx.repaint();
         }
         self.locked = cx.attribute("locked").is_some_and(|v| v != "false");
+        let names = cx.attribute("names").unwrap_or_default();
+        let names: BTreeMap<usize, String> = serde_json::from_str(&names).unwrap_or_default();
+        for (at, title) in names {
+            let Some(node) = self.graph.nodes.get_mut(at).filter(|n| n.title != title) else {
+                continue;
+            };
+            node.title = title;
+            node.renamed += 1;
+            self.redraw(at, cx);
+        }
     }
 
     /// What a node looks like.
@@ -212,16 +240,19 @@ impl NodeGraph {
         u64::from(self.hovered == Some(node)) | u64::from(self.selected.contains(&node)) << 1
     }
 
-    /// The revision of the part of a node with `look`.
-    fn node_revision(&self, look: u64) -> u64 {
-        self.made << 2 | look
+    /// The revision of the part of a node.
+    fn node_revision(&self, node: usize) -> u64 {
+        let titled = u64::from(self.titled == Some(node));
+        let renamed = self.graph.nodes[node].renamed;
+        self.made << 32 | renamed << 3 | titled << 2 | self.look(node)
     }
 
     fn wire_revision(&self, wire: &Wire) -> u64 {
         self.made << 32 | wire.revision
     }
 
-    fn paint_node(node: &Node, look: u64, canvas: &mut Canvas) {
+    fn paint_node(&self, index: usize, canvas: &mut Canvas) {
+        let (node, look) = (&self.graph.nodes[index], self.look(index));
         let class = match look {
             0 | 1 => "node",
             _ => "node selected",
@@ -229,9 +260,11 @@ impl NodeGraph {
         let whole = Rect::new(node.home.x, node.home.y, NODE.0, NODE.1);
         canvas.element(StyledBox::new(class).hover(look & 1 != 0), whole, |c| {
             let (x, y) = (whole.x + 1., whole.y + 1.);
-            c.element("head", Rect::new(x, y, NODE.0 - 2., 28.), |c| {
-                c.text(node.title.clone())
-            });
+            let head = Rect::new(x, y, NODE.0 - 2., HEAD);
+            c.element("head", head, |c| c.text(node.title.clone()));
+            if self.titled == Some(index) {
+                c.anchor("--title", head);
+            }
             for (at, row) in node.rows.iter().enumerate() {
                 let top = y + 31. + at as f32 * 20.;
                 c.element("row", Rect::new(x, top, NODE.0 - 2., 20.), |c| {
@@ -284,9 +317,8 @@ impl NodeGraph {
     }
 
     fn redraw(&self, node: usize, cx: &mut ElementContext) {
-        let look = self.look(node);
-        cx.record_part(("node", node as u64), self.node_revision(look), |c| {
-            Self::paint_node(&self.graph.nodes[node], look, c)
+        cx.record_part(("node", node as u64), self.node_revision(node), |c| {
+            self.paint_node(node, c)
         });
     }
 
@@ -349,6 +381,18 @@ impl NodeGraph {
     fn zoom(&mut self, by: f32, around: Point<f32>, cx: &mut ElementContext) {
         let by = by.clamp(0.02 / self.view.scale.x, 8. / self.view.scale.x);
         self.show(self.view.zoomed(by, around), cx);
+    }
+
+    /// Asks the page for another title.
+    fn rename(&mut self, node: usize, cx: &mut ElementContext) {
+        for changed in self.titled.replace(node).into_iter().chain([node]) {
+            self.redraw(changed, cx);
+        }
+        let rename = Rename {
+            id: node as u32,
+            title: self.graph.nodes[node].title.clone(),
+        };
+        cx.emit("rename", &rename);
     }
 
     fn fit(&mut self, cx: &mut ElementContext) {
@@ -438,10 +482,9 @@ impl NativeElement for NodeGraph {
                     Self::paint_wire(self.graph.curve(wire), c)
                 });
             }
-            for (at, node) in self.graph.nodes.iter().enumerate() {
-                let look = self.look(at);
-                c.part(("node", at as u64), self.node_revision(look), |c| {
-                    Self::paint_node(node, look, c)
+            for at in 0..self.graph.nodes.len() {
+                c.part(("node", at as u64), self.node_revision(at), |c| {
+                    self.paint_node(at, c)
                 });
             }
         });
@@ -493,8 +536,12 @@ impl NativeElement for NodeGraph {
             ElementInput::PointerLeave => self.hover(None, cx),
             ElementInput::DoubleClick(pointer) => {
                 let world = self.view.to_world(pointer.position);
-                if self.graph.node_at(world).is_none() {
-                    self.fit(cx);
+                match self.graph.node_at(world) {
+                    Some(node) if world.y < self.graph.nodes[node].at.y + HEAD => {
+                        self.rename(node, cx)
+                    }
+                    Some(_) => {}
+                    None => self.fit(cx),
                 }
             }
             ElementInput::Wheel { delta, pointer, .. } if pointer.modifiers.control => {
@@ -581,6 +628,7 @@ fn main() {
         .element("node-graph", |cx| Box::new(NodeGraph::new(cx)))
         .event::<Vec<u32>>("node-graph", "select")
         .event::<Moved>("node-graph", "move")
+        .event::<Rename>("node-graph", "rename")
         .event::<Shown>("node-graph", "view");
     if std::env::var_os("NODE_GRAPH_PROBE").is_some() {
         builder = builder
