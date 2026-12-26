@@ -30,6 +30,11 @@ const FEATURES = [
 const SHARED = new Set(["serde", "serde_core", "serde_json"]);
 const VARIANTS = { prod: `${FEATURES},prod`, dev: `${FEATURES},debugger` };
 
+interface Package {
+  name: string;
+  version: string;
+}
+
 interface Message {
   reason: string;
   target?: { name: string; kind: string[] };
@@ -96,6 +101,17 @@ function copyStripped(from: string, to: string): void {
 
 const { values } = parseArgs({ options: { out: { type: "string" } } });
 const out = resolve(values.out ?? join(ROOT, "dist", `skathi-rust-${triple}`));
+if (existsSync(out) && readdirSync(out).length > 0 && !existsSync(join(out, "kit.json")))
+  throw new Error(`${out} is not empty and holds no kit. Name another directory in --out.`);
+
+const lock = Bun.TOML.parse(readFileSync(join(ROOT, "Cargo.lock"), "utf8")) as { package: Package[] };
+for (const name of SHARED) {
+  const shim = join(ROOT, "crates/skathi-prebuilt/patch", name, "Cargo.toml");
+  const { version } = (Bun.TOML.parse(readFileSync(shim, "utf8")) as { package: Package }).package;
+  if (!lock.package.some((p) => p.name === name && p.version === version))
+    throw new Error(`${shim} says ${version}, Cargo.lock has another ${name}. Set the version of Cargo.lock.`);
+}
+
 rmSync(out, { recursive: true, force: true });
 for (const dir of ["deps", "shared", "native", "resources", ...Object.keys(VARIANTS)])
   mkdirSync(join(out, dir), { recursive: true });

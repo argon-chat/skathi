@@ -84,6 +84,8 @@ function bump(version: string | undefined): void {
     rewritePackage(pkg, names, version);
     writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
   }
+  const prebuilt = join(root, "crates/skathi-prebuilt/Cargo.toml");
+  writeFileSync(prebuilt, readFileSync(prebuilt, "utf8").replace(/^version = ".+"$/m, `version = "${version}"`));
   const pages = new Bun.Glob("docs/pages/embedding/*.{md,mdx}").scanSync(root);
   for (const path of ["crates/skathi/README.md", ...pages]) {
     const file = join(root, path);
