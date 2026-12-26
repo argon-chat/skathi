@@ -261,10 +261,11 @@ pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) -> bool {
         Pace::Every => rearm_unpaced(window, pump),
     }
     let wanted = moves_on || wave.is_some_and(|w| w.raf_pending > 0);
-    if wanted && wait == Pace::Every {
+    let every_refresh = wanted && wait == Pace::Every;
+    if every_refresh {
         window.want_frame();
     }
-    moves_on && wait == Pace::Every
+    every_refresh
 }
 
 /// `wait`: the latest the next frame may come, `None` for demand alone.
