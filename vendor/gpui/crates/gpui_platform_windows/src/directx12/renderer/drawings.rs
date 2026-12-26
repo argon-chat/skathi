@@ -6,9 +6,10 @@
 use super::*;
 use crate::directx12::device::transitions;
 use gpui::{
-    VN_DRAWING_COPIED, VN_DRAWING_IMAGES, VN_DRAWING_SLOTS, VnDrawing, VnDrawingState,
-    VnGlyphAtlas, VnKept,
+    VN_DRAWING_COPIED, VN_DRAWING_IMAGES, VN_DRAWING_SLOTS, VnDrawTexture, VnDrawing,
+    VnDrawingState, VnGlyphAtlas, VnImagePages, VnKept,
 };
+use parking_lot::Mutex;
 use std::sync::Weak;
 
 /// Frames a drawing may be missing from before its buffers are freed.
@@ -50,19 +51,30 @@ pub(super) struct Drawings {
     copies: HashMap<u64, Copy>,
     atlas: Option<AtlasTexture>,
     atlas_synced: u64,
+    images: HashMap<u64, AtlasTexture>,
+    images_synced: u64,
+    /// Whose textures `images` are.
+    image_pages: Weak<Mutex<VnImagePages>>,
     /// Two triangles for each slot of an instance.
     indices: Option<ID3D12Resource>,
 }
 
 impl Drawings {
     /// Forgets the drawings that are gone or have not been shown for a while.
-    pub fn begin_frame(&mut self) {
+    pub fn begin_frame(&mut self, shows_none: bool) {
         self.copies.retain(|_, copy| {
             copy.idle += 1;
             copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
         });
-        if self.copies.is_empty() && self.atlas.is_some() {
+        if shows_none && self.copies.is_empty() && self.atlas.is_some() {
             *self = Self::default();
+        }
+        if !self.images.is_empty() {
+            let pages = self.image_pages.upgrade();
+            let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
+                pages.lock().pages().map(|page| page.id).collect()
+            });
+            self.images.retain(|id, _| live.contains(id));
         }
     }
 }
@@ -83,6 +95,16 @@ impl Encoding<'_> {
         let scene = self.scene;
         let mut written = Vec::new();
         let mut copied = 0;
+        while let Some(first) = scene.vn_drawings.first() {
+            for painted in &scene.vn_drawings {
+                self.meet_images(&painted.images);
+                let synced = &mut self.drawings.images_synced;
+                painted.drawing.lock().follow_pictures(painted, synced);
+            }
+            if self.sync_images(&first.images, &mut written) {
+                break;
+            }
+        }
         for painted in &scene.vn_drawings {
             let mut state = painted.drawing.lock();
             let mut copy = (self.drawings.copies)
@@ -213,7 +235,7 @@ impl Encoding<'_> {
             });
             self.drawings.atlas_synced = 0;
         }
-        let texture = (self.drawings.atlas.as_ref()).context("D3D12 glyph texture missing")?;
+        let texture = (self.drawings.atlas.clone()).context("D3D12 glyph texture missing")?;
         let resource = texture.resource.clone();
         retain(&self.retained, resource.clone());
         let changes = atlas.take_changes(&mut self.drawings.atlas_synced);
@@ -228,39 +250,120 @@ impl Encoding<'_> {
                 D3D12_RESOURCE_STATE_COPY_DEST,
             );
         }
-        for [x, y, w, h] in changes {
-            let pitch = w.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-            let mut rows = vec![0u8; (pitch * h) as usize];
-            for (row, line) in rows.chunks_exact_mut(pitch as usize).enumerate() {
-                let at = (y as usize + row) * width as usize + x as usize;
-                line[..w as usize].copy_from_slice(&atlas.pixels()[at..at + w as usize]);
-            }
-            let alignment = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-            if !self.uploads.cursor.is_multiple_of(alignment) {
-                self.uploads.write(self.gpu, &self.retained, &[])?;
-            }
-            let address = self.uploads.write(self.gpu, &self.retained, &rows)?;
-            let source = (self.uploads.buffer.as_ref()).context("D3D12 upload buffer missing")?;
-            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                Offset: address - source.address,
-                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                    Format: DXGI_FORMAT_R8_UNORM,
-                    Width: w,
-                    Height: h,
-                    Depth: 1,
-                    RowPitch: pitch,
-                },
-            };
-            let from = TextureLocation::placed(&source.resource, footprint);
-            let to = TextureLocation::subresource(&resource, 0);
-            // SAFETY: the rectangle lies in the texture and its rows in the upload buffer.
-            unsafe {
-                self.list
-                    .CopyTextureRegion(to.raw(), x, y, 0, from.raw(), None)
-            };
+        for rect in changes {
+            let at = (rect[1] * width + rect[0]) as usize;
+            self.copy_rows(&texture, 0, rect, &atlas.pixels()[at..], width)?;
         }
         written.push(resource);
         Ok(())
+    }
+
+    /// Copies a rectangle into a level of a texture, from rows `stride` bytes apart.
+    fn copy_rows(
+        &mut self,
+        texture: &AtlasTexture,
+        level: u32,
+        [x, y, w, h]: [u32; 4],
+        bytes: &[u8],
+        stride: u32,
+    ) -> Result<()> {
+        let row = w * if texture.format == DXGI_FORMAT_R8_UNORM {
+            1
+        } else {
+            4
+        };
+        let pitch = row.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let mut rows = Vec::with_capacity((pitch * h) as usize);
+        for line in 0..h {
+            rows.extend_from_slice(&bytes[(line * stride) as usize..][..row as usize]);
+            rows.resize((pitch * (line + 1)) as usize, 0);
+        }
+        let alignment = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if !self.uploads.cursor.is_multiple_of(alignment) {
+            self.uploads.write(self.gpu, &self.retained, &[])?;
+        }
+        let address = self.uploads.write(self.gpu, &self.retained, &rows)?;
+        let source = (self.uploads.buffer.as_ref()).context("D3D12 upload buffer missing")?;
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: address - source.address,
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: texture.format,
+                Width: w,
+                Height: h,
+                Depth: 1,
+                RowPitch: pitch,
+            },
+        };
+        let from = TextureLocation::placed(&source.resource, footprint);
+        let to = TextureLocation::subresource(&texture.resource, level);
+        // SAFETY: the rectangle lies in the level and its rows in the upload buffer.
+        unsafe {
+            self.list
+                .CopyTextureRegion(to.raw(), x, y, 0, from.raw(), None)
+        };
+        Ok(())
+    }
+
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
+        if self.drawings.image_pages.as_ptr() != Arc::as_ptr(pages) {
+            self.drawings.image_pages = Arc::downgrade(pages);
+            self.drawings.images.clear();
+            self.drawings.images_synced = 0;
+        }
+    }
+
+    /// Copies what this frame has to of the images. False if one has no room: the drawings have to
+    /// follow the pictures again.
+    fn sync_images(
+        &mut self,
+        pages: &Arc<Mutex<VnImagePages>>,
+        written: &mut Vec<ID3D12Resource>,
+    ) -> bool {
+        let mut own = pages.lock();
+        let missing: Vec<_> = (own.pages())
+            .filter(|page| !self.drawings.images.contains_key(&page.id))
+            .collect();
+        let mut all = true;
+        for page in missing {
+            let (width, height) = (page.width, page.height);
+            let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            let made = (self.gpu).create_mipped_texture(width, height, page.levels as u16, format);
+            let resource = match made {
+                Ok(resource) => resource,
+                Err(error) => {
+                    own.refuse(page.id, &error);
+                    all = false;
+                    continue;
+                }
+            };
+            retain(&self.retained, resource.clone());
+            written.push(resource.clone());
+            let texture = AtlasTexture {
+                resource,
+                format,
+                width,
+                height,
+            };
+            self.drawings.images.insert(page.id, texture);
+        }
+        if !all {
+            return false;
+        }
+        own.take_changes(|rows| {
+            let texture = self.drawings.images.get(&rows.page).cloned();
+            let texture = texture.context("D3D12 image texture missing")?;
+            if !written.contains(&texture.resource) {
+                transition(
+                    self.list,
+                    &texture.resource,
+                    SHADER_READ,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                );
+                retain(&self.retained, texture.resource.clone());
+                written.push(texture.resource.clone());
+            }
+            self.copy_rows(&texture, rows.level, rows.rect, rows.bytes, rows.pitch)
+        })
     }
 
     pub(super) fn drawing(&mut self, index: usize) -> Result<()> {
@@ -300,7 +403,10 @@ impl Encoding<'_> {
         let list = self.list;
         for run in &state.runs {
             let images: [Option<&AtlasTexture>; VN_DRAWING_IMAGES] =
-                run.images.map(|id| self.textures.get(&id?));
+                run.images.map(|texture| match texture? {
+                    VnDrawTexture::Atlas(id) => self.textures.get(&id),
+                    VnDrawTexture::Page(id) => self.drawings.images.get(&id),
+                });
             let textures = [atlas.as_ref(), images[0], images[1], images[2], images[3]];
             let (table, heap_changed) =
                 self.descriptors

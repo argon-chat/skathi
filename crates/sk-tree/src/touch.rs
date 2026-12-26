@@ -915,8 +915,9 @@ fn release_pan(fling: bool, window: &mut Window) {
     match coast {
         gesture::Coast::Fling(f) => crate::scroll::fling(id, &handle, f),
         gesture::Coast::Glide(to) => crate::scroll::settle_to(id, &handle, to),
-        gesture::Coast::Stay => {}
+        gesture::Coast::Stay => return,
     }
+    window.want_frame();
 }
 
 fn start_pinch(window: &mut Window, cx: &mut App) {

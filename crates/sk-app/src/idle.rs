@@ -112,6 +112,7 @@ thread_local! {
     static WAVE: Cell<Option<Wave>> = const { Cell::new(None) };
     static MOVED: Cell<bool> = const { Cell::new(false) };
     static ANIMATING: Cell<bool> = const { Cell::new(false) };
+    static MOVES_ON: Cell<bool> = const { Cell::new(false) };
     static LAST: Cell<Option<(Option<Wave>, Frame, Pace)>> = const { Cell::new(None) };
 }
 
@@ -223,8 +224,16 @@ pub fn note_animating() {
     ANIMATING.with(|a| a.set(true));
 }
 
-pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) {
+/// The next refresh can show something new, whatever moved with this one.
+pub fn note_moves_on() {
+    MOVES_ON.with(|m| m.set(true));
+}
+
+/// Arms the pump's next run, and answers whether the windows want a new frame every refresh until
+/// then.
+pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) -> bool {
     let wave = WAVE.with(|w| w.take());
+    let moves_on = MOVES_ON.with(|m| m.replace(false));
     let frame = Frame {
         moved: MOVED.with(|m| m.replace(false)),
         animating: ANIMATING.with(|a| a.replace(false)),
@@ -251,6 +260,12 @@ pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) {
         Pace::OnDemand => rearm_paced(window, pump, None),
         Pace::Every => rearm_unpaced(window, pump),
     }
+    let wanted = moves_on || wave.is_some_and(|w| w.raf_pending > 0);
+    let every_refresh = wanted && wait == Pace::Every;
+    if every_refresh {
+        window.want_frame();
+    }
+    every_refresh
 }
 
 /// `wait`: the latest the next frame may come, `None` for demand alone.

@@ -4,7 +4,10 @@
 //! a frame in flight finishes reading an item before it is overwritten.
 
 use super::*;
-use gpui::{VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VnDrawing, VnDrawingState, VnGlyphAtlas, VnKept};
+use gpui::{
+    VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VnDrawTexture, VnDrawing, VnDrawingState, VnGlyphAtlas,
+    VnImagePages, VnKept,
+};
 use objc2_metal::MTLIndexType;
 use std::collections::HashMap;
 
@@ -41,9 +44,86 @@ struct Copied {
     idle: u32,
 }
 
+type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+
 struct Atlas {
-    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    texture: Texture,
     synced: u64,
+}
+
+/// A texture shaders read and copies fill.
+fn texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    format: MTLPixelFormat,
+    [width, height]: [usize; 2],
+    levels: usize,
+) -> Result<Texture> {
+    let descriptor = MTLTextureDescriptor::new();
+    descriptor.setPixelFormat(format);
+    // SAFETY: the textures of drawings are never empty and stay within Metal's texture sizes.
+    unsafe {
+        descriptor.setWidth(width);
+        descriptor.setHeight(height);
+        descriptor.setMipmapLevelCount(levels);
+    }
+    descriptor.setUsage(MTLTextureUsage::ShaderRead);
+    descriptor.setStorageMode(MTLStorageMode::Private);
+    device
+        .newTextureWithDescriptor(&descriptor)
+        .context("creating a texture of drawings")
+}
+
+/// Copies a rectangle into a level of a texture, from rows without a gap.
+fn copy_rows(
+    blit: &Blit,
+    writer: &mut InstanceBufferWriter,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    level: usize,
+    rect: [u32; 4],
+    rows: &[u8],
+) -> Result<()> {
+    let staged = writer.write(rows)?;
+    // SAFETY: the staged rows hold the whole rectangle, which lies in the level.
+    unsafe {
+        copy_staged(
+            blit,
+            (&staged.buffer, staged.offset),
+            texture,
+            level,
+            rect,
+            rows.len(),
+        );
+    }
+    Ok(())
+}
+
+/// Copies `bytes` of rows without a gap from a buffer.
+///
+/// # Safety
+/// The buffer holds them from the offset on, and the rectangle lies in the level.
+unsafe fn copy_staged(
+    blit: &Blit,
+    (buffer, offset): (&ProtocolObject<dyn MTLBuffer>, usize),
+    texture: &ProtocolObject<dyn MTLTexture>,
+    level: usize,
+    rect: [u32; 4],
+    bytes: usize,
+) {
+    let [x, y, width, height] = rect.map(|v| v as usize);
+    // SAFETY: as the caller says.
+    unsafe {
+        blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+            buffer,
+            offset,
+            bytes / height,
+            bytes,
+            MTLSize { width, height, depth: 1 },
+            texture,
+            0,
+            level,
+            MTLOrigin { x, y, z: 0 },
+        );
+    }
 }
 
 /// What a renderer holds for the drawings it shows. Empty until one is shown.
@@ -51,6 +131,10 @@ struct Atlas {
 pub(super) struct Drawings {
     copies: HashMap<u64, Copied>,
     atlas: Option<Atlas>,
+    images: HashMap<u64, Texture>,
+    images_synced: u64,
+    /// Whose textures `images` are.
+    image_pages: Weak<Mutex<VnImagePages>>,
     /// Two triangles for each slot of an instance.
     indices: Option<MetalBuffer>,
     /// The frame's drawings and their views, by their place in the scene. The ones that are not
@@ -126,46 +210,112 @@ impl Drawings {
     ) -> Result<()> {
         let (width, height) = (VnGlyphAtlas::WIDTH as usize, glyphs.height() as usize);
         if (self.atlas.as_ref()).is_none_or(|atlas| atlas.texture.height() != height) {
-            let descriptor = MTLTextureDescriptor::new();
-            descriptor.setPixelFormat(MTLPixelFormat::R8Unorm);
-            // SAFETY: the glyph atlas is never empty and stays within Metal's texture sizes.
-            unsafe {
-                descriptor.setWidth(width);
-                descriptor.setHeight(height);
-            }
-            descriptor.setUsage(MTLTextureUsage::ShaderRead);
-            descriptor.setStorageMode(MTLStorageMode::Private);
             self.atlas = Some(Atlas {
-                texture: device
-                    .newTextureWithDescriptor(&descriptor)
-                    .context("creating the glyph texture of drawings")?,
+                texture: texture(device, MTLPixelFormat::R8Unorm, [width, height], 1)?,
                 synced: 0,
             });
         }
         let atlas = self.atlas.as_mut().context("glyph texture missing")?;
-        for [x, y, w, h] in glyphs.take_changes(&mut atlas.synced) {
-            let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+        for rect in glyphs.take_changes(&mut atlas.synced) {
+            let [x, y, w, h] = rect.map(|v| v as usize);
             let rows: Vec<u8> = (y..y + h)
                 .flat_map(|row| &glyphs.pixels()[row * width + x..][..w])
                 .copied()
                 .collect();
-            let staged = writer.write(&rows)?;
-            // SAFETY: the rectangle lies in the texture, and the staged rows hold all of it.
-            unsafe {
-                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                    &staged.buffer,
-                    staged.offset,
-                    w,
-                    rows.len(),
-                    MTLSize { width: w, height: h, depth: 1 },
-                    &atlas.texture,
-                    0,
-                    0,
-                    MTLOrigin { x, y, z: 0 },
-                );
-            }
+            copy_rows(blit, writer, &atlas.texture, 0, rect, &rows)?;
         }
         Ok(())
+    }
+
+    /// Lets go of the textures no image is in any more.
+    fn purge_images(&mut self) {
+        if self.images.is_empty() {
+            return;
+        }
+        let pages = self.image_pages.upgrade();
+        let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
+            pages.lock().pages().map(|page| page.id).collect()
+        });
+        self.images.retain(|id, _| live.contains(id));
+    }
+
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
+        if self.image_pages.as_ptr() != Arc::as_ptr(pages) {
+            self.image_pages = Arc::downgrade(pages);
+            self.images.clear();
+            self.images_synced = 0;
+        }
+    }
+
+    /// Copies what this frame has to of the images. False if one has no room: the drawings have to
+    /// follow the pictures again.
+    fn sync_images(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        blit: &Blit,
+        pages: &Arc<Mutex<VnImagePages>>,
+    ) -> bool {
+        let mut own = pages.lock();
+        let missing: Vec<_> = (own.pages())
+            .filter(|page| !self.images.contains_key(&page.id))
+            .collect();
+        let mut all = true;
+        for page in missing {
+            let size = [page.width as usize, page.height as usize];
+            let levels = page.levels as usize;
+            match texture(device, MTLPixelFormat::RGBA8Unorm, size, levels) {
+                Ok(made) => drop(self.images.insert(page.id, made)),
+                Err(error) => {
+                    own.refuse(page.id, &error);
+                    all = false;
+                }
+            }
+        }
+        if !all {
+            return false;
+        }
+        let images = &self.images;
+        let mut bytes = Vec::new();
+        let mut copies = Vec::new();
+        let all = own.take_changes(|rows| {
+            let texture = images.get(&rows.page).context("image texture missing")?;
+            bytes.resize(bytes.len().next_multiple_of(INSTANCE_BUFFER_ALIGNMENT), 0);
+            let start = bytes.len();
+            for line in 0..rows.rect[3] {
+                let line = &rows.bytes[(line * rows.pitch) as usize..];
+                bytes.extend_from_slice(&line[..rows.rect[2] as usize * 4]);
+            }
+            let range = start..bytes.len();
+            copies.push((rows.page, texture, rows.level as usize, rows.rect, range));
+            anyhow::Ok(())
+        });
+        if copies.is_empty() {
+            return all;
+        }
+        // The command buffer keeps it until the copies are done. The frames' own buffers would stay
+        // as large as the largest image.
+        // SAFETY: Metal copies the bytes, whose length is given.
+        let staged = unsafe {
+            device.newBufferWithBytes_length_options(
+                ptr::NonNull::from(&bytes[..]).cast(),
+                bytes.len(),
+                MTLResourceOptions::StorageModeShared,
+            )
+        };
+        let Some(staged) = staged else {
+            for (page, ..) in copies {
+                own.refuse(page, &"no buffer to copy them from");
+            }
+            return false;
+        };
+        for (_, texture, level, rect, range) in copies {
+            // SAFETY: `range` of the buffer holds the rows of `rect`, which lies in the level.
+            unsafe {
+                let from = (&*staged, range.start);
+                copy_staged(blit, from, texture, level, rect, range.len());
+            }
+        }
+        all
     }
 }
 
@@ -183,9 +333,12 @@ impl MetalRenderer {
             copy.idle += 1;
             copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
         });
+        drawings.purge_images();
         if scene.vn_drawings.is_empty() {
             if drawings.copies.is_empty() {
                 drawings.atlas = None;
+                drawings.images.clear();
+                drawings.images_synced = 0;
             }
             return Ok(());
         }
@@ -207,6 +360,16 @@ impl MetalRenderer {
             .context("creating the blit encoder of drawings")?;
         let mut sync = || -> Result<()> {
             let mut copied = 0;
+            loop {
+                for painted in &scene.vn_drawings {
+                    drawings.meet_images(&painted.images);
+                    let synced = &mut drawings.images_synced;
+                    painted.drawing.lock().follow_pictures(painted, synced);
+                }
+                if drawings.sync_images(&self.device, &blit, &scene.vn_drawings[0].images) {
+                    break;
+                }
+            }
             for painted in &scene.vn_drawings {
                 let mut state = painted.drawing.lock();
                 let id = painted.drawing.id();
@@ -301,9 +464,12 @@ impl MetalRenderer {
                     VnDrawingInputIndex::Image2,
                     VnDrawingInputIndex::Image3,
                 ];
-                for (id, slot) in run.images.into_iter().zip(slots) {
+                for (image, slot) in run.images.into_iter().zip(slots) {
                     // A slot without an image is never read, so the glyphs fill it.
-                    let texture = id.and_then(|id| self.sprite_atlas.metal_texture(id));
+                    let texture = image.and_then(|image| match image {
+                        VnDrawTexture::Atlas(id) => self.sprite_atlas.metal_texture(id),
+                        VnDrawTexture::Page(id) => drawings.images.get(&id).cloned(),
+                    });
                     command_encoder.setFragmentTexture_atIndex(
                         Some(texture.as_ref().unwrap_or(&atlas.texture)),
                         slot as usize,

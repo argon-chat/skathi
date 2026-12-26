@@ -893,6 +893,7 @@ impl Element for Scrollbar {
                 };
                 let radius = (ax.thumb_fill.size.width.min(ax.thumb_fill.size.height)) / 2.;
 
+                let (drawn, dpi) = (window.vn_drawn_transform(), window.scale_factor());
                 window.paint_layer(|window| {
                     window.paint_quad(fill(ax.track, faded(track_bg, opacity)));
                     window.paint_quad(
@@ -903,6 +904,7 @@ impl Element for Scrollbar {
                 {
                     let handle = self.handle.clone();
                     let state = state.clone();
+                    let drawn = drawn.clone();
                     let track = ax.track;
                     let thumb_hit = ax.thumb_hit;
                     let max_offset = ax.max_offset;
@@ -911,10 +913,10 @@ impl Element for Scrollbar {
                     let on_scrolled = self.on_scrolled.clone();
                     let on_gesture = self.on_gesture.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if !phase.bubble()
-                            || !hitbox.is_hovered(window)
-                            || !track.contains(&event.position)
-                        {
+                        let at = drawn
+                            .point_in(event.position, dpi)
+                            .unwrap_or(event.position);
+                        if !phase.bubble() || !hitbox.is_hovered(window) || !track.contains(&at) {
                             return;
                         }
                         cx.stop_propagation();
@@ -924,11 +926,11 @@ impl Element for Scrollbar {
                         let vertical = axis == Axis::Vertical;
                         let mut s = state.get();
                         let mut jumped = false;
-                        if thumb_hit.contains(&event.position) {
+                        if thumb_hit.contains(&at) {
                             s.grab = if vertical {
-                                event.position.y - thumb_hit.origin.y
+                                at.y - thumb_hit.origin.y
                             } else {
-                                event.position.x - thumb_hit.origin.x
+                                at.x - thumb_hit.origin.x
                             };
                         } else {
                             let half = if vertical {
@@ -938,9 +940,9 @@ impl Element for Scrollbar {
                             } / 2.;
                             s.grab = half;
                             let along = if vertical {
-                                event.position.y - track.origin.y
+                                at.y - track.origin.y
                             } else {
-                                event.position.x - track.origin.x
+                                at.x - track.origin.x
                             };
                             let fraction = if travel > px(0.) {
                                 ((along - half) / travel).clamp(0., 1.)
@@ -974,6 +976,7 @@ impl Element for Scrollbar {
                 {
                     let handle = self.handle.clone();
                     let state = state.clone();
+                    let drawn = drawn.clone();
                     let track = ax.track;
                     let thumb_hit = ax.thumb_hit;
                     let max_offset = ax.max_offset;
@@ -982,13 +985,16 @@ impl Element for Scrollbar {
                     let on_scrolled = self.on_scrolled.clone();
                     let throttle = Duration::from_millis(1000 / DRAG_FPS);
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        let at = drawn
+                            .point_in(event.position, dpi)
+                            .unwrap_or(event.position);
                         if !phase.bubble() {
                             return;
                         }
                         let mut notify = false;
                         let mut dragged = false;
                         let mut s = state.get();
-                        let over = hitbox.is_hovered(window) && track.contains(&event.position);
+                        let over = hitbox.is_hovered(window) && track.contains(&at);
                         if over && s.hovered != Some(axis) {
                             s.hovered = Some(axis);
                             s.last_scroll = Some(Instant::now());
@@ -1002,9 +1008,9 @@ impl Element for Scrollbar {
                             cx.stop_propagation();
                             let vertical = axis == Axis::Vertical;
                             let along = if vertical {
-                                event.position.y - track.origin.y
+                                at.y - track.origin.y
                             } else {
-                                event.position.x - track.origin.x
+                                at.x - track.origin.x
                             };
                             let fraction = if travel > px(0.) {
                                 ((along - s.grab) / travel).clamp(0., 1.)
@@ -1051,12 +1057,16 @@ impl Element for Scrollbar {
                 {
                     let handle = self.handle.clone();
                     let state = state.clone();
+                    let drawn = drawn.clone();
                     let track = ax.track;
                     let max_offset = ax.max_offset;
                     let travel = ax.thumb_travel;
                     let on_scrolled = self.on_scrolled.clone();
                     let on_gesture = self.on_gesture.clone();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        let at = drawn
+                            .point_in(event.position, dpi)
+                            .unwrap_or(event.position);
                         if !phase.bubble() {
                             return;
                         }
@@ -1065,9 +1075,9 @@ impl Element for Scrollbar {
                             // Throttled moves may have dropped the last one, so apply the release position.
                             let vertical = axis == Axis::Vertical;
                             let along = if vertical {
-                                event.position.y - track.origin.y
+                                at.y - track.origin.y
                             } else {
-                                event.position.x - track.origin.x
+                                at.x - track.origin.x
                             };
                             let mut o = handle.offset();
                             let current = if vertical { o.y } else { o.x };

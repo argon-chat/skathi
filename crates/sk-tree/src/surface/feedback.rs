@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
-use gpui::present_feedback::{PresentListener, PresentOutcome};
+use gpui::present_feedback::{
+    FeedbackNeed, PresentContext, PresentListener, PresentOutcome, PresentWatch,
+};
 
 use super::{lock, FrameDropReason, FrameEvent, FramePrecision, Shared};
 
@@ -351,14 +353,14 @@ impl Tracker {
                 PresentOutcome::Displayed {
                     at_ns,
                     refresh_ns,
-                    exact,
+                    timing,
                 } if first == present => {
                     for (s, frame) in frames {
                         let refresh = match refresh_ns {
                             0 => nominal(s).unwrap_or_default(),
                             ns => Duration::from_nanos(ns),
                         };
-                        self.shown(s, frame, at_ns, refresh, exact);
+                        self.shown(s, frame, at_ns, refresh, timing.is_exact());
                     }
                 }
                 _ => {
@@ -586,7 +588,12 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut Tracker) -> R) -> R {
 }
 
 fn settle(t: &MutexGuard<'_, Tracker>) {
-    gpui::present_feedback::want_present_feedback(t.busy());
+    if let Some(presents) = PRESENTS.get() {
+        presents.need(match t.busy() {
+            true => FeedbackNeed::EveryRefresh,
+            false => FeedbackNeed::None,
+        });
+    }
     #[cfg(not(windows))]
     if !t.events.is_empty() {
         global().wake.notify_all();
@@ -598,11 +605,14 @@ pub(crate) fn on_screen(window: u64, s: Key, at: u64) -> Option<u64> {
     lock(&global().tracker).on_screen(window, s, at)
 }
 
+/// Where gpui tells of window presents, from the first [`watch`] on.
+static PRESENTS: OnceLock<PresentWatch> = OnceLock::new();
+
 /// Starts tracking `shared`'s frames: the first watcher installs the listener.
 pub(crate) fn watch(shared: &Arc<Shared>) {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = gpui::present_feedback::set_present_listener(Box::new(Listener));
+        PRESENTS.get_or_init(|| gpui::present_feedback::watch_presents(Arc::new(Listener)));
         #[cfg(not(windows))]
         let _ = std::thread::Builder::new()
             .name("sk-frame-feedback".into())
@@ -671,7 +681,7 @@ impl PresentListener for Listener {
         });
     }
 
-    fn resolved(&self, window: u64, present: u64, outcome: PresentOutcome) {
+    fn resolved(&self, window: u64, present: u64, outcome: PresentOutcome, _: PresentContext) {
         // Read before the tracker's lock: a present takes the surface's state, then the tracker.
         let mut nominal = HashMap::new();
         if matches!(outcome, PresentOutcome::Displayed { refresh_ns: 0, .. }) {
@@ -736,7 +746,9 @@ pub(crate) fn ticked(window: u64, refresh_hz: Option<f32>) {
             PresentOutcome::Displayed {
                 at_ns: monotonic_ns() + period,
                 refresh_ns: period,
-                exact: false,
+                timing: gpui::present_feedback::PresentTiming::Estimated(
+                    gpui::present_feedback::EstimateReason::NoStatistics,
+                ),
             },
             |_| None,
         );
@@ -913,7 +925,7 @@ mod tests {
         PresentOutcome::Displayed {
             at_ns: at,
             refresh_ns: 1000,
-            exact: true,
+            timing: gpui::present_feedback::PresentTiming::Exact,
         }
     }
 

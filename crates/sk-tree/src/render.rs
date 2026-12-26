@@ -2630,7 +2630,10 @@ fn build_node<V: 'static>(
         sticky,
         moves: crate::layout_move::spec_of(&extras).filter(|_| {
             let display = node.computed.as_ref().and_then(|cs| cs.base.display);
-            id != root && display != Some(gpui::Display::None) && !inline_box
+            id != root
+                && display != Some(gpui::Display::None)
+                && !inline_box
+                && !(anchored.is_some() && crate::anchor::follows_picture(id))
         }),
     };
     let split = Cell::new(false);
@@ -6561,16 +6564,22 @@ fn number_buttons(id: u32, inert: bool) -> AnyElement {
         let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
         let layout = bounds.clone();
         buttons = buttons
-            .on_children_prepainted(move |children, _, _| {
-                layout.set(children.first().copied().zip(children.get(1).copied()));
+            .on_children_prepainted(move |children, window, _| {
+                let both = children.first().copied().zip(children.get(1).copied());
+                layout.set(both.map(|both| (both, window.vn_drawn_transform())));
             })
             .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
-                let Some((up, down)) = bounds.get() else {
+                let Some(((up, down), drawn)) = bounds.take() else {
                     return;
                 };
-                let count = if up.contains(&event.position) {
+                let at = drawn.point_in(event.position, window.scale_factor());
+                bounds.set(Some(((up, down), drawn)));
+                let Some(at) = at else {
+                    return;
+                };
+                let count = if up.contains(&at) {
                     1
-                } else if down.contains(&event.position) {
+                } else if down.contains(&at) {
                     -1
                 } else {
                     return;

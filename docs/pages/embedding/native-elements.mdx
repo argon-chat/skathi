@@ -1,0 +1,288 @@
+---
+title: "Elements of your own"
+label: Elements of your own
+description: Register a tag that your Rust program paints and hears, such as a node graph, a timeline or a map. Pan and zoom thousands of boxes without a layout, style them with the app's CSS and put real inputs on them.
+section: Embedding
+order: 3.5
+---
+
+A node graph has five thousand boxes, and the user zooms through all of them with one flick. As elements of the page, each box is a node to style, lay out and paint. That is a lot of work for a picture that only moved.
+
+So paint it yourself. `Builder::element` gives the app a tag, and your Rust code draws what is in it. The picture stays on the GPU, and a pan shows the same picture in another place.
+
+This page builds `<node-graph>`, piece by piece. The finished one is [`node_graph.rs`](https://github.com/argon-chat/skathi/blob/master/crates/sk-app/examples/node_graph.rs) with [its app](https://github.com/argon-chat/skathi/tree/master/apps/node-graph). The API may still change in a minor release.
+
+## Register a tag
+
+```rust
+use skathi::element::{at, Canvas, ElementContext, NativeElement, Rect, View};
+
+struct NodeGraph {
+    nodes: Vec<Node>,
+    view: View,
+}
+
+impl NativeElement for NodeGraph {
+    fn paint(&mut self, canvas: &mut Canvas) {
+        // ...
+    }
+}
+
+let builder = skathi::Builder::new()
+    .element("node-graph", |cx| Box::new(NodeGraph::new(cx)))
+    .event::<Vec<u32>>("node-graph", "select");
+```
+
+The name needs a hyphen, like a custom element's. The closure runs once for each `<node-graph>` in the page, when it is first laid out.
+
+Then tell the app about it:
+
+```bash
+sk types --exe target/debug/my-program
+```
+
+This writes the tag to `native-elements.json`, and the types of its events to `native-modules.d.ts`. Commit both. In the page it is an element like any other:
+
+```vue
+<node-graph class="graph" tabindex="0" :count="5000" @select="chosen = $event.detail" />
+```
+
+For CSS it is a `<div>`: it takes a size, a border, a background and children. Your picture goes between the background and the children.
+
+## Paint
+
+The calls are those of a 2D canvas, with one addition: boxes that the app's stylesheet dresses.
+
+```rust
+canvas.set_stroke(rgb(0x5b6472));
+canvas.set_line_width(2.);
+canvas.begin_path();
+canvas.move_to(from);
+canvas.bezier_curve_to(c1, c2, to);
+canvas.stroke();
+
+canvas.element("node", Rect::new(0., 0., 200., 116.), |c| {
+    c.element("head", Rect::new(1., 1., 198., 28.), |c| c.text("Multiply"));
+});
+```
+
+`canvas.element("node", …)` draws a box with the styles of `.node`: its background, border, radius, shadow and font. No element is made for it. You say where it goes, CSS says how it looks, and a designer can change the node without a Rust build:
+
+```css
+.node {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.node.selected {
+  border-color: var(--accent);
+}
+.node:hover {
+  box-shadow: 0 4px 16px #0006;
+}
+```
+
+States are yours to give, because only you know what is under the pointer: `StyledBox::new("node").hover(true)`.
+
+`canvas.token("--wire")` reads a CSS variable and `canvas.attribute("count")` an attribute. What read a value is painted again when the value changes, and nothing else is.
+
+## Worlds and parts
+
+These two make it fast.
+
+A **world** is a space with a view of its own. Paint the graph in its own units, and pan or zoom by setting the view:
+
+```rust
+fn paint(&mut self, canvas: &mut Canvas) {
+    canvas.world("graph", |c| {
+        for (index, node) in self.nodes.iter().enumerate() {
+            c.part(("node", index as u64), node.revision, |c| paint_node(node, c));
+        }
+    });
+}
+```
+
+```rust
+cx.set_view("graph", View::new(0.5, at(40., 40.)));
+```
+
+`set_view` paints nothing. What you draw outside a world, such as a badge in the corner, stays where it is.
+
+A **part** is a piece that is kept by itself. It has a key and a revision. While the revision is the same, the closure does not run. Change it, and only this part is recorded again.
+
+A part can also move:
+
+```rust
+cx.move_part(("node", 7), at(120., 0.));
+```
+
+That is what dragging a node is. Its picture is not touched. The wires at its ends do change, so record those:
+
+```rust
+cx.record_part(("wire", 3), revision, |c| paint_wire(curve, c));
+```
+
+`record_part` replaces one part without a run of `paint`. For anything bigger, call `cx.repaint()`: `paint` runs before the next frame, and parts whose revision has not changed are kept.
+
+Two helpers for the zoom: `canvas.pinned(at, …)` keeps its size on the screen, for a label or a handle, and `canvas.scales(0.4.., …)` shows something only from that zoom on, for a grid that would turn to noise.
+
+## Images
+
+An `Image` holds pixels: rows from the top, four bytes for each. Make it where the pixels are, on any thread:
+
+```rust
+let image = Image::new(256, 256, pixels)?;
+```
+
+Then hand it to the element, call `wake()` on the handle from `cx.handle()`, and draw it:
+
+```rust
+canvas.draw_image(&self.thumbnail, Rect::new(8., 40., 64., 64.));
+```
+
+A clone is the same image, so many nodes and many elements can show one. `draw_image_part` takes a piece of it, for an atlas.
+
+When the pixels change, change the image. No part is recorded again, and only those pixels go to the GPU:
+
+```rust
+image.update_rect([x, y], [width, height], &pixels)?;
+```
+
+That also works from any thread and asks for the frame by itself.
+
+At most 4 MB of pixels go up in a frame. A new large image shows once all of it is there, and a large change to one already shown appears over a few frames. For a picture that changes all the time, such as a video or a live preview, put a [`<sk-surface>`](/embedding/native-frames/) on an anchor there.
+
+Drop the last clone when you are done. The memory is free once no picture shows the image, and `image.release()` frees it at once.
+
+## Sharp text while zooming
+
+Letters are pictures of one size. During a zoom they are made at a few sizes and stretched in between, which looks a little soft. Once the view rests, they are made at the exact size.
+
+`cx.set_text_zoom(TextZoom::SHARP)` takes much smaller steps, so text is as crisp in motion as at rest.
+
+It costs time on the UI thread, and video memory for the letters of each step. A frame makes only as many as it has time for, so a zoom through a lot of text stays smooth, with some letters a little soft for a moment. `cx.text_memory()` tells how much they take.
+
+For steps of your own there is `TextZoom::new(step, rest)`.
+
+## Hear the input
+
+Your element hears its input before the page does:
+
+```rust
+fn input(&mut self, event: &ElementInput, cx: &mut ElementContext) -> Handled {
+    match event {
+        ElementInput::Wheel { delta, pointer, .. } if pointer.modifiers.control => {
+            let by = (-delta.y * 0.002).exp();
+            self.view = self.view.zoomed(by, pointer.position);
+        }
+        ElementInput::Wheel { delta, .. } => {
+            self.view.offset = self.view.offset - *delta;
+        }
+        _ => return Handled::No,
+    }
+    cx.set_view("graph", self.view);
+    Handled::Yes
+}
+```
+
+`Handled::Yes` keeps the default action from happening: the page behind does not scroll as well. The page still hears the event.
+
+Positions are CSS pixels from the content box, and `view.to_world(position)` turns one into the units of your world. From there it is your own search for the node under it.
+
+For a drag, call `cx.capture_pointer()` on the press: moves keep coming when the pointer leaves the window. `cx.autoscroll(Some(36.))` sends `ElementInput::Autoscroll` for as long as it waits at an edge, and your element pans by it:
+
+```rust
+ElementInput::Autoscroll { speed, elapsed, .. } => {
+    self.view.offset = self.view.offset - speed.map(|v| v * elapsed.as_secs_f32());
+}
+```
+
+`pointer` in that event is where the pointer waits, so what you drag can go along. If something takes the pointer away, `PointerCancel` arrives in place of the release, so put things back there.
+
+Give the element a `tabindex` to have it hear keys.
+
+## Tell the page
+
+`cx.emit` sends a DOM event with a typed detail:
+
+```rust
+cx.emit("select", &ids);
+```
+
+The type must be the one you gave to `.event::<T>`. In the page, `$event.detail` has it.
+
+The other way are attributes. `update` tells which changed:
+
+```rust
+fn update(&mut self, change: Change, cx: &mut ElementContext) {
+    if let Change::Attributes(_) = change {
+        self.read_attributes(cx);
+    }
+}
+```
+
+`Change::Size`, `Visible` and `Tokens` arrive there too. So does `Frame`, for an animation: ask for each one with `cx.animate()`. Data from a thread comes in through `cx.handle()`: its `wake()` works anywhere and leads to `Change::Woken`.
+
+## Put real elements on the picture
+
+Some things should not be painted. A text field has a caret, a selection and an input method, and the platform's own is right there. So name a rectangle, and let a child stand on it:
+
+```rust
+c.anchor("--title", Rect::new(1., 1., 198., 28.));
+```
+
+```vue
+<node-graph class="graph" @rename="renaming = $event.detail">
+  <input v-if="renaming" v-model="renaming.title" class="rename" />
+</node-graph>
+```
+
+```css
+.graph {
+  position: relative;
+}
+.rename {
+  position: absolute;
+  position-anchor: --title;
+  position-area: center;
+  position-scale: anchor;
+  width: anchor-size(width);
+  height: anchor-size(height);
+}
+```
+
+This is plain [anchor positioning](/guides/anchor-positioning/). The field moves with the node in the same frame, through a pan, a zoom or a drag, and typing goes on meanwhile. An anchor that is recorded in a part moves with the part.
+
+A child keeps its size while the picture zooms, which is right for a toolbar or a menu. [`position-scale: anchor`](/css/position-scale/) lets it grow with the picture, which is right for a field on a title.
+
+When the rectangle leaves the element, the child hides. Its focus and its text stay, and it comes back with the rectangle.
+
+`cx.set_anchor("graph", "--title", rect)` moves an anchor without painting, and `cx.remove_anchor("--title")` takes it away.
+
+Use one way for each name. If you use both, the last one counts: a part that records `--title` again takes the name back from `set_anchor`.
+
+## Stay fast
+
+| You do                                      | Skathi does                                                 |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| `set_view`                                  | Shows the same picture with another matrix.                 |
+| `move_part`, `fade_part`                    | Changes one entry of a table.                               |
+| `record_part`                               | Records that part.                                          |
+| `repaint`                                   | Runs `paint`, and records the parts with a new revision.    |
+| A token, an attribute or a style changes    | Records the parts that read it.                             |
+| A zoom, in a part that read `canvas.zoom()` | Records that part, at every step of the zoom.               |
+| Children on anchors, during a pan           | Places them again, without a layout while their size stays. |
+| `update_rect` of an image                   | Copies those pixels to the GPU, up to 4 MB in a frame.      |
+| A zoom with `TextZoom::SHARP`               | Makes letters again, as many as the frame has time for.     |
+
+In practice:
+
+- **Make a part of what changes together.** One node is a good part. The whole graph as one part means recording all of it for each change, and one part for each line of text is only bookkeeping.
+- **Put everything the picture depends on in the revision.** Hovered, selected, renamed. A part with a forgotten input shows yesterday's picture.
+- **Do not read `canvas.zoom()` to keep a line thin.** `Width::Screen(1.)` is one pixel at any zoom, and `scales` hides what is too small. Neither records anything.
+- **Do not redraw the page in answer to a pan.** A `{{ zoom }}` label that follows each `view` event has the page drawn each time. Update it when the pan is over, or paint it in the element.
+- **Give an anchored child a size of its own.** One that is as wide as its text fits itself to the room it has, and near the edge that room changes with each step. `width: max-content` or a fixed width avoids the layout.
+- **Anchor to the picture, not to a child on it.** A box that stands by an anchored child is placed by a draw at each step of a pan. Give both the same anchor in the picture, or put one inside the other.
+- **Keep `input` short.** It runs on the UI thread, before the frame. Work that takes long goes to a thread, and comes back through `cx.handle()`.
+
+To know whether a pan is smooth, count the frames it missed. `Handle::on_window_frame` tells when each frame of a window was shown and how many refreshes went by without one: see [when a window's frames are on screen](/embedding/native-frames/#when-a-windows-frames-are-on-screen).

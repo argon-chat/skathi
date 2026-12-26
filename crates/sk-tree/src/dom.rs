@@ -191,6 +191,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "anchor-scope",
     "position-anchor",
     "position-area",
+    "position-scale",
     "position-try",
     "position-try-fallbacks",
     "position-try-order",

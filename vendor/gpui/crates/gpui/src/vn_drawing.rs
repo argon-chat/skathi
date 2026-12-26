@@ -5,10 +5,14 @@
 //! or a part changes a constant or one small record, and the last scene is presented again.
 
 mod glyphs;
+mod images;
 mod kept;
 mod record;
 
-pub use glyphs::{VnAtlasRect, VnGlyphAtlas};
+pub use glyphs::{VnAtlasRect, VnGlyphAtlas, VnTextZoom};
+pub use images::{
+    VN_IMAGE_SIDE, VnImage, VnImagePage, VnImagePages, VnImageRows, vn_image_changes,
+};
 pub use kept::VnKept;
 pub(crate) use record::HUGE;
 pub(crate) use record::KnownLook;
@@ -20,6 +24,7 @@ use crate::{
     RenderImageParams, ScaledPixels, TransformationMatrix, WindowTextSystem,
 };
 use glyphs::{Glyphs, PHASES, Zoom};
+use images::PictureUse;
 use kept::Freed;
 use parking_lot::{Mutex, MutexGuard};
 use record::{ImageUse, Slot};
@@ -90,7 +95,8 @@ pub struct VnDrawView {
     pub clip: [f32; 4],
     pub clip_radii: [f32; 4],
     pub clip_shapes: [u32; 4],
-    /// [`AT_REST`], [`TURNED`] and [`FLOORS_PHASES`], then the scales of this world and of pinned content as half floats.
+    /// [`AT_REST`], [`TURNED`] and [`FLOORS_PHASES`], then the scales of this world and of pinned
+    /// content and how far from them a glyph is drawn unscaled, as half floats.
     pub flags: [u32; 4],
 }
 
@@ -99,12 +105,21 @@ const TURNED: u32 = 2;
 /// Pens are put on the phase grid as `quantize_glyph_origin` does on this platform.
 const FLOORS_PHASES: u32 = 4;
 
+/// A texture with images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VnDrawTexture {
+    /// One of the page's atlas.
+    Atlas(AtlasTextureId),
+    /// A [`VnImagePage`] by its id.
+    Page(u64),
+}
+
 /// One draw call: its instances and the image textures they read.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[allow(missing_docs)]
 pub struct VnDrawRun {
     pub chunks: Range<u32>,
-    pub images: [Option<AtlasTextureId>; VN_DRAWING_IMAGES],
+    pub images: [Option<VnDrawTexture>; VN_DRAWING_IMAGES],
 }
 
 /// Why a part was not stored.
@@ -148,6 +163,7 @@ struct Part {
     items: u32,
     glyphs: Vec<u32>,
     images: Vec<ImageUse>,
+    pictures: Vec<PictureUse>,
     bounds: record::Extent,
 }
 
@@ -167,8 +183,13 @@ pub struct VnDrawingState {
     order: Vec<u32>,
     order_changed: bool,
     image_count: usize,
+    picture_count: usize,
+    pictures_changed: bool,
+    /// The textures, the changes of images and of their places the pictures were brought up to.
+    pictures_seen: ((usize, u64), u64),
     used: u32,
     glyphs: Glyphs,
+    text_zoom: VnTextZoom,
     atlas: Option<Arc<Mutex<VnGlyphAtlas>>>,
     /// The atlas was once full: only glyphs in sight keep their pictures.
     crowded: bool,
@@ -253,6 +274,32 @@ impl VnDrawingState {
         world.scale = [scale.x, scale.y];
         world.offset = [offset.x, offset.y];
         self.version += 1;
+    }
+
+    /// How text follows the zooms from now on.
+    pub fn set_text_zoom(&mut self, zoom: VnTextZoom) {
+        let zoom = VnTextZoom {
+            step: match zoom.step.is_finite() {
+                true => zoom.step.clamp(1., 4.),
+                false => VnTextZoom::default().step,
+            },
+            ..zoom
+        };
+        if self.text_zoom == zoom {
+            return;
+        }
+        self.text_zoom = zoom;
+        self.glyphs.forget_steps();
+        for world in &mut self.worlds {
+            world.zoom.glyphs_changed();
+        }
+        self.version += 1;
+    }
+
+    /// The bytes of the glyph pictures shown, of their texture, and those it may grow to; the
+    /// drawings of a window share them.
+    pub fn text_usage(&self) -> [u64; 3] {
+        (self.atlas.as_ref()).map_or([0; 3], |atlas| atlas.lock().usage())
     }
 
     /// A place for a part in `world`; it shows once it is in the order.
@@ -355,6 +402,11 @@ impl VnDrawingState {
             self.image_count = self.image_count - meta.images.len() + paint.images.len();
         }
         meta.images = std::mem::take(&mut paint.images);
+        if !meta.pictures.is_empty() || !paint.pictures.is_empty() {
+            self.order_changed = true;
+            self.picture_count = self.picture_count - meta.pictures.len() + paint.pictures.len();
+        }
+        meta.pictures = std::mem::take(&mut paint.pictures);
         meta.bounds = paint.bounds;
         meta.items = items;
         meta.span = span;
@@ -392,6 +444,7 @@ impl VnDrawingState {
         let meta = std::mem::take(&mut self.meta[part as usize]);
         self.used -= meta.items;
         self.image_count -= meta.images.len();
+        self.picture_count -= meta.pictures.len();
         for id in &meta.glyphs {
             self.glyphs.release(*id, self.atlas.as_ref());
         }
@@ -422,7 +475,7 @@ impl VnDrawingState {
     pub fn rests_at(&self) -> Option<Instant> {
         self.worlds
             .iter()
-            .filter_map(|world| world.zoom.rests_at())
+            .filter_map(|world| world.zoom.rests_at(&self.text_zoom))
             .min()
     }
 
@@ -438,6 +491,11 @@ impl VnDrawingState {
     /// A renderer leaves this drawing for the next frame: too much has to be copied for this one.
     pub fn put_off(&mut self) {
         self.unfinished = true;
+    }
+
+    /// A renderer cannot draw it: further frames would not help.
+    pub fn give_up(&mut self) {
+        self.unfinished = false;
     }
 
     /// The images shown, for the window to keep in its atlas.
@@ -499,42 +557,31 @@ impl VnDrawingState {
             return;
         }
         let mut list = List::default();
-        let mut pages: Vec<AtlasTextureId> = Vec::new();
         for part in &self.order {
             let meta = &self.meta[*part as usize];
             let end = meta.span.start + meta.span.items;
             let mut at = meta.span.start;
-            for image in &meta.images {
-                let id = image.sprite.tile.texture_id;
-                let page = pages.iter().position(|page| *page == id);
-                let page = page.unwrap_or_else(|| {
-                    pages.push(id);
-                    pages.len() - 1
-                });
-                let slot = meta.span.start + image.slot;
+            let images = (meta.images.iter()).map(|image| {
+                let texture = VnDrawTexture::Atlas(image.sprite.tile.texture_id);
+                (image.slot, texture)
+            });
+            let pictures = (meta.pictures.iter())
+                .filter_map(|picture| Some((picture.slot, picture.texture()?)));
+            let mut textures: Vec<_> = images.chain(pictures).collect();
+            textures.sort_unstable_by_key(|(slot, _)| *slot);
+            for (slot, texture) in textures {
+                let slot = meta.span.start + slot;
                 list.cover(at..slot);
-                list.bind(page / VN_DRAWING_IMAGES);
+                let index = list.bind(texture);
                 at = slot;
                 let mut words = self.items.data()[slot as usize];
-                words[3] = page as u32;
+                words[3] = index;
                 self.items.set(slot, words);
             }
             list.cover(at..end);
         }
         list.close_run();
-        self.runs = list
-            .runs
-            .into_iter()
-            .map(|(chunks, group)| {
-                let first = group.unwrap_or(0) * VN_DRAWING_IMAGES;
-                VnDrawRun {
-                    chunks,
-                    images: std::array::from_fn(|i| {
-                        group.and_then(|_| pages.get(first + i)).copied()
-                    }),
-                }
-            })
-            .collect();
+        self.runs = list.runs;
         self.chunks.replace(list.chunks);
     }
 
@@ -584,6 +631,9 @@ impl VnDrawingState {
             &painted.glyphs,
             now,
         );
+        if self.picture_count > 0 {
+            self.refresh_pictures(painted);
+        }
         self.refresh_order();
     }
 
@@ -601,6 +651,11 @@ impl VnDrawingState {
         let made_for = |world: &World| u32::from(crate::color::f16_bits(world.device_scale(unit)));
         let pinned = made_for(&self.worlds[0]);
         let floors = u32::from(crate::text_system::FLOORS_PHASES) * FLOORS_PHASES;
+        let unscaled = match turned {
+            true => 0.,
+            false => self.text_zoom.unscaled(),
+        };
+        let unscaled = u32::from(crate::color::f16_bits(unscaled));
         self.worlds
             .iter()
             .map(|world| {
@@ -640,7 +695,7 @@ impl VnDrawingState {
                         u32::from(at_rest) * AT_REST | u32::from(turned) * TURNED | floors,
                         made_for(world),
                         pinned,
-                        0,
+                        unscaled,
                     ],
                 }
             })
@@ -675,10 +730,10 @@ fn relocate(item: &mut Slot, part: u32, at: u32) {
 #[derive(Default)]
 struct List {
     chunks: Vec<VnDrawChunk>,
-    runs: Vec<(Range<u32>, Option<usize>)>,
+    runs: Vec<VnDrawRun>,
     open: Range<u32>,
     first: u32,
-    group: Option<usize>,
+    bound: [Option<VnDrawTexture>; VN_DRAWING_IMAGES],
 }
 
 impl List {
@@ -704,21 +759,28 @@ impl List {
         self.open = 0..0;
     }
 
-    fn bind(&mut self, group: usize) {
-        if self.group.is_some_and(|bound| bound != group) {
+    /// Where in the run what is covered next finds `texture`.
+    fn bind(&mut self, texture: VnDrawTexture) -> u32 {
+        let place = |bound: &[Option<VnDrawTexture>]| {
+            (bound.iter()).position(|own| own.is_none_or(|own| own == texture))
+        };
+        let index = place(&self.bound).unwrap_or_else(|| {
             self.close_run();
-        }
-        self.group = Some(group);
+            0
+        });
+        self.bound[index] = Some(texture);
+        index as u32
     }
 
     fn close_run(&mut self) {
         self.flush();
         let end = self.chunks.len() as u32;
+        let images = std::mem::take(&mut self.bound);
         if end > self.first {
-            self.runs.push((self.first..end, self.group.take()));
+            let chunks = self.first..end;
+            self.runs.push(VnDrawRun { chunks, images });
         }
         self.first = end;
-        self.group = None;
     }
 }
 
@@ -736,6 +798,7 @@ pub struct VnPaintedDrawing {
     pub opacity: f32,
     pub drawing: Arc<VnDrawing>,
     pub glyphs: Arc<Mutex<VnGlyphAtlas>>,
+    pub images: Arc<Mutex<VnImagePages>>,
 }
 
 impl VnPaintedDrawing {

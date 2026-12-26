@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { SkWindow, type SkWindowTarget } from "@skathi-native/runtime";
 
 const light = ref(false);
@@ -8,6 +8,25 @@ const count = ref(12);
 const selected = ref<number[]>([]);
 const moved = ref<SkathiElements.Moved | null>(null);
 const view = ref<SkathiElements.Shown>({ scale: 1, x: 24, y: 24 });
+
+const names = ref<Record<number, string>>({});
+const renaming = ref<SkathiElements.Rename | null>(null);
+const field = ref<HTMLInputElement | null>(null);
+
+async function rename(asked: SkathiElements.Rename) {
+  renaming.value = { ...asked };
+  await nextTick();
+  field.value?.focus();
+  field.value?.select();
+}
+function finish(keep: boolean) {
+  const asked = renaming.value;
+  renaming.value = null;
+  if (keep && asked?.title.trim()) names.value = { ...names.value, [asked.id]: asked.title.trim() };
+}
+
+// Other nodes, so the one with the field on it is gone.
+watch(count, () => (renaming.value = null));
 
 const popped = ref(false);
 const win = ref<{ el: SkWindowTarget | null } | null>(null);
@@ -33,10 +52,22 @@ const target = computed(() => win.value?.el ?? null);
             tabindex="0"
             :count="count"
             :locked="locked"
+            :names="JSON.stringify(names)"
             @select="selected = $event.detail"
             @move="moved = $event.detail"
+            @rename="rename($event.detail)"
             @view="view = $event.detail"
           >
+            <input
+              v-if="renaming"
+              ref="field"
+              v-model="renaming.title"
+              class="rename"
+              aria-label="Title"
+              @keydown.enter="finish(true)"
+              @keydown.esc="finish(false)"
+              @blur="finish(true)"
+            />
             <p class="hint">Drag nodes or the background, zoom with Ctrl and the wheel</p>
           </node-graph>
         </Teleport>
@@ -149,6 +180,24 @@ const target = computed(() => win.value?.el ?? null);
   margin: 0;
   color: var(--muted);
   pointer-events: none;
+}
+.rename {
+  position: absolute;
+  position-anchor: --title;
+  position-area: center;
+  position-scale: anchor;
+  box-sizing: border-box;
+  width: anchor-size(width);
+  height: anchor-size(height);
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 7px 7px 0 0;
+  color: var(--fg);
+  background: var(--bg);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
 }
 .inspector {
   flex: none;

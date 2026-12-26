@@ -44,6 +44,9 @@
 //! - `pickStart(name)` presents a new BGRA frame 60 times a second and notes every press;
 //!   `pickStop()` answers, per press, the frame the press named, the one `on_frame` later said was
 //!   on screen then, and the latest one presented.
+//! - `windowFramesStart()` listens to `on_window_frame`; `windowFramesStop()` ends it and answers
+//!   `{ shown, dropped, missed, most, unseen }`: `most` is the most refreshes missed before one
+//!   frame, `unseen` counts the frames shown while the window was covered.
 //! - `phaseStart(name)` and `phaseStop(name)`: where in the refresh the window's tick writes the
 //!   surface's frames, from a thread that watches `stats().shown` against the display clock; the
 //!   stop answers `{ count, p05, p50, p95 }` in refreshes.
@@ -68,11 +71,50 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use sk_app::embed::{
-    monotonic_ns, Builder, Call, FrameEvent, FrameWatch, InputEvent, InputWatch, Layer, LayerFrame,
-    LayerHost, LayerPlacement, SurfaceFormat, SurfaceHandle, SurfaceInput,
+    monotonic_ns, Builder, Call, EstimateReason, FrameEvent, FrameWatch, InputEvent, InputWatch,
+    Layer, LayerFrame, LayerHost, LayerPlacement, PresentTiming, SurfaceFormat, SurfaceHandle,
+    SurfaceInput, WindowFrameEvent, WindowFrameWatch,
 };
 
 static LAYER_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `windowFramesStart()` and `windowFramesStop()`.
+mod window_frames {
+    use super::*;
+
+    static WATCH: Mutex<Option<WindowFrameWatch>> = Mutex::new(None);
+    static EVENTS: Mutex<Vec<WindowFrameEvent>> = Mutex::new(Vec::new());
+
+    pub fn start() {
+        EVENTS.lock().unwrap().clear();
+        let watch = HANDLE
+            .get()
+            .map(|ui| ui.on_window_frame(|event| EVENTS.lock().unwrap().push(event)));
+        *WATCH.lock().unwrap() = watch;
+    }
+
+    pub fn stop() -> Value {
+        WATCH.lock().unwrap().take();
+        let (mut shown, mut dropped, mut missed, mut most, mut unseen) = (0, 0, 0, 0, 0);
+        for event in EVENTS.lock().unwrap().iter() {
+            match event {
+                WindowFrameEvent::Presented {
+                    missed: before,
+                    timing,
+                    ..
+                } => {
+                    shown += 1;
+                    missed += before;
+                    most = most.max(*before);
+                    let covered = PresentTiming::Estimated(EstimateReason::NotVisible);
+                    unseen += u32::from(*timing == covered);
+                }
+                _ => dropped += 1,
+            }
+        }
+        json!({ "shown": shown, "dropped": dropped, "missed": missed, "most": most, "unseen": unseen })
+    }
+}
 
 struct ProbeLayer;
 
@@ -447,6 +489,13 @@ fn main() {
                 pause_every,
             );
             call.resolve("true");
+        })
+        .function("windowFramesStart", |call| {
+            window_frames::start();
+            call.resolve("true");
+        })
+        .function("windowFramesStop", |call| {
+            call.resolve(window_frames::stop().to_string())
         })
         .function("phaseStart", |call| {
             phase::start(surface_of(&args_of(&call)));

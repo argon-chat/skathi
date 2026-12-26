@@ -72,9 +72,10 @@
 //! [`element::NativeElement`] paints between its background and its children, with
 //! `CanvasRenderingContext2D`-like calls and boxes styled by the app's stylesheet. The picture is
 //! kept, so a pan or a zoom of thousands of boxes costs no layout and no paint. The element hears
-//! its input before the page and sends typed DOM events. `sk types` writes the tags to the app's
-//! `native-elements.json` and their events to `native-modules.d.ts`; commit both. This part of the
-//! API is unstable.
+//! its input before the page and sends typed DOM events. Its children stand by rectangles of the
+//! picture with CSS anchor positioning ([`element::Canvas::anchor`]). `sk types` writes the tags to
+//! the app's `native-elements.json` and their events to `native-modules.d.ts`; commit both. This part
+//! of the API is unstable.
 //!
 //! # Plugin isolates
 //!
@@ -217,7 +218,8 @@ pub use sk_app::embed::{
     PartitionKind, PartitionUsage,
 };
 pub use sk_app::embed::{
-    monotonic_ns, FrameDropReason, FrameEvent, FramePrecision, FramePresent, FrameWatch,
+    monotonic_ns, EstimateReason, FrameDropReason, FrameEvent, FramePrecision, FramePresent,
+    FrameWatch, PresentTiming, WindowFrameEvent, WindowFrameWatch,
 };
 #[cfg(feature = "types")]
 pub use sk_app::embed::{specta, Type};

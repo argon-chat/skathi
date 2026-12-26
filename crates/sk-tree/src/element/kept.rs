@@ -144,6 +144,8 @@ pub(super) struct Part {
     pub stale: bool,
     pub reads: Reads,
     pub texts: Vec<ShapedText>,
+    /// The anchors it recorded, in [`Kept::anchors`].
+    pub anchors: Vec<SharedString>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -183,6 +185,7 @@ pub(super) struct Kept {
     /// What `paint` itself read, outside any part.
     pub reads: Reads,
     pub dirty: bool,
+    pub anchors: super::anchors::Anchors,
 }
 
 impl Kept {
@@ -201,6 +204,13 @@ impl Kept {
             sources: Vec::new(),
             reads: Reads::default(),
             dirty: true,
+            anchors: Default::default(),
+        }
+    }
+
+    pub fn set_light(&mut self, light: Option<f32>) {
+        if std::mem::replace(&mut self.light, light) != light {
+            self.mark_read(|_| true);
         }
     }
 
@@ -254,6 +264,7 @@ impl Kept {
         let zoomed = shown.scale != view.scale;
         *shown = view;
         self.drawing.lock().set_view(world, view.scale, view.offset);
+        self.anchors.moved();
         if zoomed {
             self.mark(|part| part.world == world && part.reads.zoom, |r| r.zoom);
         }
@@ -368,10 +379,12 @@ impl Kept {
             stale: true,
             reads: Reads::default(),
             texts: Vec::new(),
+            anchors: Vec::new(),
         }
     }
 
-    pub fn drop_part(&mut self, part: Part) {
+    pub fn drop_part(&mut self, mut part: Part) {
+        self.anchors.drop_part(part.index, &mut part.anchors);
         for look in &part.reads.looks {
             self.looks.release(*look);
         }
@@ -385,6 +398,7 @@ impl Kept {
         self.parts.clear();
         self.loose.clear();
         self.worlds.clear();
+        self.anchors.clear();
         self.reads = Reads::default();
     }
 }

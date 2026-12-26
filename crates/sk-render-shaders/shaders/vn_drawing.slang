@@ -59,6 +59,10 @@ struct DrawViews { VnDrawView view[64]; uint4 rows; };
 #define ITEM_WIDE_SHADOW 8u
 #define ITEM_UNDERLINE 9u
 #define ITEM_IMAGE 10u
+// An image with its halves, in a page of its element's.
+#define ITEM_PICTURE 11u
+
+#define PICTURE_NEAREST 0x100u
 
 #define VIEW_AT_REST 1u
 #define VIEW_TURNED 2u
@@ -356,7 +360,12 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
     if (kind == ITEM_GLYPH) {
         float2 pen = place.xy + rect.xy * place.zw + float2(rect.z * size, 0.0);
         VnDrawGlyph glyph = load_glyph(head.y);
-        bool exact = at_rest & (glyph.info & GLYPH_EXACT) != 0u & (glyph.info & 0xffffu) == made_for;
+        float2 tile = unsigned_pair(glyph.size);
+        float k = size / f16tof32(glyph.info & 0xffffu);
+        // A picture made for nearly this size is off by less than a pixel at its far end.
+        float off = abs(k - 1.0);
+        bool near = view.flags.w != 0u & off <= f16tof32(view.flags.w) & off * max(tile.x, tile.y) <= 1.0;
+        bool exact = (glyph.info & GLYPH_EXACT) != 0u & (near | (at_rest & (glyph.info & 0xffffu) == made_for));
         if (exact) {
             float q = float((glyph.info >> 16u) & 7u);
             bool floors = (view.flags.x & VIEW_FLOORS_PHASES) != 0u;
@@ -364,10 +373,10 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
             float whole = floor(steps / q);
             glyph = load_glyph(head.y + uint(steps - whole * q + 0.5));
             pen = float2(whole, ceil(pen.y - 0.001 - 0.5));
+            tile = unsigned_pair(glyph.size);
+            k = 1.0;
         }
-        float2 tile = unsigned_pair(glyph.size);
         if (tile.x == 0.0) return output;
-        float k = exact ? 1.0 : size / f16tof32(glyph.info & 0xffffu);
         float gutter = exact ? 0.0 : 1.0;
         low = pen + (signed_pair(glyph.raster) - gutter) * k;
         high = low + (tile + 2.0 * gutter) * k;
@@ -482,6 +491,18 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
                 thickness * round(u.bounds.size.y / u.thickness));
             transform = u.transformation;
             output.color = hsla_to_rgba(u.color);
+        } else if (kind == ITEM_PICTURE) {
+            uint row = head.y >> 2u;
+            uint levels = items[row + 2u].z & 15u;
+            if (levels == 0u) return output;
+            b = place_box(asfloat(items[row]), place, at_rest);
+            float2 density = asfloat(items[row + 1u]).zw / max(b.size, 1e-6);
+            float smaller = max(density.x, density.y);
+            output.color = float4(smaller, clamp(log2(smaller), 0.0, float(levels - 1u)), 0.0, 0.0);
+            transform.rotation_scale[0] = float2(1.0, 0.0);
+            transform.rotation_scale[1] = float2(0.0, 1.0);
+            transform.translation = float2(0.0);
+            grow = turned | (!at_rest & any(frac(as_rect(b)) != 0.0)) ? 1.0 : 0.0;
         } else {
             PolychromeSprite sprite = read_polychrome_sprite(head.y);
             b = place_box(as_rect(sprite.bounds), place, at_rest);
@@ -536,6 +557,52 @@ float4 sample_image(uint page, float2 texel, bool aligned) {
     if (page == 1u) return sample_drawing(image1, texel);
     if (page == 2u) return sample_drawing(image2, texel);
     return sample_drawing(image3, texel);
+}
+
+float4 sample_level(Texture2D<float4> source, float2 texel, uint level, float k) {
+    uint width, height;
+    source.GetDimensions(width, height);
+    float2 uv = texel / (float2(width, height) * k);
+#if defined(SK_METAL)
+    return sample_linear_level(source, uv, float(level));
+#else
+    return source.SampleLevel(drawing_sampler, uv, float(level));
+#endif
+}
+
+// A texel of a level of the picture that starts at `origin`, kept between `low` and `high` texels of
+// its full size.
+float4 sample_picture(uint page, float2 origin, float2 texel, float2 low, float2 high, uint level) {
+    float k = 1.0 / float(1u << level);
+    float2 from = low * k + 0.5;
+    float2 at = origin * k + clamp(texel * k, from, max(high * k - 0.5, from));
+    if (page == 0u) return sample_level(image0, at, level, k);
+    if (page == 1u) return sample_level(image1, at, level, k);
+    if (page == 2u) return sample_level(image2, at, level, k);
+    return sample_level(image3, at, level, k);
+}
+
+// `smaller` and `level` come from the vertex stage: a GPU may sample four pixels with the level of
+// the first, and one outside the picture reads nothing from `items`.
+float4 picture_color(uint page, uint row, float2 along, float2 size, bool at_rest, float smaller, float level) {
+    float4 source = asfloat(items[row + 1u]);
+    uint4 tile = items[row + 2u];
+    float2 origin = unsigned_pair(tile.x);
+    float2 low = clamp(source.xy, 0.0, unsigned_pair(tile.y));
+    float2 high = clamp(source.xy + source.zw, 0.0, unsigned_pair(tile.y));
+    float2 texel = source.xy + along * source.zw;
+    float2 density = source.zw / max(size, 1e-6);
+    float4 color;
+    if (smaller <= 1.0 & ((tile.z & PICTURE_NEAREST) != 0u | (at_rest & all(density == 1.0) & all(frac(source.xy) == 0.0)))) {
+        color = sample_image(page, origin + clamp(floor(texel), floor(low), max(ceil(high) - 1.0, floor(low))) + 0.5, true);
+    } else {
+        uint whole = uint(level);
+        color = sample_picture(page, origin, texel, low, high, whole);
+        float rest = level - float(whole);
+        if (rest > 0.0) color = lerp(color, sample_picture(page, origin, texel, low, high, whole + 1u), rest);
+    }
+    // The pixels are premultiplied, so that clear ones lend no colour to their neighbours.
+    return float4(color.rgb / max(color.a, 1.0 / 512.0), color.a * asfloat(tile.w));
 }
 
 float4 glyph_color(ItemVarying input) {
@@ -692,6 +759,13 @@ float4 vn_drawing_fragment(ItemVarying input) : SV_Target {
         float distance = shaped_quad_sdf(input.local, b, scale_corners(sprite.corner_radii, size),
             scale_shapes(sprite.corner_shapes, size));
         return blend_color(color, sprite.opacity * saturate(0.5 - distance) * mask);
+    }
+
+    if (kind == ITEM_PICTURE) {
+        float2 along = (input.local - b.origin) / max(b.size, 1e-6);
+        float4 color = picture_color(head.w & 3u, head.y >> 2u, along, b.size, at_rest, input.color.x, input.color.y);
+        float2 edge = min(input.local - b.origin, b.origin + b.size - input.local) + 0.5;
+        return blend_color(color, saturate(edge.x) * saturate(edge.y) * mask);
     }
 
     Quad quad;

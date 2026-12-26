@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 /// (sk-desktop's `CLOSING_PATIENCE`).
 pub const DEADLINE: Duration = Duration::from_secs(4);
 
+/// How long the end waits for the callbacks of `on_window_frame` to take the last frames.
+const WINDOW_FRAMES: Duration = Duration::from_millis(250);
+
 static BEGAN: OnceLock<(Instant, &'static str)> = OnceLock::new();
 static STEPS: Mutex<Vec<(&'static str, Instant, Option<Duration>)>> = Mutex::new(Vec::new());
 static HIDDEN: Mutex<usize> = Mutex::new(0);
@@ -147,6 +150,9 @@ pub fn observe_appkit_termination() {
 pub fn finish() -> ! {
     begin("quit");
     crate::embed::debugger::closing();
+    step("window-frames", || {
+        sk_tree::window_frames::drain(WINDOW_FRAMES)
+    });
     if ENDING.swap(true, Ordering::SeqCst) {
         loop {
             std::thread::park();
