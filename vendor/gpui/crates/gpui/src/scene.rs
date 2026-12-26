@@ -896,6 +896,7 @@ impl Scene {
     ) {
         let mut clip = ContentMask::rect(underlay.clip);
         self.vn_clip_fixed(&mut clip);
+        self.vn_clip_through(&mut clip);
         underlay.clip = clip.bounds;
         if underlay.visible_bounds().is_empty() {
             return;

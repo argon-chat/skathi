@@ -198,8 +198,16 @@ impl Spec {
         })
     }
 
+    /// The default anchor, where a picture draws it: the only one whose zoom the box takes.
+    fn drawn_default(&self) -> Option<(u32, &Name)> {
+        match self.defaults.first()?.as_ref()? {
+            Target::Drawn(id, name) => Some((*id, name)),
+            Target::Node(_) => None,
+        }
+    }
+
     pub(super) fn frame(&self, scaled: bool, window: &Window) -> Option<Frame> {
-        let (id, name) = self.drawn().next().filter(|_| scaled)?;
+        let (id, name) = self.drawn_default().filter(|_| scaled)?;
         self.frame_of(id, name, window.element_transform(), window)
     }
 
@@ -511,7 +519,7 @@ impl Follower {
         if !laid.stays {
             return needs_layout();
         }
-        let frame = match spec.drawn().next().filter(|_| laid.scaled) {
+        let frame = match spec.drawn_default().filter(|_| laid.scaled) {
             Some((id, name)) => spec.frame_of(id, name, self.ours, window),
             None => None,
         };

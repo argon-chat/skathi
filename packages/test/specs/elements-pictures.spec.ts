@@ -67,9 +67,11 @@ test(
     const moving = await shot();
     await set({ rest: "1" });
     let resting = await shot();
-    // The letters are made anew over some frames, a little different from those of the last step.
+    // The letters are made anew over some frames, a little different from those of the last step. Each
+    // frame makes some of them until all are done, so half a second without a change is the end.
     await until("the text to rest", async () => {
       const last = resting;
+      await Bun.sleep(500);
       resting = await shot();
       return changedRegion(moving, resting, 0) && !changedRegion(last, resting, 0);
     });

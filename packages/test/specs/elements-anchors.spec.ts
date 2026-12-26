@@ -44,6 +44,7 @@ async function read<T>(js: string, like: T): Promise<T> {
 function isLike<T>(value: unknown, like: T): value is T {
   if (typeof like !== "object" || like === null) return typeof value === typeof like;
   if (typeof value !== "object" || value === null) return false;
+  if (Array.isArray(like) && !(Array.isArray(value) && value.length === like.length)) return false;
   const own = new Map<string, unknown>(Object.entries(value));
   return Object.entries(like).every(([key, wanted]) => isLike(own.get(key), wanted));
 }
