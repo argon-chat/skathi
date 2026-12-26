@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { EXE_SUFFIX, launch, readPng, REPO, TARGET, type SkApp } from "../src/index";
+import { changedRegion, EXE_SUFFIX, launch, readPng, REPO, TARGET, type SkApp } from "../src/index";
 
 const EXE = join(REPO, "target", TARGET, "debug", "examples", `node_graph${EXE_SUFFIX}`);
 const build = spawnSync("cargo", ["build", "-p", "sk-app", "--target", TARGET, "--example", "node_graph"], {
@@ -43,8 +43,7 @@ async function until<R>(what: string, probe: () => Promise<R | null | undefined 
 }
 
 /** How much the brightness of the text changes from pixel to pixel. A blur lowers it. */
-async function edges(): Promise<number> {
-  const image = await shot();
+async function edges(image: ReturnType<typeof readPng>): Promise<number> {
   const scale = Number(await app.eval("devicePixelRatio"));
   let sum = 0;
   for (let y = Math.round(60 * scale); y < image.height - 1; y++)
@@ -65,11 +64,16 @@ test(
       await Bun.sleep(16);
     }
     await set({ scale: "1.48" });
-    const moving = await edges();
+    const moving = await shot();
     await set({ rest: "1" });
-    await Bun.sleep(300);
-    const resting = await edges();
-    expect(moving / resting).toBeGreaterThan(0.95);
+    let resting = await shot();
+    // The letters are made anew over some frames, a little different from those of the last step.
+    await until("the text to rest", async () => {
+      const last = resting;
+      resting = await shot();
+      return changedRegion(moving, resting, 0) && !changedRegion(last, resting, 0);
+    });
+    expect((await edges(moving)) / (await edges(resting))).toBeGreaterThan(0.95);
   },
   T,
 );

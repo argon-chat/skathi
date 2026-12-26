@@ -68,6 +68,7 @@ pub struct Counted {
 #[derive(Default)]
 pub struct Probe {
     image: Option<Image>,
+    /// Where the load asked for last leaves its image. One given up has a place nobody looks at.
     loaded: Arc<Mutex<Option<Image>>>,
     made: u64,
     asked: String,
@@ -106,6 +107,7 @@ impl Probe {
         }
         match (asked.as_str(), &self.image) {
             ("load" | "large", _) => {
+                self.loaded = Arc::default();
                 let (loaded, handle) = (self.loaded.clone(), cx.handle());
                 let side = if asked == "large" { LARGE } else { 2 };
                 std::thread::spawn(move || {
@@ -121,6 +123,7 @@ impl Probe {
             }
             ("release", Some(image)) => image.release(),
             ("drop", _) => {
+                self.loaded = Arc::default();
                 self.image = None;
                 cx.repaint();
             }
@@ -155,9 +158,12 @@ impl NativeElement for Probe {
         match change {
             Change::Attributes(_) => self.read(cx),
             Change::Woken => {
-                self.image = self.loaded.lock().unwrap().take();
-                self.made += 1;
-                cx.repaint();
+                let loaded = self.loaded.lock().unwrap().take();
+                if loaded.is_some() {
+                    self.image = loaded;
+                    self.made += 1;
+                    cx.repaint();
+                }
             }
             Change::Frame(_) => {
                 let counted = Counted {

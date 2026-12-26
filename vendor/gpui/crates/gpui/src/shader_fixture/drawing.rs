@@ -346,7 +346,8 @@ fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
             scene.insert_primitive(quad_at(110. + x, 30. + y, 20., 20., color, 1.));
         }
         scene.insert_primitive(quad_at(120., 40., 10., 40., 0xffffff, 0.5));
-        scene.insert_primitive(quad_at(181., 21., 8., 8., 0x808080, 1.));
+        scene.insert_primitive(quad_at(180., 20., 8., 8., 0x808080, 1.));
+        scene.insert_primitive(quad_at(181., 61., 30., 30., 0x808080, 1.));
         scene.insert_primitive(quad_at(200., 20., 20., 10., 0x2222cc, 1.));
         scene.insert_primitive(quad_at(240., 20., 10., 20., 0x0000ff, 1.));
     });
@@ -365,8 +366,10 @@ fn pictures(atlas: &dyn PlatformAtlas) -> Result<Pair> {
     paint.picture(&four, two, at(110., 30., 40., 40.), true, 1.);
     fill(&mut paint, at(120., 40., 10., 40.), rgba(0xffffff80));
     let all = [0., 0., 64., 64.];
-    // On odd pixels, so that the first of four at its edges is outside.
-    paint.picture(&checks, all, at(181., 21., 8., 8.), false, 1.);
+    paint.picture(&checks, all, at(180., 20., 8., 8.), false, 1.);
+    // On odd pixels, so that the first of four at its edges is outside. One wrong column is more
+    // than a pair may differ by.
+    paint.picture(&checks, all, at(181., 61., 30., 30.), false, 1.);
     let scope = |x, y, w, h| VnScope {
         clip: Some(ContentMask::rect(at(x, y, w, h))),
         ..Default::default()
@@ -420,23 +423,28 @@ pub fn check_largest(
         (21, 118),
         (118, 118),
     ];
-    let mut before = None;
-    for _ in 0..100 {
-        // What a window does before it presents.
-        drawing.lock().give_up();
-        let shown = render(&scene)?;
-        let seen = places.map(|(x, y)| {
+    let mut seen_in = |scene: &Scene| -> Result<[[u8; 4]; 6]> {
+        let shown = render(scene)?;
+        Ok(places.map(|(x, y)| {
             let at = (y * WIDTH as usize + x) * 4;
             [shown[at], shown[at + 1], shown[at + 2], shown[at + 3]]
-        });
+        }))
+    };
+    let mut page = Scene::default();
+    page_around(&mut page, |_| {});
+    let background = seen_in(&page)?;
+    for frame in 0..100 {
+        // What a window does before it presents.
+        drawing.lock().give_up();
+        let seen = seen_in(&scene)?;
         if !drawing.lock().is_unfinished() {
             let expected = [above, above, above, below, below, below];
             anyhow::ensure!(seen == expected, "the largest image shows {seen:?}");
-            anyhow::ensure!(before.is_some(), "the largest image came in one frame");
+            anyhow::ensure!(frame > 0, "the largest image came in one frame");
             return Ok(());
         }
         anyhow::ensure!(
-            *before.get_or_insert(seen) == seen,
+            seen == background,
             "a part of the largest image is seen: {seen:?}"
         );
     }
