@@ -321,9 +321,9 @@ mod tests {
                 let mut pages = painted.images.lock();
                 let copied = pages.take_changes(|copy| {
                     rows += copy.rect[3] * u32::from(copy.level == 0);
-                    Ok::<_, ()>(())
+                    Ok::<_, &str>(())
                 });
-                copied.unwrap();
+                assert!(copied);
                 window.needs_present.get()
             });
             if !wanted.unwrap() {

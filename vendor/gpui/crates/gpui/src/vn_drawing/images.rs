@@ -249,6 +249,8 @@ struct Page {
     shared: bool,
     /// Its images are moving to others, and no new one comes.
     closing: bool,
+    /// The GPU had no memory for it, so there is no texture.
+    refused: bool,
     allocator: BucketedAtlasAllocator,
 }
 
@@ -264,6 +266,7 @@ impl Page {
             side,
             shared,
             closing: false,
+            refused: false,
             allocator: BucketedAtlasAllocator::with_options(size, &options),
         }
     }
@@ -314,11 +317,13 @@ struct Tile {
     job: Option<Job>,
     /// In which of the queues it waits.
     queued: [bool; 2],
+    /// The GPU had no memory for its page. It is not shown until another renderer asks.
+    refused: bool,
 }
 
 impl Tile {
     fn has_work(&self, version: u64) -> bool {
-        self.moving.is_some() || self.ready != Some(version)
+        !self.refused && (self.moving.is_some() || self.ready != Some(version))
     }
 }
 
@@ -373,6 +378,7 @@ pub struct VnImagePages {
     changes: u64,
     /// Which of the renderers that ask has the textures.
     epoch: u64,
+    said_refused: bool,
 }
 
 impl std::fmt::Debug for VnImagePages {
@@ -395,7 +401,8 @@ impl VnImagePages {
 
     /// The textures there are to be; a renderer drops any other.
     pub fn pages(&self) -> impl Iterator<Item = VnImagePage> {
-        self.pages.iter().map(|page| VnImagePage {
+        let pages = self.pages.iter().filter(|page| !page.refused);
+        pages.map(|page| VnImagePage {
             id: page.id,
             width: page.side[0],
             height: page.side[1],
@@ -611,7 +618,8 @@ impl VnImagePages {
     /// Where an image is, once all of it is there.
     fn place(&self, image: &VnImage) -> Option<Place> {
         let tile = self.tiles.get(&image.id)?;
-        (tile.ready.is_some() && !image.is_released()).then_some(tile.room.place)
+        let shown = tile.ready.is_some() && !tile.refused && !image.is_released();
+        shown.then_some(tile.room.place)
     }
 
     /// Whether the next frame has something to do here.
@@ -655,7 +663,35 @@ impl VnImagePages {
             moving: None,
             job: None,
             queued: [false; 2],
+            refused: false,
         })
+    }
+
+    /// Gives a page up that the GPU has no memory for. The drawings have to follow the pictures
+    /// again before they are drawn: they may name it.
+    pub fn refuse(&mut self, id: u64, error: &dyn std::fmt::Display) {
+        let Some(page) = self.pages.iter_mut().find(|page| page.id == id) else {
+            return;
+        };
+        page.refused = true;
+        page.shared = false;
+        if !std::mem::replace(&mut self.said_refused, true) {
+            let [width, height] = page.side;
+            log::error!(
+                "images are not shown, the GPU has no room for {width} by {height} pixels: {error}"
+            );
+        }
+        for tile in self.tiles.values_mut() {
+            if tile.room.place.page == id || tile.moving.is_some_and(|to| to.place.page == id) {
+                tile.refused = true;
+                tile.job = None;
+            }
+        }
+        let tiles = &self.tiles;
+        let refused = |id: &u64| tiles.get(id).is_some_and(|tile| tile.refused);
+        self.plan.retain(|planned| !refused(&planned.image));
+        self.planned = self.plan.iter().map(|planned| area(planned.rect) * 4).sum();
+        self.moves += 1;
     }
 
     /// Forgets what was copied unless `synced` says that this renderer has it. One without its
@@ -672,17 +708,23 @@ impl VnImagePages {
         for tile in self.tiles.values_mut() {
             tile.ready = None;
             tile.job = None;
+            tile.refused = false;
+        }
+        for page in &mut self.pages {
+            page.refused = false;
         }
     }
 
-    /// Hands `copy` what was planned for this frame, once the pages have their textures.
-    pub fn take_changes<E>(
+    /// Hands `copy` what was planned for this frame, once the pages have their textures. After an
+    /// error it gives the page up ([`Self::refuse`]) and returns false.
+    pub fn take_changes<E: std::fmt::Display>(
         &mut self,
         mut copy: impl FnMut(VnImageRows) -> Result<(), E>,
-    ) -> Result<(), E> {
+    ) -> bool {
         self.planned = 0;
+        let mut all = true;
         for Planned { image, place, rect } in std::mem::take(&mut self.plan) {
-            let tile = self.tiles.get(&image);
+            let tile = self.tiles.get(&image).filter(|tile| !tile.refused);
             let Some(image) = tile.and_then(|tile| tile.image.upgrade()) else {
                 continue;
             };
@@ -691,12 +733,11 @@ impl VnImagePages {
                 continue;
             }
             if let Err(error) = copy_levels(&image, &content, place, rect, &mut copy) {
-                // Nobody knows what the textures hold now.
-                self.epoch += 1;
-                return Err(error);
+                self.refuse(place.page, &error);
+                all = false;
             }
         }
-        Ok(())
+        all
     }
 }
 
@@ -831,6 +872,8 @@ mod tests {
         textures: FxHashMap<u64, (u32, Vec<u8>)>,
         synced: u64,
         copied: Vec<(u32, [u32; 4])>,
+        /// The widest texture there is memory for, if not any.
+        widest: Option<u32>,
     }
 
     impl Gpu {
@@ -842,12 +885,23 @@ mod tests {
             };
             pages.purge();
             ask(pages);
-            pages.meet(&mut self.synced);
-            ask(pages);
-            self.copy(pages);
+            loop {
+                pages.meet(&mut self.synced);
+                ask(pages);
+                if self.copy(pages) {
+                    break;
+                }
+            }
         }
 
-        fn copy(&mut self, pages: &mut VnImagePages) {
+        fn copy(&mut self, pages: &mut VnImagePages) -> bool {
+            let made: Vec<_> = pages.pages().collect();
+            if let Some(page) =
+                (made.iter()).find(|page| self.widest.is_some_and(|w| page.width > w))
+            {
+                pages.refuse(page.id, &"no memory");
+                return false;
+            }
             let known = std::mem::take(&mut self.textures);
             for page in pages.pages() {
                 let texels = (page.width * page.height) as usize;
@@ -859,7 +913,7 @@ mod tests {
             let done = pages.take_changes(|rows| {
                 self.copied.push((rows.level, rows.rect));
                 if rows.level > 0 {
-                    return Ok::<_, ()>(());
+                    return Ok::<_, &str>(());
                 }
                 let (side, texels) = self.textures.get_mut(&rows.page).unwrap();
                 let [x, y, width, height] = rows.rect;
@@ -870,10 +924,11 @@ mod tests {
                 }
                 Ok(())
             });
-            done.unwrap();
+            assert!(done);
             let bytes = |rect: &[u32; 4]| area(*rect) * 4;
             let largest = self.copied.iter().filter(|(level, _)| *level == 0);
             assert!(largest.map(|(_, rect)| bytes(rect)).sum::<u64>() <= FRAME_BYTES);
+            done
         }
 
         /// What is seen of an image, all of it, if it is shown.
@@ -979,9 +1034,9 @@ mod tests {
             let done = pages.take_changes(|copy| {
                 bytes += area(copy.rect) * 4;
                 rows += copy.rect[3] * u32::from(copy.level == 0);
-                Ok::<_, ()>(())
+                Ok::<_, &str>(())
             });
-            done.unwrap();
+            assert!(done);
             assert!(bytes <= FRAME_BYTES * 4 / 3 && frames < 100);
             frames += 1;
         }
@@ -1071,6 +1126,25 @@ mod tests {
     }
 
     #[test]
+    fn an_image_without_memory_on_the_gpu_is_left_out_and_asks_for_no_frame() {
+        let mut pages = VnImagePages::new(4096);
+        let images = [flat([2048, 1200], [1; 4]), flat([100, 100], [2; 4])];
+        let mut gpu = Gpu {
+            widest: Some(1024),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            gpu.frame(&mut pages, &images);
+            assert!(pages.place(&images[0]).is_none());
+            assert!(gpu.shows(&pages, &images[1]) && !pages.is_waiting());
+        }
+        // Another renderer may have the memory.
+        gpu = Gpu::default();
+        (0..4).for_each(|_| gpu.frame(&mut pages, &images));
+        assert!(images.iter().all(|image| gpu.shows(&pages, image)));
+    }
+
+    #[test]
     fn a_released_image_gives_its_place_to_others() {
         let mut pages = VnImagePages::new(4096);
         let images = [flat([256, 256], [1, 2, 3, 255])];
@@ -1099,9 +1173,9 @@ mod tests {
                 let line = &rows.bytes[(y * rows.pitch) as usize..][..width as usize * 4];
                 assert!(line.chunks(4).all(|p| p == [10, 20, 30, 255]));
             }
-            Ok::<_, ()>(())
+            Ok::<_, &str>(())
         });
-        done.unwrap();
+        assert!(done);
         assert_eq!(sizes, [[5, 3], [3, 2], [2, 1], [1, 1], [1, 1], [1, 1]]);
     }
 }

@@ -1482,7 +1482,7 @@ impl Renderer {
                         .collect::<Vec<_>>()
                 })),
         )?;
-        self.drawings.begin_frame();
+        self.drawings.begin_frame(scene.vn_drawings.is_empty());
         let atlas_time = atlas_started
             .map(|started| started.elapsed())
             .unwrap_or_default();

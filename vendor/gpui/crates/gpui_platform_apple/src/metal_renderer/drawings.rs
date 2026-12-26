@@ -247,26 +247,37 @@ impl Drawings {
         }
     }
 
-    /// Copies what this frame has to of the images.
+    /// Copies what this frame has to of the images. False if one has no room: the drawings have to
+    /// follow the pictures again.
     fn sync_images(
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
         blit: &Blit,
         pages: &Arc<Mutex<VnImagePages>>,
-    ) -> Result<()> {
+    ) -> bool {
         let mut own = pages.lock();
-        for page in own.pages() {
-            if !self.images.contains_key(&page.id) {
-                let size = [page.width as usize, page.height as usize];
-                let levels = page.levels as usize;
-                let made = texture(device, MTLPixelFormat::RGBA8Unorm, size, levels)?;
-                self.images.insert(page.id, made);
+        let missing: Vec<_> = (own.pages())
+            .filter(|page| !self.images.contains_key(&page.id))
+            .collect();
+        let mut all = true;
+        for page in missing {
+            let size = [page.width as usize, page.height as usize];
+            let levels = page.levels as usize;
+            match texture(device, MTLPixelFormat::RGBA8Unorm, size, levels) {
+                Ok(made) => drop(self.images.insert(page.id, made)),
+                Err(error) => {
+                    own.refuse(page.id, &error);
+                    all = false;
+                }
             }
+        }
+        if !all {
+            return false;
         }
         let images = &self.images;
         let mut bytes = Vec::new();
         let mut copies = Vec::new();
-        own.take_changes(|rows| {
+        let all = own.take_changes(|rows| {
             let texture = images.get(&rows.page).context("image texture missing")?;
             bytes.resize(bytes.len().next_multiple_of(INSTANCE_BUFFER_ALIGNMENT), 0);
             let start = bytes.len();
@@ -275,11 +286,11 @@ impl Drawings {
                 bytes.extend_from_slice(&line[..rows.rect[2] as usize * 4]);
             }
             let range = start..bytes.len();
-            copies.push((texture, rows.level as usize, rows.rect, range));
+            copies.push((rows.page, texture, rows.level as usize, rows.rect, range));
             anyhow::Ok(())
-        })?;
+        });
         if copies.is_empty() {
-            return Ok(());
+            return all;
         }
         // The command buffer keeps it until the copies are done. The frames' own buffers would stay
         // as large as the largest image.
@@ -292,18 +303,19 @@ impl Drawings {
             )
         };
         let Some(staged) = staged else {
-            // The pages take these rows for copied.
-            self.images_synced = 0;
-            anyhow::bail!("no Metal buffer for {} bytes of images", bytes.len());
+            for (page, ..) in copies {
+                own.refuse(page, &"no buffer to copy them from");
+            }
+            return false;
         };
-        for (texture, level, rect, range) in copies {
+        for (_, texture, level, rect, range) in copies {
             // SAFETY: `range` of the buffer holds the rows of `rect`, which lies in the level.
             unsafe {
                 let from = (&*staged, range.start);
                 copy_staged(blit, from, texture, level, rect, range.len());
             }
         }
-        Ok(())
+        all
     }
 }
 
@@ -348,12 +360,16 @@ impl MetalRenderer {
             .context("creating the blit encoder of drawings")?;
         let mut sync = || -> Result<()> {
             let mut copied = 0;
-            for painted in &scene.vn_drawings {
-                drawings.meet_images(&painted.images);
-                let synced = &mut drawings.images_synced;
-                painted.drawing.lock().follow_pictures(painted, synced);
+            loop {
+                for painted in &scene.vn_drawings {
+                    drawings.meet_images(&painted.images);
+                    let synced = &mut drawings.images_synced;
+                    painted.drawing.lock().follow_pictures(painted, synced);
+                }
+                if drawings.sync_images(&self.device, &blit, &scene.vn_drawings[0].images) {
+                    break;
+                }
             }
-            drawings.sync_images(&self.device, &blit, &scene.vn_drawings[0].images)?;
             for painted in &scene.vn_drawings {
                 let mut state = painted.drawing.lock();
                 let id = painted.drawing.id();

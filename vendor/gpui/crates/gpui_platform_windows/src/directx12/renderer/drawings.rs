@@ -61,12 +61,12 @@ pub(super) struct Drawings {
 
 impl Drawings {
     /// Forgets the drawings that are gone or have not been shown for a while.
-    pub fn begin_frame(&mut self) {
+    pub fn begin_frame(&mut self, shows_none: bool) {
         self.copies.retain(|_, copy| {
             copy.idle += 1;
             copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
         });
-        if self.copies.is_empty() && self.atlas.is_some() {
+        if shows_none && self.copies.is_empty() && self.atlas.is_some() {
             *self = Self::default();
         }
         if !self.images.is_empty() {
@@ -95,13 +95,15 @@ impl Encoding<'_> {
         let scene = self.scene;
         let mut written = Vec::new();
         let mut copied = 0;
-        for painted in &scene.vn_drawings {
-            self.meet_images(&painted.images);
-            let synced = &mut self.drawings.images_synced;
-            painted.drawing.lock().follow_pictures(painted, synced);
-        }
-        if let Some(painted) = scene.vn_drawings.first() {
-            self.sync_images(&painted.images, &mut written)?;
+        while let Some(first) = scene.vn_drawings.first() {
+            for painted in &scene.vn_drawings {
+                self.meet_images(&painted.images);
+                let synced = &mut self.drawings.images_synced;
+                painted.drawing.lock().follow_pictures(painted, synced);
+            }
+            if self.sync_images(&first.images, &mut written) {
+                break;
+            }
         }
         for painted in &scene.vn_drawings {
             let mut state = painted.drawing.lock();
@@ -310,25 +312,32 @@ impl Encoding<'_> {
         }
     }
 
-    /// Copies what this frame has to of the images.
+    /// Copies what this frame has to of the images. False if one has no room: the drawings have to
+    /// follow the pictures again.
     fn sync_images(
         &mut self,
         pages: &Arc<Mutex<VnImagePages>>,
         written: &mut Vec<ID3D12Resource>,
-    ) -> Result<()> {
+    ) -> bool {
         let mut own = pages.lock();
-        let mut writable = Vec::new();
-        for page in own.pages() {
-            if self.drawings.images.contains_key(&page.id) {
-                continue;
-            }
+        let missing: Vec<_> = (own.pages())
+            .filter(|page| !self.drawings.images.contains_key(&page.id))
+            .collect();
+        let mut all = true;
+        for page in missing {
             let (width, height) = (page.width, page.height);
             let format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            let resource =
-                (self.gpu).create_mipped_texture(width, height, page.levels as u16, format)?;
+            let made = (self.gpu).create_mipped_texture(width, height, page.levels as u16, format);
+            let resource = match made {
+                Ok(resource) => resource,
+                Err(error) => {
+                    own.refuse(page.id, &error);
+                    all = false;
+                    continue;
+                }
+            };
             retain(&self.retained, resource.clone());
             written.push(resource.clone());
-            writable.push(page.id);
             let texture = AtlasTexture {
                 resource,
                 format,
@@ -337,10 +346,13 @@ impl Encoding<'_> {
             };
             self.drawings.images.insert(page.id, texture);
         }
+        if !all {
+            return false;
+        }
         own.take_changes(|rows| {
             let texture = self.drawings.images.get(&rows.page).cloned();
             let texture = texture.context("D3D12 image texture missing")?;
-            if !writable.contains(&rows.page) {
+            if !written.contains(&texture.resource) {
                 transition(
                     self.list,
                     &texture.resource,
@@ -349,7 +361,6 @@ impl Encoding<'_> {
                 );
                 retain(&self.retained, texture.resource.clone());
                 written.push(texture.resource.clone());
-                writable.push(rows.page);
             }
             self.copy_rows(&texture, rows.level, rows.rect, rows.bytes, rows.pitch)
         })

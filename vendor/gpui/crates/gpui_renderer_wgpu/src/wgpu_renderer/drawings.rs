@@ -290,7 +290,7 @@ impl Drawings {
             });
         }
         let images = &self.images;
-        let done = own.take_changes(|rows| {
+        own.take_changes(|rows| {
             let Some(image) = images.get(&rows.page) else {
                 return Ok(());
             };
@@ -316,7 +316,6 @@ impl Drawings {
             );
             Ok::<_, std::convert::Infallible>(())
         });
-        done.unwrap_or_else(|never| match never {})
     }
 }
 
