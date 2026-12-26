@@ -748,13 +748,14 @@ test.skipIf(!WINDOWS)(
       const stalled = await watched(async () => {
         await app.eval(`
           document.getElementById("glide").scrollTo({ top: 3000, behavior: "smooth" });
-          setTimeout(() => { const from = performance.now(); while (performance.now() - from < 200); }, 150);
+          setTimeout(() => { const from = performance.now(); while (performance.now() - from < 400); }, 150);
           0`);
         await Bun.sleep(1_000);
       });
-      console.log("a 200 ms stall in a glide:", JSON.stringify(stalled), `at ${refreshHz} Hz`);
+      console.log("a 400 ms stall in a glide:", JSON.stringify(stalled), `at ${refreshHz} Hz`);
       expect(stalled.unseen).toBe(0);
-      expect(stalled.most).toBeGreaterThan(refreshes(200) * 0.7);
+      // On a slow GPU the frames queued before the stall are still shown during it.
+      expect(stalled.most).toBeGreaterThan(refreshes(400) * 0.5);
 
       const minimised = await watched(async () => {
         await app.eval(`
