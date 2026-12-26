@@ -203,6 +203,18 @@ impl Spec {
         self.frame_of(id, name, window.element_transform(), window)
     }
 
+    /// Notes the used insets, which can change while the box stays where it is.
+    fn note_insets(&self, insets: Option<[f32; 4]>) {
+        let Some(insets) = insets else {
+            return;
+        };
+        PLACED.with_borrow_mut(|all| {
+            if let Some(placed) = all.get_mut(&self.of) {
+                placed.insets = insets;
+            }
+        });
+    }
+
     fn frame_of(
         &self,
         id: u32,
@@ -471,6 +483,7 @@ impl Follower {
         let dpi = window.scale_factor();
         let to = |pose: Pose, hidden, insets| {
             if pose == self.now && hidden == self.hidden {
+                self.spec.note_insets(insets);
                 return Step::Stays;
             }
             let mut by = laid.pose.to(&pose, dpi);
@@ -552,9 +565,9 @@ impl Follower {
         PLACED.with_borrow_mut(|all| {
             if let Some(placed) = all.get_mut(&self.spec.of) {
                 placed.hidden = to.hidden;
-                placed.insets = to.insets.unwrap_or(placed.insets);
             }
         });
+        self.spec.note_insets(to.insets);
         let drawn = self.laid.pose;
         let moved = to.pose.at - drawn.at;
         let scaled = to.pose.scale != drawn.scale;

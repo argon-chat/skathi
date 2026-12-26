@@ -947,6 +947,7 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "inset-area"],
   }),
   nativeProp("position-scale", "Has a positioned element grow and shrink with the zoom of its anchor.", {
+    since: "Unreleased",
     skathiOnly: true,
     values: [
       v("none", OK, "The initial value: the element keeps its size and only moves with its anchor."),
@@ -959,6 +960,7 @@ const layout = section("Layout", [
     notes: [
       "For children of an element that the embedding program paints, whose anchors are rectangles in its picture. An anchor on another element has no zoom, and `anchor` then does what `none` does.",
       "Lengths are those at a zoom of 1. `anchor-size(width)` is the width of the anchor there, so a zoom changes no layout.",
+      "The zoom is the one of the default anchor, also when a `position-try` fallback stands by an anchor in another part of the picture.",
       "The scale works like a `transform` from the top left corner. `getBoundingClientRect()`, the pointer and an input method see the element as it is drawn; `offsetWidth` does not change.",
       "Text is drawn from its scaled glyphs while the zoom changes and gets sharp once it rests.",
     ],

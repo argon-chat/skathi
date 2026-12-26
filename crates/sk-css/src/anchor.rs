@@ -862,7 +862,8 @@ pub struct AnchorStyle {
     pub fallbacks: Option<Rc<[Fallback]>>,
     pub order: Option<TryOrder>,
     pub visibility: Option<Visibility>,
-    /// `position-scale`: whether the box grows with the world its anchor is drawn in.
+    /// `position-scale`: whether the box grows with the world its anchor is drawn in, which is the
+    /// default anchor's for every option of `position-try-fallbacks`.
     pub scaled: Option<bool>,
     /// What [`Self::fallbacks`] stand for, read from the `@position-try` rules when the cascade
     /// ends.
