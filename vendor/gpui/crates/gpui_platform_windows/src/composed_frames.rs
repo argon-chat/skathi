@@ -203,6 +203,48 @@ fn shown(stats: &COMPOSITION_TARGET_STATS, target: i64) -> Option<(i64, bool)> {
     Some((at - refreshes.max(1) * refresh, false))
 }
 
+/// Frames DWM noted no present of, since the last one it did: each its start and `synced`.
+#[derive(Default)]
+struct Unnoted {
+    frames: Vec<(i64, Option<i64>)>,
+    /// The display's present and refresh counts before them.
+    before: (u32, u32),
+}
+
+impl Unnoted {
+    fn add(&mut self, start: i64, synced: Option<i64>, own: &COMPOSITION_TARGET_STATS) {
+        if self.frames.is_empty() {
+            let last = &own.presentedStats;
+            self.before = (last.presentCount, last.refreshCount);
+        }
+        self.frames.push((start, synced));
+    }
+
+    /// The frames as shown, by the next one noted (`next`, presented as `stats` says). On a display
+    /// out of step with the primary one DWM can present a frame once its record is closed. The
+    /// display's counts then skip exactly its present and its refresh; other frames were for a
+    /// display on which nothing changed.
+    fn settle(&mut self, next: &Composed, stats: &COMPOSITION_TARGET_STATS) -> Vec<Composed> {
+        let frames = std::mem::take(&mut self.frames);
+        let last = &stats.presentedStats;
+        let presents = last.presentCount.wrapping_sub(self.before.0);
+        let refreshes = last.refreshCount.wrapping_sub(self.before.1);
+        let ahead = frames.len();
+        if presents as usize != ahead + 1 || refreshes != presents {
+            return Vec::new();
+        }
+        let shown = |i: usize| next.shown.map(|at| at - (ahead - i) as i64 * next.refresh);
+        let composed = |(i, (start, synced))| Composed {
+            start,
+            presented: start + (next.presented - next.start),
+            shown: shown(i),
+            synced,
+            ..*next
+        };
+        frames.into_iter().enumerate().map(composed).collect()
+    }
+}
+
 /// The display a window is on, and the primary one.
 #[derive(Default)]
 pub(crate) struct WindowDisplay {
@@ -233,6 +275,7 @@ impl WindowDisplay {
         let (mut any, mut found, mut found_primary) = (false, false, false);
         let mut frames = DisplayFrames::default();
         let mut last_synced = 0;
+        let mut unnoted = Unnoted::default();
         let first = since.saturating_sub(EARLIER);
         for id in first.max(last.saturating_sub(LOOKBACK))..=last {
             let mut stats = COMPOSITION_FRAME_STATS::default();
@@ -271,25 +314,30 @@ impl WindowDisplay {
             if own.presentedStats.time != 0 && refresh > 0 {
                 frames.clock = Some((own.presentedStats.time as i64, refresh));
             }
-            if own.presentTime != 0 {
-                let shown_at = shown(&own, stats.targetTime as i64);
-                let synced = primary.filter(|p| p.presentTime != 0).and_then(|p| {
-                    let raw = p.completedStats.time as i64;
-                    let alone = raw == 0
-                        || raw != last_synced
-                            && p.completedStats.presentCount == p.presentedStats.presentCount;
-                    last_synced = raw;
-                    alone.then_some(raw)
-                });
-                frames.composed.push(Composed {
-                    start: stats.startTime as i64,
-                    presented: own.presentTime as i64,
-                    shown: shown_at.map(|(at, _)| at),
-                    timed: shown_at.is_some_and(|(_, timed)| timed),
-                    refresh: refresh.max(1),
-                    synced,
-                });
+            let synced = primary.filter(|p| p.presentTime != 0).and_then(|p| {
+                let raw = p.completedStats.time as i64;
+                let alone = raw == 0
+                    || raw != last_synced
+                        && p.completedStats.presentCount == p.presentedStats.presentCount;
+                last_synced = raw;
+                alone.then_some(raw)
+            });
+            let start = stats.startTime as i64;
+            if own.presentTime == 0 {
+                unnoted.add(start, synced, &own);
+                continue;
             }
+            let shown_at = shown(&own, stats.targetTime as i64);
+            let noted = Composed {
+                start,
+                presented: own.presentTime as i64,
+                shown: shown_at.map(|(at, _)| at),
+                timed: shown_at.is_some_and(|(_, timed)| timed),
+                refresh: refresh.max(1),
+                synced,
+            };
+            frames.composed.extend(unnoted.settle(&noted, &own));
+            frames.composed.push(noted);
         }
         self.own.absent = any && !found;
         self.primary.absent = any && !found_primary;
@@ -366,6 +414,40 @@ mod tests {
             assert!(!lost.due(monitor, 5_999, 1_000));
             assert!(lost.due(monitor, 6_000, 1_000));
         }
+    }
+
+    #[test]
+    fn a_frame_presented_after_its_record_closed_is_shown_between_its_neighbours() {
+        let stats = |present, refresh| COMPOSITION_TARGET_STATS {
+            presentedStats: COMPOSITION_STATS {
+                presentCount: present,
+                refreshCount: refresh,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let next = Composed {
+            start: 12_000,
+            presented: 12_200,
+            shown: Some(13_400),
+            timed: true,
+            refresh: 1_000,
+            synced: None,
+        };
+        let settle = |starts: &[i64], after| {
+            let mut unnoted = Unnoted::default();
+            for start in starts {
+                unnoted.add(*start, None, &stats(7, 90));
+            }
+            let frames = unnoted.settle(&next, &after);
+            let shown = frames.iter().map(|f| (f.start, f.shown));
+            shown.collect::<Vec<_>>()
+        };
+        assert_eq!(settle(&[11_000], stats(9, 92)), [(11_000, Some(12_400))]);
+        // Nothing changed on the display while it was composed.
+        assert_eq!(settle(&[11_000], stats(8, 92)), []);
+        // One of the two was presented, and nothing tells which.
+        assert_eq!(settle(&[10_000, 11_000], stats(9, 93)), []);
     }
 
     #[test]
