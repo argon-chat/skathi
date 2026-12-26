@@ -130,7 +130,8 @@ impl Canvas<'_> {
     /// positioning: `position-anchor: --title; top: anchor(bottom)`. The name starts with two
     /// hyphens and is known inside this element only.
     ///
-    /// An anchor recorded in a part moves with it, and goes with it.
+    /// An anchor recorded in a part moves with it, and goes with it. Of the same name given twice,
+    /// here or by [`ElementContext::set_anchor`], the last one counts.
     pub fn anchor(&mut self, name: impl Into<SharedString>, rect: Rect) {
         let name = name.into();
         let anchor = Anchor {
@@ -148,7 +149,7 @@ impl Canvas<'_> {
 impl ElementContext<'_> {
     /// Names a rectangle for the element's children, as [`Canvas::anchor`] does, without painting
     /// anything again. It is in the units of `world`, or in CSS pixels of the content box for
-    /// `None`, and stays until it is set anew or removed.
+    /// `None`, and stays until it is set anew or removed, or something recorded has its name.
     pub fn set_anchor<'w>(
         &mut self,
         world: impl Into<Option<&'w str>>,

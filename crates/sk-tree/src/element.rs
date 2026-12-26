@@ -275,7 +275,7 @@ thread_local! {
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 static WOKEN: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 
-fn none_live() -> bool {
+pub(crate) fn none_live() -> bool {
     !ANY.load(Ordering::Relaxed) || INSTANCES.with_borrow(HashMap::is_empty)
 }
 
@@ -953,6 +953,7 @@ fn changed_by_input(id: u32, window: &mut Window) {
         i.kept.dirty
             || i.kept.drawing.lock().version() != i.live.shown
             || i.live.animate
+            || i.kept.anchors.version() != i.live.anchored
             || i.kept.access.as_ref().is_some_and(|a| a.is_changed())
     });
     if changed == Some(true) {

@@ -428,8 +428,10 @@ fn view_of(t: &Tree, parent: u32, root: u32, win: WinKey) -> View {
             }
             let mut clip = outer.clip;
             let cs = node.computed.as_ref();
-            // A sticky box does not move with the scroll the shift below predicts.
+            // A sticky box does not move with the scroll the shift below predicts, and one that
+            // stands by a picture comes into sight without a draw.
             if is_moving(parent)
+                || crate::anchor::follows_picture(parent)
                 || cs.is_some_and(|cs| {
                     cs.base.vn_transform.is_some()
                         || cs.base.vn_translate.is_some()

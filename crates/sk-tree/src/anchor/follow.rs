@@ -3,11 +3,12 @@
 //! screen. Only one whose size, or place among its fallbacks, would change needs a draw.
 
 use std::cell::{Cell, RefCell};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
     point, px, size, AlignItems, Bounds, DefiniteLength, Length, Pixels, Point,
-    TransformationMatrix, VnFollowerMove, Window,
+    TransformationMatrix, VnCalcSize, VnFollowerMove, VnSizeBasis, Window,
 };
 use sk_css::anchor::{Field, Name, Position, Visibility, FIELDS};
 
@@ -21,6 +22,14 @@ use crate::windows::{self, Rect, WinKey};
 /// How long a picture stands still before a draw brings up to date what a move leaves as it was:
 /// the hover state, the sharpness of text, the accessibility tree.
 const REST: Duration = Duration::from_millis(100);
+
+/// [`REST`], or `SK_ANCHOR_REST_MS`: a test that looks at a frame before that draw may need longer.
+fn rest() -> Duration {
+    static MS: LazyLock<Option<u64>> =
+        LazyLock::new(|| std::env::var("SK_ANCHOR_REST_MS").ok()?.trim().parse().ok());
+    MS.map_or(REST, Duration::from_millis)
+}
+
 /// Layout rounds to device pixels.
 const SLACK: f32 = 0.05;
 
@@ -28,6 +37,9 @@ thread_local! {
     static FOLLOWERS: RefCell<Vec<Follower>> = const { RefCell::new(Vec::new()) };
     /// The names boxes looked for in a picture that did not have them.
     static WANTED: RefCell<Vec<(WinKey, u32, Name)>> = const { RefCell::new(Vec::new()) };
+    /// The boxes that stand by elements, and those. When one of those moves with a picture, only a
+    /// draw takes the box along.
+    static BY_NODES: RefCell<Vec<(WinKey, u32, u32)>> = const { RefCell::new(Vec::new()) };
     /// The elements whose picture places a `::before` or `::after`, which only a draw moves.
     static PSEUDOS: RefCell<Vec<(WinKey, u32)>> = const { RefCell::new(Vec::new()) };
     static RESTS_AT: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -36,6 +48,7 @@ thread_local! {
 pub(super) fn begin_frame(win: WinKey) {
     FOLLOWERS.with_borrow_mut(|all| all.retain(|f| f.win != win));
     WANTED.with_borrow_mut(|all| all.retain(|(w, ..)| *w != win));
+    BY_NODES.with_borrow_mut(|all| all.retain(|(w, ..)| *w != win));
     PSEUDOS.with_borrow_mut(|all| all.retain(|(w, _)| *w != win));
     if windows::is_primary(win) {
         RESTS_AT.set(None);
@@ -293,6 +306,12 @@ impl Body {
 
     /// Has the box, just prepainted, follow its picture.
     pub(super) fn follow(&mut self, window: &Window) {
+        if !crate::element::none_live() {
+            let win = windows::key(window);
+            let nodes = self.spec.targets().filter_map(Target::node);
+            let by = nodes.map(|node| (win, self.spec.of.node, node));
+            BY_NODES.with_borrow_mut(|all| all.extend(by));
+        }
         let Some(laid) = &self.drawn else {
             return;
         };
@@ -380,33 +399,52 @@ impl Outcome {
 
     /// Whether an `auto` size, which may depend on the room there is, stays as it is.
     fn keeps_length(&self, plan: &Plan, look: &Position, vertical: bool) -> bool {
-        let field = if vertical {
-            Field::Height
-        } else {
-            Field::Width
-        };
-        if !matches!(field.of(&look.style), None | Some(Length::Auto)) {
-            return true;
-        }
         let at = usize::from(vertical);
         let (start, end) = sides(vertical);
         let length = |plan: &Plan| plan.rooms[at].1 - plan.rooms[at].0;
         let (before, now) = (length(&self.plan), length(plan));
+        let same = (before - now).abs() < SLACK;
+        // One that layout works out from the content, and perhaps from the room too.
+        let worked_out = |field: Field| match field.of(&look.style) {
+            Some(Length::VnCalcSize(by)) if plan.lengths.px[field as usize].is_none() => Some(by),
+            _ => None,
+        };
+        let of_room = |by: VnCalcSize| {
+            let fits = !vertical && by.basis == VnSizeBasis::FitContent;
+            fits || matches!(by.offset, DefiniteLength::Fraction(f) if f != 0.)
+        };
+        let (field, bounds) = match vertical {
+            true => (Field::Height, [Field::MinHeight, Field::MaxHeight]),
+            false => (Field::Width, [Field::MinWidth, Field::MaxWidth]),
+        };
+        if bounds.into_iter().filter_map(worked_out).any(of_room) && !same {
+            return false;
+        }
+        let basis = match (field.of(&look.style), worked_out(field)) {
+            (None | Some(Length::Auto), _) => VnSizeBasis::Auto,
+            (_, Some(by)) if by.is_basis() => by.basis,
+            (_, Some(by)) => return same || by.basis != VnSizeBasis::Auto && !of_room(by),
+            _ => return true,
+        };
+        if !matches!(basis, VnSizeBasis::Auto | VnSizeBasis::FitContent) {
+            return true;
+        }
         let align = if vertical {
             plan.geometry.align.height
         } else {
             plan.geometry.align.width
         };
         let between = plan.insets[start].is_some() && plan.insets[end].is_some();
-        let stretches = between && matches!(align, None | Some(AlignItems::Stretch));
+        let is_auto = basis == VnSizeBasis::Auto;
+        let stretches = between && is_auto && matches!(align, None | Some(AlignItems::Stretch));
         if stretches {
-            return (before - now).abs() < SLACK;
+            return same;
         }
         if vertical {
             return true;
         }
         let outer = self.extent.0 + self.plan.margins[start] + self.plan.margins[end];
-        (before - now).abs() < SLACK || (outer < before - 1. && outer <= now)
+        same || (outer < before - 1. && outer <= now)
     }
 }
 
@@ -576,6 +614,9 @@ pub(crate) fn follow_drawing(id: u32, changed: bool, now: Instant, window: &mut 
             return note(Shown::Draw);
         };
         if !steps.is_empty() {
+            if leaves_behind(&steps, win) {
+                return note(Shown::Draw);
+            }
             let moves: Vec<VnFollowerMove> = steps
                 .iter()
                 .map(|(key, to)| VnFollowerMove {
@@ -594,7 +635,7 @@ pub(crate) fn follow_drawing(id: u32, changed: bool, now: Instant, window: &mut 
                 }
             });
             note(Shown::Present);
-            RESTS_AT.set(Some(now + REST));
+            RESTS_AT.set(Some(now + rest()));
         }
     }
     match RESTS_AT.get() {
@@ -605,6 +646,28 @@ pub(crate) fn follow_drawing(id: u32, changed: bool, now: Instant, window: &mut 
         Some(at) => sk_runtime::frames::wake_at(at),
         None => {}
     }
+}
+
+/// Whether a box stands by something in one of the boxes that move, and is not in it.
+fn leaves_behind(steps: &[(u32, Move)], win: WinKey) -> bool {
+    BY_NODES.with_borrow(|all| {
+        let mut here = all.iter().filter(|(w, ..)| *w == win);
+        read_tree(|t| {
+            here.any(|(_, own, by)| {
+                let mover = |from: u32| {
+                    let mut cur = from;
+                    while let Some(node) = t.node(cur) {
+                        if steps.iter().any(|(key, _)| *key == cur) {
+                            return Some(cur);
+                        }
+                        cur = node.parent;
+                    }
+                    None
+                };
+                mover(*by).is_some_and(|with| mover(*own) != Some(with))
+            })
+        })
+    })
 }
 
 /// Whether the picture of `id` has a name now that a box looked for in vain.
