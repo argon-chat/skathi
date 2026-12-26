@@ -197,6 +197,8 @@ pub use sk_app::audio;
 pub use sk_app::embed::element;
 /// The serde `#[skathi::data]` derives with.
 pub use sk_app::embed::serde;
+/// JSON of any shape: [`serde_json::Value`] in a module function, event or [`data`] type.
+pub use sk_app::embed::serde_json;
 pub use sk_app::embed::DynamicRangeLimit;
 pub use sk_app::embed::TextRendering;
 pub use sk_app::embed::{

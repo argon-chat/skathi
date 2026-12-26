@@ -1,0 +1,24 @@
+[package]
+name = "serde_core"
+description = "The serde_core compiled into Skathi's Rust kit, for [patch.crates-io]"
+version = "1.0.230"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Only what the kit's is compiled with: Cargo then names the dependent that asks for more.
+[features]
+alloc = []
+default = ["std"]
+rc = []
+result = []
+std = []
+
+[dependencies]
+skathi-prebuilt = { path = "../.." }
+
+# As in serde itself: derives of another version write paths this one does not have.
+[target.'cfg(any())'.dependencies]
+serde_derive = "=1.0.230"
+
+[workspace]
