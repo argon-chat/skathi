@@ -1572,7 +1572,7 @@ mod tests {
                     gpui::present_feedback::PresentOutcome::Displayed {
                         at_ns: refresh * 16_666_667,
                         refresh_ns: 16_666_667,
-                        exact: true,
+                        timing: gpui::present_feedback::PresentTiming::Exact,
                     },
                     |_| None,
                 );

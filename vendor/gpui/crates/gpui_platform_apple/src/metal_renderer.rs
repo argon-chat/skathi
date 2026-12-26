@@ -1181,22 +1181,21 @@ impl MetalRenderer {
         command: &ProtocolObject<dyn MTLCommandBuffer>,
         target: u64,
     ) {
-        use gpui::present_feedback::{present_feedback_wanted, present_listener};
-        let listener = present_listener().filter(|_| present_feedback_wanted());
+        let wanted = gpui::present_feedback::present_feedback_wanted();
         {
             let mut presented = self.presented.lock();
             presented.presenting(target, self.refresh_ns);
-            if listener.is_some() {
+            if wanted {
                 self.presents += 1;
                 presented.queued(self.presents, target);
             }
         }
-        let Some(listener) = listener else {
+        if !wanted {
             return;
-        };
+        }
         let window = ptr::from_ref(layer) as u64;
         let present = self.presents;
-        listener.queued(window, present);
+        gpui::present_feedback::present_queued(window, present, host_ns(current_media_time()));
         let presented = self.presented.clone();
         type Shown = ptr::NonNull<ProtocolObject<dyn MTLDrawable>>;
         let handler = RcBlock::new(move |shown: Shown| {
@@ -2311,9 +2310,6 @@ impl MetalRenderer {
 /// vue-native: hands the listener what `presented` can settle now, and schedules the next settle
 /// for what it holds back.
 fn report_outcomes(presented: &Arc<Mutex<presented::Presents>>, window: u64) {
-    let Some(listener) = gpui::present_feedback::present_listener() else {
-        return;
-    };
     let now = host_ns(current_media_time());
     // Held while reporting, so handlers and timers on different threads report in present order.
     let mut log = presented.lock();
@@ -2321,7 +2317,7 @@ fn report_outcomes(presented: &Arc<Mutex<presented::Presents>>, window: u64) {
         if timeless {
             log::debug!("present {present} had no presentedTime: {outcome:?}");
         }
-        listener.resolved(window, present, outcome);
+        gpui::present_feedback::present_resolved(window, present, outcome);
     }
     let Some(at) = log.wake_at() else {
         return;

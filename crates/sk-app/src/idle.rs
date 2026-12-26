@@ -249,7 +249,12 @@ pub fn rearm(window: &mut gpui::Window, pump: Pump, focused: bool) {
     match wait {
         Pace::Within(wait) => rearm_paced(window, pump, Some(wait)),
         Pace::OnDemand => rearm_paced(window, pump, None),
-        Pace::Every => rearm_unpaced(window, pump),
+        Pace::Every => {
+            if frame.animating || wave.is_some_and(|w| w.raf_pending > 0) {
+                window.want_frame();
+            }
+            rearm_unpaced(window, pump)
+        }
     }
 }
 

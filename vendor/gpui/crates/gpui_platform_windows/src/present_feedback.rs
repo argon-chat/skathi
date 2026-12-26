@@ -22,12 +22,16 @@
 //! showed itself was discarded. A present nothing shows in time is estimated: shown
 //! as many refreshes after the first vblank following its GPU work as the last presents shown
 //! exactly were (one where none were: DWM composes it on that vblank and shows it on the next).
+//! DWM goes on taking the presents of a window that others cover and may even time them, but shows
+//! none, so all of those are estimated.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, OnceLock, mpsc};
 
 use gpui::present_feedback::{
-    PresentOutcome, feedback_after_composition, present_feedback_wanted, present_listener,
+    EstimateReason, PresentOutcome, PresentTiming, feedback_after_composition,
+    present_feedback_wanted, present_queued, present_resolved, presents_ended, presents_refreshed,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
@@ -38,6 +42,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, Owned};
 
 use crate::composed_frames::{Composed, PrimaryFrames, WindowDisplay, newest_frame};
+use crate::occlusion::Sight;
 
 /// Refreshes a present may wait for statistics before the swap chain is taken to have none.
 const PROBE_REFRESHES: i64 = 8;
@@ -82,11 +87,17 @@ pub(crate) struct Poll {
     primary: PrimaryFrames,
     /// [`LATCH_MARGIN`] in ticks.
     margin: i64,
+    /// The window can be seen.
+    seen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    Displayed { at: i64, refresh: i64, exact: bool },
+    Displayed {
+        at: i64,
+        refresh: i64,
+        timing: PresentTiming,
+    },
     Discarded,
 }
 
@@ -144,6 +155,11 @@ impl Decoder {
                 p.done = p.done.or(Some(poll.now));
             }
         }
+        if !poll.seen {
+            self.estimate(pending, &poll, 0, EstimateReason::NotVisible, &mut out);
+            self.last_poll = Some(poll.now);
+            return out;
+        }
         let cutoff = poll.now - PROBE_REFRESHES * period;
         let overdue = pending.front().is_some_and(|p| p.queued < cutoff);
         let sampled = poll.stats.filter(|s| s.sync_qpc != 0);
@@ -197,7 +213,13 @@ impl Decoder {
         } else {
             period
         };
-        self.estimate(pending, &poll, grace, &mut out);
+        self.estimate(
+            pending,
+            &poll,
+            grace,
+            EstimateReason::NoStatistics,
+            &mut out,
+        );
         self.last_poll = Some(poll.now);
         out
     }
@@ -246,7 +268,10 @@ impl Decoder {
             return Some(Outcome::Displayed {
                 at,
                 refresh: frame.refresh,
-                exact: sure && frame.timed,
+                timing: match sure {
+                    true => timing(frame.timed),
+                    false => PresentTiming::Estimated(EstimateReason::Undecided),
+                },
             });
         }
         None
@@ -335,7 +360,15 @@ impl Decoder {
                 out.push((p.present, Outcome::Discarded));
             } else {
                 let (at, _) = self.time_of(mine, anchor, period);
-                out.push((p.present, self.displayed(mine, at, false, period)));
+                let timing = PresentTiming::Estimated(EstimateReason::NoStatistics);
+                out.push((
+                    p.present,
+                    Outcome::Displayed {
+                        at,
+                        refresh: period,
+                        timing,
+                    },
+                ));
             }
         }
         self.shown = Some((s.present_count, s.present_refresh));
@@ -353,7 +386,7 @@ impl Decoder {
         Outcome::Displayed {
             at,
             refresh: interval,
-            exact,
+            timing: timing(exact),
         }
     }
 
@@ -362,6 +395,7 @@ impl Decoder {
         pending: &mut VecDeque<Pending>,
         poll: &Poll,
         grace: i64,
+        reason: EstimateReason,
         out: &mut Vec<(u64, Outcome)>,
     ) {
         let period = poll.period.max(1);
@@ -387,11 +421,18 @@ impl Decoder {
                     Outcome::Displayed {
                         at,
                         refresh: period,
-                        exact: false,
+                        timing: PresentTiming::Estimated(reason),
                     }
                 },
             ));
         }
+    }
+}
+
+fn timing(measured: bool) -> PresentTiming {
+    match measured {
+        true => PresentTiming::Exact,
+        false => PresentTiming::Estimated(EstimateReason::NotedLate),
     }
 }
 
@@ -455,6 +496,7 @@ struct Chain {
     pending: VecDeque<Pending>,
     decoder: Decoder,
     display: WindowDisplay,
+    sight: Sight,
 }
 
 // SAFETY: DXGI swap chains and D3D12 fences are free-threaded; the chain is only reached under
@@ -465,6 +507,21 @@ static CHAINS: Mutex<Vec<Chain>> = Mutex::new(Vec::new());
 
 fn chains() -> std::sync::MutexGuard<'static, Vec<Chain>> {
     CHAINS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A present waits for its outcome, or an outcome for the next refresh to be handed out. Written
+/// under [`CHAINS`].
+static UNSETTLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn unsettled() -> bool {
+    UNSETTLED.load(Ordering::Acquire) && present_feedback_wanted()
+}
+
+/// Held from settling presents to reporting them: both the presenting and the vsync thread do.
+static REPORTING: Mutex<()> = Mutex::new(());
+
+fn reporting() -> std::sync::MutexGuard<'static, ()> {
+    REPORTING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 static FREQUENCY: LazyLock<i64> = LazyLock::new(|| {
@@ -494,10 +551,14 @@ fn ticks_ns(ticks: i64) -> u64 {
 
 fn to_platform(outcome: Outcome) -> PresentOutcome {
     match outcome {
-        Outcome::Displayed { at, refresh, exact } => PresentOutcome::Displayed {
+        Outcome::Displayed {
+            at,
+            refresh,
+            timing,
+        } => PresentOutcome::Displayed {
             at_ns: qpc_ns(at),
             refresh_ns: ticks_ns(refresh),
-            exact,
+            timing,
         },
         Outcome::Discarded => PresentOutcome::Discarded,
     }
@@ -559,6 +620,7 @@ fn sample(chain: &mut Chain, (now, vblank, period): (i64, i64, i64)) -> Vec<(u64
         composed,
         primary: primary.unwrap_or_default(),
         margin: *FREQUENCY / LATCH_MARGIN,
+        seen: chain.sight.seen(chain.hwnd),
     };
     chain.decoder.decode(&mut chain.pending, poll, done)
 }
@@ -637,14 +699,12 @@ pub(crate) fn presented(
     if began == 0 || !present_feedback_wanted() {
         return;
     }
-    let Some(listener) = present_listener() else {
-        return;
-    };
     // SAFETY: a live swap chain.
     let Ok(count) = (unsafe { swap_chain.GetLastPresentCount() }) else {
         return;
     };
     let key = hwnd.0 as isize;
+    let reporting = reporting();
     let (present, settled) = {
         let mut chains = chains();
         let mut settled = Vec::new();
@@ -663,6 +723,7 @@ pub(crate) fn presented(
                     pending: VecDeque::new(),
                     decoder: Decoder::default(),
                     display: WindowDisplay::default(),
+                    sight: Sight::default(),
                 });
                 chains.len() - 1
             }
@@ -674,10 +735,12 @@ pub(crate) fn presented(
         (chain.next, settled)
     };
     for (old, outcome) in settled {
-        listener.resolved(key as u64, old, to_platform(outcome));
+        present_resolved(key as u64, old, to_platform(outcome));
     }
-    listener.queued(key as u64, present);
-    if let Some(chain) = chains().iter_mut().find(|c| c.hwnd == key) {
+    present_queued(key as u64, present, qpc_ns(began));
+    drop(reporting);
+    let mut chains = chains();
+    if let Some(chain) = chains.iter_mut().find(|c| c.hwnd == key) {
         chain.pending.push_back(Pending {
             present,
             count,
@@ -687,7 +750,10 @@ pub(crate) fn presented(
             done: None,
             since,
         });
+        UNSETTLED.store(true, Ordering::Release);
     }
+    drop(chains);
+    crate::frame_pacing::kick();
     if let Some((fence, value)) = fence {
         note_when_done(GpuWork {
             hwnd: key,
@@ -701,6 +767,7 @@ pub(crate) fn presented(
 /// Before `hwnd`'s swap chain is released: an HWND can own only one flip-model swap chain, so
 /// none may be kept alive here.
 pub(crate) fn forget(hwnd: HWND) {
+    let _reporting = reporting();
     let gone: Vec<u64> = {
         let mut chains = chains();
         let mut gone = Vec::new();
@@ -711,13 +778,14 @@ pub(crate) fn forget(hwnd: HWND) {
             }
             keep
         });
+        UNSETTLED.fetch_or(!gone.is_empty(), Ordering::AcqRel);
         gone
     };
-    if let Some(listener) = present_listener() {
-        for present in gone {
-            listener.resolved(hwnd.0 as u64, present, PresentOutcome::Discarded);
-        }
+    for present in gone {
+        present_resolved(hwnd.0 as u64, present, PresentOutcome::Discarded);
     }
+    presents_ended(hwnd.0 as u64);
+    crate::frame_pacing::kick();
 }
 
 static REFRESHED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
@@ -771,19 +839,23 @@ pub fn poll() {
     if !present_feedback_wanted() {
         return;
     }
-    let Some(listener) = present_listener() else {
-        return;
-    };
     let clock = clock();
     let mut outcomes = Vec::new();
-    for chain in chains().iter_mut() {
-        let hwnd = chain.hwnd as u64;
-        outcomes.extend(sample(chain, clock).into_iter().map(|(p, o)| (hwnd, p, o)));
+    let reporting = reporting();
+    {
+        let mut chains = chains();
+        for chain in chains.iter_mut() {
+            let hwnd = chain.hwnd as u64;
+            outcomes.extend(sample(chain, clock).into_iter().map(|(p, o)| (hwnd, p, o)));
+        }
+        let waiting = chains.iter().any(|c| !c.pending.is_empty());
+        UNSETTLED.store(waiting, Ordering::Release);
     }
     for (hwnd, present, outcome) in outcomes {
-        listener.resolved(hwnd, present, to_platform(outcome));
+        present_resolved(hwnd, present, to_platform(outcome));
     }
-    listener.refresh();
+    drop(reporting);
+    presents_refreshed();
 }
 
 #[cfg(test)]
@@ -819,6 +891,14 @@ mod tests {
             composed: None,
             primary: PrimaryFrames::default(),
             margin: 0,
+            seen: true,
+        }
+    }
+
+    fn known(exact: bool, otherwise: EstimateReason) -> PresentTiming {
+        match exact {
+            true => PresentTiming::Exact,
+            false => PresentTiming::Estimated(otherwise),
         }
     }
 
@@ -826,7 +906,15 @@ mod tests {
         Outcome::Displayed {
             at: at_refresh * P,
             refresh: P,
-            exact,
+            timing: known(exact, EstimateReason::NoStatistics),
+        }
+    }
+
+    fn late(at: i64) -> Outcome {
+        Outcome::Displayed {
+            at,
+            refresh: P,
+            timing: PresentTiming::Estimated(EstimateReason::NotedLate),
         }
     }
 
@@ -849,6 +937,32 @@ mod tests {
         );
         assert!(q.is_empty());
         assert!(d.decode(&mut q, poll(103, 11, 102), |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_covered_windows_presents_are_never_exact_and_keep_the_grid() {
+        let mut d = Decoder::default();
+        let covered = |sync: u32, count: u32| Poll {
+            seen: false,
+            ..poll(sync, count, sync)
+        };
+        for n in 0..4 {
+            let mut q = VecDeque::from([pending(1, 1, (100 + 2 * n) * P + 100)]);
+            let sync = 102 + 2 * n as u32;
+            d.decode(&mut q, covered(sync - 1, 0), |_| true);
+            let hidden = PresentTiming::Estimated(EstimateReason::NotVisible);
+            assert_eq!(
+                d.decode(&mut q, covered(sync, 1), |_| true),
+                [(
+                    1,
+                    Outcome::Displayed {
+                        at: i64::from(sync) * P,
+                        refresh: P,
+                        timing: hidden
+                    }
+                )]
+            );
+        }
     }
 
     #[test]
@@ -879,7 +993,7 @@ mod tests {
         // A present sampled late, after its own refresh, is placed from the refresh counts.
         q.push_back(pending(4, 4, 104 * P + 300));
         let out = d.decode(&mut q, poll(108, 4, 106), |_| true);
-        assert_eq!(out, [(4, shown(106, false))]);
+        assert_eq!(out, [(4, late(106 * P))]);
     }
 
     #[test]
@@ -991,7 +1105,7 @@ mod tests {
         d.decode(&mut q, poll(100, 1, 100), |_| true);
         q.extend([pending(2, 2, 100 * P + 300), pending(3, 3, 100 * P + 400)]);
         let out = d.decode(&mut q, poll(103, 3, 101), |_| true);
-        assert_eq!(out, [(2, Outcome::Discarded), (3, shown(101, false))]);
+        assert_eq!(out, [(2, Outcome::Discarded), (3, late(101 * P))]);
     }
 
     #[test]
@@ -1016,6 +1130,7 @@ mod tests {
             composed: None,
             primary: PrimaryFrames::default(),
             margin: 0,
+            seen: true,
         };
         let mut q = VecDeque::from([pending(1, 1, 100 * P + 100)]);
         assert!(d.decode(&mut q, empty(101 * P + 10), |_| false).is_empty());
@@ -1048,6 +1163,7 @@ mod tests {
             composed: None,
             primary: PrimaryFrames::default(),
             margin: 0,
+            seen: true,
         };
         let mut q = VecDeque::from([pending(1, 1, 9_500)]);
         assert!(d.decode(&mut q, at(10, 10_000, 0), |_| true).is_empty());
@@ -1059,7 +1175,7 @@ mod tests {
                 Outcome::Displayed {
                     at: 11_700,
                     refresh: 1_700,
-                    exact: true
+                    timing: PresentTiming::Exact
                 }
             )]
         );
@@ -1095,6 +1211,7 @@ mod tests {
             composed: Some(composed.to_vec()),
             primary: PrimaryFrames::default(),
             margin: 50,
+            seen: true,
         }
     }
 
@@ -1102,7 +1219,7 @@ mod tests {
         Outcome::Displayed {
             at,
             refresh: P,
-            exact,
+            timing: known(exact, EstimateReason::Undecided),
         }
     }
 
@@ -1156,7 +1273,7 @@ mod tests {
         let frames = [first, frame(11_100, Some(12_300))];
         assert_eq!(
             d.decode(&mut q, by_frames(12_400, &frames), |_| true),
-            [(1, at(11_300, false)), (2, at(12_300, true))]
+            [(1, late(11_300)), (2, at(12_300, true))]
         );
     }
 
@@ -1263,6 +1380,7 @@ mod tests {
                 shown: shown.to_vec(),
             },
             margin: 50,
+            seen: true,
             ..poll(12, 1, 12)
         };
         let q = VecDeque::from([finished(1, 9_500, 9_700)]);
@@ -1329,7 +1447,13 @@ mod tests {
         let out = d.decode(&mut q, flipped(14, 1), |_| true);
         assert!(matches!(
             out[..],
-            [(2, Outcome::Displayed { exact: false, .. })]
+            [(
+                2,
+                Outcome::Displayed {
+                    timing: PresentTiming::Estimated(_),
+                    ..
+                }
+            )]
         ));
     }
 }

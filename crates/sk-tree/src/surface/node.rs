@@ -1295,7 +1295,7 @@ mod tests {
                 gpui::present_feedback::PresentOutcome::Displayed {
                     at_ns: 5000,
                     refresh_ns: 1000,
-                    exact: true,
+                    timing: gpui::present_feedback::PresentTiming::Exact,
                 },
                 |_| None,
             );

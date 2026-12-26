@@ -175,6 +175,7 @@ struct FrameDirtyAccumulator {
 #[derive(Clone)]
 pub(crate) struct WindowInvalidator {
     inner: Rc<RefCell<WindowInvalidatorInner>>,
+    pub(crate) want: Rc<crate::present_feedback::FrameWant>,
 }
 
 impl WindowInvalidator {
@@ -191,6 +192,7 @@ impl WindowInvalidator {
                 frame_dirty: FrameDirtyAccumulator::default(),
                 platform_waker: None,
             })),
+            want: Rc::default(),
         }
     }
 
@@ -212,6 +214,9 @@ impl WindowInvalidator {
                 profiler::journal::record_frame_pending(window_id, dirty_at);
             }
             cx.push_effect(Effect::Notify { emitter: entity });
+            if became_dirty {
+                self.want.changed();
+            }
             if let Some(waker) = waker {
                 waker();
             }
@@ -241,6 +246,9 @@ impl WindowInvalidator {
         #[cfg(feature = "profiler")]
         if became_dirty && let Some(dirty_at) = dirty_at {
             profiler::journal::record_frame_pending(window_id, dirty_at);
+        }
+        if became_dirty {
+            self.want.changed();
         }
         if let Some(waker) = waker {
             waker();
@@ -3237,6 +3245,7 @@ impl Window {
                 // Idle display-link ticks must neither consume a frame slot nor
                 // wake a demand-driven frame source.
                 if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {
+                    invalidator.want.put_off();
                     // Don't lose a pending forced render to throttling.
                     deferred_force_render |= force_render;
                     // Passive callbacks alone wait for the next delivered frame.
@@ -3289,6 +3298,7 @@ impl Window {
                     return;
                 }
 
+                invalidator.want.begin();
                 if !next_frame_callbacks.borrow().is_empty() {
                     handle
                         .update(&mut cx, |_, window, cx| {
@@ -5080,6 +5090,12 @@ impl Window {
         self.invalidator.wake_platform();
     }
 
+    /// vue-native fork: says that the window's next frame will differ from its last, so that
+    /// `present_feedback` counts the refreshes that come without one.
+    pub fn want_frame(&self) {
+        self.invalidator.want.next();
+    }
+
     /// vue-native fork: like [`Self::on_next_frame`], but rides along with the
     /// next frame the platform delivers without asking for one. A frame source
     /// that paces idle windows can then let a self-rescheduling pump wait for
@@ -5103,6 +5119,7 @@ impl Window {
     /// and skip the frame request when it is set.
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
+        self.want_frame();
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
@@ -6416,6 +6433,9 @@ impl Window {
         if self.vn_on_frame_submitted.is_some() {
             scene.vn_begin_underlay_frame();
         }
+        self.invalidator
+            .want
+            .presenting(self.handle.window_id().as_u64());
         self.platform_window.draw(scene);
         self.vn_frames_submitted += 1;
         if let Some(submitted) = self.vn_on_frame_submitted.as_mut() {
