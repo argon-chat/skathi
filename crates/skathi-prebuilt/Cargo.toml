@@ -1,0 +1,19 @@
+[package]
+name = "skathi-prebuilt"
+description = "The skathi crate, already compiled: embed the Skathi engine without building it"
+version = "0.15.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/argon-chat/skathi"
+homepage = "https://skathi.land"
+include = ["src/**/*", "build.rs"]
+# The same as the `skathi` crate's: an embedder's build script reads DEP_SKATHI_* from either, and
+# Cargo refuses a graph with both.
+links = "skathi"
+publish = false
+
+[features]
+# As in `skathi`: runs an app payload. Without it the kit's dev variant boots the output of `sk dev`.
+prod = []
+
+[workspace]

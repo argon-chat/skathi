@@ -1,0 +1,23 @@
+[package]
+name = "serde_json"
+description = "The serde_json compiled into Skathi's Rust kit, for [patch.crates-io]"
+version = "1.0.157"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The kit's has them all; the names are what dependents may ask for.
+[features]
+alloc = []
+arbitrary_precision = []
+default = ["std"]
+float_roundtrip = []
+preserve_order = []
+raw_value = []
+std = []
+unbounded_depth = []
+
+[dependencies]
+skathi-prebuilt = { path = "../.." }
+
+[workspace]

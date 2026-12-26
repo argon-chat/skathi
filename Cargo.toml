@@ -46,7 +46,7 @@ members = [
     "iot/crypto",           # the iot edition's asymmetric Web Crypto algorithms (Business Source License)
 ]
 # regen-bindings needs bindgen/libclang; excluded to keep that out of the lockfile.
-exclude = ["vendor/redjs", "vendor/taffy", "vendor/redslangc", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindings"]
+exclude = ["vendor/redjs", "crates/skathi-prebuilt", "vendor/taffy", "vendor/redslangc", "crates/sk-image", "crates/sk-thorvg-sys/tools/regen-bindings"]
 
 [workspace.package]
 edition = "2024"
