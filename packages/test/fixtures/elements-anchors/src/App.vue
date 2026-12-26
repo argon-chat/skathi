@@ -5,6 +5,12 @@ import { nextTick, ref } from "vue";
 const names = ref<Record<number, string>>({});
 const renaming = ref<{ id: number; title: string } | null>(null);
 const field = ref<HTMLInputElement | null>(null);
+const round = ref(0);
+/** What else stands by the title: `hint`, `panel` or `rows`. */
+const extra = ref("");
+const faded = ref(false);
+const amount = ref("0");
+const share = ref("0");
 
 async function rename(asked: { id: number; title: string }) {
   renaming.value = { ...asked };
@@ -16,19 +22,52 @@ function finish() {
   renaming.value = null;
   if (asked) names.value = { ...names.value, [asked.id]: asked.title };
 }
+
+const heard: { view: unknown } = { view: null };
+/** A new graph, with the view it starts with. */
+function reset() {
+  renaming.value = null;
+  names.value = {};
+  extra.value = "";
+  faded.value = false;
+  amount.value = share.value = "0";
+  heard.view = { scale: 1, x: 24, y: 24 };
+  round.value++;
+}
+reset();
+
+Object.assign(globalThis, {
+  page: {
+    heard,
+    reset,
+    show: (what: string) => (extra.value = what),
+    fade: () => (faded.value = true),
+  },
+});
 </script>
 
 <template>
   <node-graph
+    :key="round"
     class="graph"
+    :class="{ faded }"
     tabindex="0"
-    aria-label="Graph"
     :names="JSON.stringify(names)"
     @rename="rename($event.detail)"
+    @view="heard.view = $event.detail"
   >
     <template v-if="renaming">
       <input ref="field" v-model="renaming.title" class="rename" @keydown.enter="finish" />
       <span class="note">node {{ renaming.id }}</span>
+      <span v-if="extra === 'hint'" class="hint">a title</span>
+      <div v-if="extra === 'panel'" class="panel">
+        <input v-model="amount" class="amount" type="number" />
+        <input v-model="share" class="share" type="range" min="0" max="100" />
+        <div class="scroller"><div class="long" /></div>
+      </div>
+      <div v-if="extra === 'rows'" class="rows">
+        <div v-for="row in 150" :key="row" class="stripe" />
+      </div>
     </template>
   </node-graph>
 </template>
@@ -48,7 +87,11 @@ function finish() {
   color: #e6e8ec;
   background: #101216;
 }
+.faded {
+  opacity: 0.9;
+}
 .rename {
+  anchor-name: --field;
   position: absolute;
   position-anchor: --title;
   position-area: center;
@@ -70,6 +113,55 @@ function finish() {
   width: 60px;
   height: 20px;
   background: #ff00ff;
+}
+.hint {
+  position: absolute;
+  position-anchor: --field;
+  top: anchor(bottom);
+  left: anchor(right);
+  width: 50px;
+  height: 20px;
+  background: #ffff00;
+}
+.panel {
+  position: absolute;
+  position-anchor: --title;
+  position-scale: anchor;
+  top: calc(anchor(bottom) + 10px);
+  left: anchor(left);
+  display: flex;
+  flex-direction: column;
+  width: 160px;
+  height: 120px;
+  background: #303030;
+}
+.amount,
+.share {
+  box-sizing: border-box;
+  width: 160px;
+  height: 24px;
+  margin: 0;
+  color: #000000;
+}
+.scroller {
+  width: 160px;
+  height: 72px;
+  overflow-y: auto;
+}
+.long {
+  height: 720px;
+}
+.rows {
+  position: absolute;
+  position-anchor: --title;
+  position-visibility: always;
+  top: anchor(bottom);
+  left: calc(anchor(left) + 70px);
+  width: 60px;
+}
+.stripe {
+  height: 20px;
+  background: #00ffff;
 }
 .node {
   border: 1px solid #0000ff;

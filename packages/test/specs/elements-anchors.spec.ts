@@ -1,7 +1,7 @@
 // Children of <node-graph> that stand by the title of a node, a rectangle of its picture: a field that
 // grows with it, and a note that keeps its size (crates/sk-app/examples/node_graph.rs).
 
-import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { EXE_SUFFIX, launch, readPng, REPO, TARGET } from "../src/index";
@@ -22,17 +22,18 @@ const app = await launch({
   exe: EXE,
   window: [900, 560],
   label: "elements-anchors",
+  // Longer than a slow machine takes for a screenshot.
+  env: { SK_ANCHOR_REST_MS: "4000" },
 });
 afterAll(() => app.close());
 
 type View = { scale: number; x: number; y: number };
+type Box = { x: number; y: number; width: number; height: number };
 
 const { x: left, y: top } = await app.locator(".graph").boundingBox();
 const dpr = Number(await app.eval("devicePixelRatio"));
-await app.eval(`globalThis.view = { scale: 1, x: 24, y: 24 };
-  document.querySelector(".graph").addEventListener("view", e => view = e.detail);`);
 
-const view = async () => JSON.parse(String(await app.eval("JSON.stringify(view)"))) as View;
+const view = async () => JSON.parse(String(await app.eval("JSON.stringify(page.heard.view)"))) as View;
 const draws = async () => Number((await app.send("perf")).builds);
 const field = async () =>
   JSON.parse(
@@ -45,6 +46,16 @@ const field = async () =>
       })()`),
     ),
   );
+/** Several boxes at one moment. */
+const boxes = async (...of: string[]) =>
+  JSON.parse(
+    String(
+      await app.eval(`JSON.stringify(${JSON.stringify(of)}.map(at => {
+        const { x, y, width, height } = document.querySelector(at).getBoundingClientRect();
+        return { x, y, width, height };
+      }))`),
+    ),
+  ) as Box[];
 const wheel = (dx: number, dy: number, ctrl = false) => app.send("wheel", { x: left + 90, y: top + 60, dx, dy, ctrl });
 /** The press and the release are two inputs, as those of a mouse. */
 async function click(x: number, y: number, clicks = 1) {
@@ -65,9 +76,32 @@ async function until<R>(what: string, probe: () => Promise<R | null | undefined 
   }
 }
 
+/** Double-clicks the title of the first node, wherever the view shows it. */
+async function openField() {
+  const { scale, x, y } = await view();
+  const at = [left + x + 100 * scale, top + y + 14 * scale] as const;
+  await click(...at);
+  await click(...at, 2);
+  await until("the field and its focus", async () => (await app.locator(".rename").count()) && (await field()).focused);
+  await Bun.sleep(200);
+}
+async function show(extra: string) {
+  await app.eval(`page.show(${JSON.stringify(extra)})`);
+  await until(extra, async () => (await app.locator(`.${extra}`).count()) > 0);
+  await Bun.sleep(200);
+}
+
+beforeEach(async () => {
+  await app.eval("page.reset()");
+  await until("a graph without a field", async () => (await app.locator(".rename").count()) === 0);
+  await Bun.sleep(200);
+  await openField();
+});
+
 const NODE = [0, 0, 255];
 const FIELD = [0, 255, 0];
 const NOTE = [255, 0, 255];
+const STRIPE = [0, 255, 255];
 
 /** The first and last device column from `x` on in which `color` stands at `y`, in CSS px of the graph. */
 function edges(shot: ReturnType<typeof readPng>, color: number[], x: number, y: number): [number, number] {
@@ -78,24 +112,45 @@ function edges(shot: ReturnType<typeof readPng>, color: number[], x: number, y: 
   return [found[0] ?? NaN, found.at(-1) ?? NaN];
 }
 
-/** Changes the view and looks at the frame that shows it, before a draw had the time to repair it. */
+async function look() {
+  const path = await app.screenshot(undefined, "render_to_image");
+  const [now, box] = await Promise.all([view(), field()]);
+  return { shot: readPng(path), now, box };
+}
+
+/** Changes the view and looks at the frame that shows it, which no draw has repaired. */
 async function caught(change: () => Promise<unknown>) {
+  // The caret has the page drawn each time it blinks.
+  await app.eval("document.querySelector('.rename').blur()");
+  await Bun.sleep(100);
   for (let attempt = 0; attempt < 5; attempt++) {
     const before = await draws();
     await change();
-    const [path, now, box, after] = await Promise.all([
-      app.screenshot(undefined, "render_to_image"),
-      view(),
-      field(),
-      draws(),
-    ]);
-    if (after === before) return { shot: readPng(path), now, box };
+    const seen = await look();
+    if ((await draws()) === before) return seen;
     await Bun.sleep(250);
   }
   throw new Error("every change of the view was drawn again");
 }
 
-function standsByTheTitle({ shot, now, box }: Awaited<ReturnType<typeof caught>>) {
+/** Has the page drawn, as it is once the view rests. */
+async function drawn() {
+  await app.send("mouse", { x: 2, y: 2, kind: "move" });
+  await Bun.sleep(150);
+}
+
+/** Pans, and waits for the picture to be there. */
+async function pan(dx: number, dy: number) {
+  const { x, y } = await view();
+  await wheel(dx, dy);
+  await until("the pan", async () => {
+    const now = await view();
+    return Math.abs(now.x - x + dx) < 0.1 && Math.abs(now.y - y + dy) < 0.1;
+  });
+  await Bun.sleep(50);
+}
+
+function standsByTheTitle({ shot, now, box }: Awaited<ReturnType<typeof look>>) {
   const s = now.scale;
   expect(Math.abs(box.x - left - now.x - s)).toBeLessThan(0.6);
   expect(Math.abs(box.y - top - now.y - s)).toBeLessThan(0.6);
@@ -112,33 +167,34 @@ function standsByTheTitle({ shot, now, box }: Awaited<ReturnType<typeof caught>>
 }
 
 test("a double click on a title puts a focused field on it", async () => {
-  await click(left + 124, top + 38);
-  await click(left + 124, top + 38, 2);
-  const box = await until("the field", async () => (await app.locator(".rename").count()) && field());
-  await until("its focus", async () => (await field()).focused);
+  const box = await field();
   expect([box.x - left, box.y - top, box.width, box.height]).toEqual([25, 25, 198, 28]);
 });
 
 test("it pans and zooms with the picture in the same frame, without a draw", async () => {
-  await Bun.sleep(300);
   standsByTheTitle(await caught(() => wheel(-37, -21)));
   standsByTheTitle(await caught(() => wheel(0, -200, true)));
   standsByTheTitle(await caught(() => wheel(13, 9)));
   // A draw leaves it where the move put it.
   const moved = await field();
-  await Bun.sleep(400);
-  const drawn = await field();
-  for (const side of ["x", "y", "width", "height"]) expect(Math.abs(drawn[side] - moved[side])).toBeLessThan(0.6);
+  await drawn();
+  const seen = await look();
+  standsByTheTitle(seen);
+  for (const side of ["x", "y", "width", "height"]) expect(Math.abs(seen.box[side] - moved[side])).toBeLessThan(0.6);
 });
 
 test("a click, typing and a composition work in it while it is scaled", async () => {
+  await wheel(0, -200, true);
+  await Bun.sleep(300);
   const box = await field();
   expect(box.width).toBeGreaterThan(220);
   await fill("Wave");
   await click(box.x + 12, box.y + box.height / 2);
   await until("the caret at the start", async () => (await field()).to === 0);
   // Where the pointer finds the field is where the move put it, before any draw.
-  const { box: moved } = await caught(() => wheel(-60, -30));
+  await pan(-60, -30);
+  const moved = await field();
+  expect(Math.abs(moved.x - box.x - 60)).toBeLessThan(1);
   await click(moved.x + moved.width - 12, moved.y + moved.height / 2);
   await until("the caret at the end", async () => (await field()).from === 4);
   await app.locator(".rename").type("s");
@@ -146,26 +202,73 @@ test("a click, typing and a composition work in it while it is scaled", async ()
   expect((await field()).value).toBe("Wavesは");
 });
 
-test("it hides while its title is out of the picture, and keeps its focus and text", async () => {
-  const before = await view();
-  const gone = await caught(() => wheel(4000, 0));
-  expect(gone.box).toMatchObject({ focused: true, value: "Wavesは" });
+for (const faded of [false, true])
+  test(`it hides while its title is out of the picture${faded ? " in a group" : ""}, and keeps its focus and text`, async () => {
+    await fill("Wave");
+    if (faded) await app.eval("page.fade()");
+    await Bun.sleep(300);
+    await pan(4000, 0);
+    expect(await field()).toMatchObject({ focused: true, value: "Wave" });
+    await drawn();
+    await app.press("s");
+    await app.press("!");
+    expect(await field()).toMatchObject({ focused: true, value: "Waves!" });
+    await pan(-4000, 0);
+    await drawn();
+    const back = await look();
+    expect(Math.abs(back.now.x - 24)).toBeLessThan(0.1);
+    standsByTheTitle(back);
+  });
+
+test("what stands by the field stays by it", async () => {
+  await show("hint");
+  for (let step = 0; step < 12; step++) {
+    await wheel(step % 2 ? 9 : -23, -7);
+    for (let look = 0; look < 3; look++) {
+      const [field, hint] = await boxes(".rename", ".hint");
+      expect(Math.abs(hint!.x - field!.x - field!.width)).toBeLessThan(0.6);
+      expect(Math.abs(hint!.y - field!.y - field!.height)).toBeLessThan(0.6);
+    }
+  }
+});
+
+test("the parts of a control are where a scaled child shows them", async () => {
+  await show("panel");
+  await wheel(0, -350, true);
   await Bun.sleep(300);
-  await app.locator(".rename").type("!");
-  expect(await field()).toMatchObject({ focused: true, value: "Wavesは!" });
-  const back = await caught(() => wheel(-4000, 0));
-  expect(back.now.x).toBeCloseTo(before.x, 1);
-  standsByTheTitle(back);
+  const { scale } = await view();
+  expect(scale).toBeGreaterThan(1.9);
+  const read = (what: string) => app.eval(`document.querySelector(${JSON.stringify(what)}).value`);
+  const [amount, share, scroller] = await boxes(".amount", ".share", ".scroller");
+  await click(amount!.x + amount!.width - 17 * scale, amount!.y + amount!.height / 4);
+  await until("a step up", async () => (await read(".amount")) === "1");
+  await click(amount!.x + amount!.width - 17 * scale, amount!.y + (amount!.height * 3) / 4);
+  await until("a step down", async () => (await read(".amount")) === "0");
+  await click(share!.x + share!.width * 0.75, share!.y + share!.height / 2);
+  expect(Math.abs(Number(await read(".share")) - 76)).toBeLessThan(4);
+  const bar = [scroller!.x + scroller!.width - 4 * scale, scroller!.y + scroller!.height * 0.75] as const;
+  await app.send("mouse", { x: bar[0], y: bar[1], kind: "move" });
+  await click(...bar);
+  const scrolled = Number(await app.eval("document.querySelector('.scroller').scrollTop"));
+  expect(Math.abs(scrolled - 648 * 0.78)).toBeLessThan(60);
+});
+
+test("a child taller than the window comes into sight whole, without a draw", async () => {
+  await show("rows");
+  let by = 2000;
+  const { shot, now } = await caught(async () => {
+    await wheel(0, by);
+    by = 100;
+  });
+  const down = (y: number) => edges(shot, STRIPE, now.x + 60, y);
+  for (const y of [10, 200, 400]) expect(down(y)[1] - down(y)[0] + 1).toBe(Math.round(60 * dpr));
 });
 
 test("Enter gives the node its new title", async () => {
   await fill("Renamed");
   await app.press("enter");
   await until("the field to go", async () => (await app.locator(".rename").count()) === 0);
-  const now = await view();
-  await click(left + now.x + 100 * now.scale, top + now.y + 14 * now.scale);
-  await click(left + now.x + 100 * now.scale, top + now.y + 14 * now.scale, 2);
-  await until("the field", async () => (await app.locator(".rename").count()) && field());
+  await openField();
   expect((await field()).value).toBe("Renamed");
   await app.expectNoErrors();
 });

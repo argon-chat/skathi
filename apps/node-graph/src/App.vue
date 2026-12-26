@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { SkWindow, type SkWindowTarget } from "@skathi-native/runtime";
 
 const light = ref(false);
@@ -24,6 +24,9 @@ function finish(keep: boolean) {
   renaming.value = null;
   if (keep && asked?.title.trim()) names.value = { ...names.value, [asked.id]: asked.title.trim() };
 }
+
+// Other nodes, so the one with the field on it is gone.
+watch(count, () => (renaming.value = null));
 
 const popped = ref(false);
 const win = ref<{ el: SkWindowTarget | null } | null>(null);
