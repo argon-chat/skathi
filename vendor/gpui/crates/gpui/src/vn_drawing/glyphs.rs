@@ -18,7 +18,7 @@ pub(super) const PHASES: u32 = 5;
 /// ready, a glyph is drawn from the picture it had.
 const FRAME_BUDGET: Duration = Duration::from_millis(3);
 /// The same with fine steps, where the picture a glyph had is nearly its own.
-const FINE_BUDGET: Duration = Duration::from_millis(1);
+const FINE_BUDGET: Duration = Duration::from_micros(600);
 /// Up to this step a picture is so near the size wanted that it is drawn as it is, unscaled and on
 /// the pixel grid.
 const FINE_STEP: f32 = 1.05;
@@ -272,7 +272,7 @@ impl VnDrawingState {
             }
             let mut complete = true;
             let mut full = false;
-            let budget = match zoom.is_fine() && !want.1 {
+            let budget = match zoom.is_fine() {
                 true => FINE_BUDGET,
                 false => FRAME_BUDGET,
             };
