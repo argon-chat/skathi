@@ -15,7 +15,11 @@ fn main() {
     let about = fs::read_to_string(&about)
         .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", about.display())));
     let field = |name: &str| {
-        string(&about, name).unwrap_or_else(|| fail(&format!("kit.json has no {name}")))
+        string(&about, name).unwrap_or_else(|| {
+            fail(&format!(
+                "kit.json has no {name}: the kit is incomplete, build it again."
+            ))
+        })
     };
 
     let version = env::var("CARGO_PKG_VERSION").unwrap();
@@ -69,7 +73,23 @@ fn main() {
     search("dependency", &kit.join("deps"));
     search("native", &kit.join("native"));
 
-    println!("cargo::metadata=link_args={}", field("linkArgs"));
+    let mut link_args = field("linkArgs");
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // As the `skathi` crate's build script: only lld folds JavaScriptCore's functions safely.
+        println!("cargo:rerun-if-env-changed=RUSTC_LINKER");
+        let lld = env::var("RUSTC_LINKER").is_ok_and(|linker| {
+            let stem = Path::new(&linker).file_stem().unwrap_or_default();
+            ["rust-lld", "lld-link"]
+                .iter()
+                .any(|lld| stem.eq_ignore_ascii_case(lld))
+        });
+        link_args += if lld && env::var("PROFILE").as_deref() == Ok("release") {
+            " /OPT:SAFEICF /OPT:lldtailmerge"
+        } else {
+            " /OPT:NOICF"
+        };
+    }
+    println!("cargo::metadata=link_args={link_args}");
     if about.contains("\"windowsResources\": true") {
         println!(
             "cargo::metadata=windows_resources={}",

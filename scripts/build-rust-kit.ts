@@ -16,6 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { currentPlatform, hostsFor } from "../packages/cli/cli/platform";
+import { stripCodeView } from "../vendor/redjs/scripts/strip-codeview";
 
 const ROOT = resolve(import.meta.dir, "..");
 const platform = currentPlatform();
@@ -38,6 +39,7 @@ interface Package {
 interface Message {
   reason: string;
   target?: { name: string; kind: string[] };
+  features?: string[];
   filenames?: string[];
   linked_paths?: string[];
   out_dir?: string;
@@ -91,9 +93,13 @@ function metadata(messages: Message[], pkg: string, key: string): string {
   return lines.find((line) => line.startsWith(prefix))?.slice(prefix.length) ?? "";
 }
 
-/** Nine tenths of JavaScriptCore's libraries is debug information. objcopy refuses some import libraries. */
+/** Nine tenths of JavaScriptCore's libraries is debug information. */
 function copyStripped(from: string, to: string): void {
-  const tool = join(sysroot, "lib/rustlib", host, "bin", `rust-objcopy${platform === "windows" ? ".exe" : ""}`);
+  if (platform === "windows") {
+    writeFileSync(to, stripCodeView(readFileSync(from)));
+    return;
+  }
+  const tool = join(sysroot, "lib/rustlib", host, "bin", "rust-objcopy");
   // On Linux the tool loads the toolchain's libLLVM.
   const env = { ...process.env, LD_LIBRARY_PATH: join(sysroot, "lib") };
   if (Bun.spawnSync([tool, "--strip-debug", from, to], { env }).exitCode !== 0) copyFileSync(from, to);
@@ -105,16 +111,25 @@ if (existsSync(out) && readdirSync(out).length > 0 && !existsSync(join(out, "kit
   throw new Error(`${out} is not empty and holds no kit. Name another directory in --out.`);
 
 const lock = Bun.TOML.parse(readFileSync(join(ROOT, "Cargo.lock"), "utf8")) as { package: Package[] };
+const shims = new Map<string, string[]>();
 for (const name of SHARED) {
   const shim = join(ROOT, "crates/skathi-prebuilt/patch", name, "Cargo.toml");
-  const { version } = (Bun.TOML.parse(readFileSync(shim, "utf8")) as { package: Package }).package;
+  const manifest = Bun.TOML.parse(readFileSync(shim, "utf8")) as { package: Package; features: object };
+  const { version } = manifest.package;
   if (!lock.package.some((p) => p.name === name && p.version === version))
     throw new Error(`${shim} says ${version}, Cargo.lock has another ${name}. Set the version of Cargo.lock.`);
+  // `std` implies `alloc`.
+  shims.set(
+    name,
+    Object.keys(manifest.features).filter((feature) => feature !== "default" && feature !== "alloc"),
+  );
 }
 
 rmSync(out, { recursive: true, force: true });
 for (const dir of ["deps", "shared", "native", "resources", ...Object.keys(VARIANTS)])
   mkdirSync(join(out, dir), { recursive: true });
+// Marks the directory as a kit's, so that a build that fails can be repeated.
+writeFileSync(join(out, "kit.json"), "{}\n");
 
 const native = new Set<string>();
 let linkArgs = "";
@@ -130,11 +145,18 @@ for (const [variant, features] of Object.entries(VARIANTS)) {
       const macro = message.target.kind.includes("proc-macro") && /\.(dll|so|dylib)$/.test(file);
       if (!rlib && !macro) continue;
       const { name } = message.target;
+      const missing = rlib ? shims.get(name)?.filter((feature) => !message.features?.includes(feature)) : undefined;
+      if (missing?.length)
+        throw new Error(`The kit's ${name} is compiled without ${missing}. Remove it from the shim.`);
       const dir = name === "skathi" ? variant : SHARED.has(name) ? "shared" : "deps";
       copyFileSync(file, join(out, dir, basename(file)));
     }
   }
-  linkArgs = metadata(messages, "skathi", "link_args");
+  // Folding depends on the linker: the wrapper's build script chooses for the embedder's.
+  linkArgs = metadata(messages, "skathi", "link_args")
+    .split(" ")
+    .filter((arg) => !arg.startsWith("/OPT:"))
+    .join(" ");
   resources = metadata(messages, "skathi", "windows_resources");
   console.log(`[rust-kit] ${variant} built in ${Math.round((performance.now() - start) / 1000)} s`);
 }

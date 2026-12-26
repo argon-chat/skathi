@@ -6,14 +6,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
-# The kit's has them all; the names are what dependents may ask for.
+# Only what the kit's is compiled with: Cargo then names the dependent that asks for more.
 [features]
 alloc = []
 default = ["std"]
 rc = []
 result = []
 std = []
-unstable = []
 
 [dependencies]
 skathi-prebuilt = { path = "../.." }
