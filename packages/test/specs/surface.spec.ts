@@ -715,6 +715,75 @@ test.skipIf(!WINDOWS)(
 );
 
 test.skipIf(!WINDOWS)(
+  "a stall in the middle of a page scroll is counted as missed refreshes, and time off screen is not",
+  async () => {
+    const { dlopen, FFIType } = await import("bun:ffi");
+    const user32 = dlopen("user32.dll", {
+      ShowWindow: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i32 },
+    });
+    const hwnd = await app.hwnd();
+    const refreshHz = (await stats("feedback")).display.refreshHz ?? 60;
+    const refreshes = (ms: number) => (ms * refreshHz) / 1_000;
+    type Frames = { shown: number; dropped: number; missed: number; most: number; unseen: number };
+    const watched = async (during: () => Promise<unknown>) => {
+      await call("windowFramesStart");
+      await during();
+      return (await call("windowFramesStop")) as Frames;
+    };
+    await app.eval(`
+      const box = document.createElement("div");
+      box.id = "glide";
+      // A scrollbar that fades asks for frames of its own.
+      box.style.cssText =
+        "position:absolute;right:0;top:0;width:60px;height:60px;overflow:auto;scrollbar-width:none;z-index:100";
+      const page = document.createElement("div");
+      page.style.cssText = "height:4000px;background:linear-gradient(red,blue)";
+      page.textContent = "0";
+      box.append(page);
+      document.body.append(box);
+      __SK_WINDOW__.appWindow.alwaysOnTop = true;
+      0`);
+    try {
+      await Bun.sleep(300);
+      const stalled = await watched(async () => {
+        await app.eval(`
+          document.getElementById("glide").scrollTo({ top: 3000, behavior: "smooth" });
+          setTimeout(() => { const from = performance.now(); while (performance.now() - from < 200); }, 150);
+          0`);
+        await Bun.sleep(1_000);
+      });
+      console.log("a 200 ms stall in a glide:", JSON.stringify(stalled), `at ${refreshHz} Hz`);
+      expect(stalled.unseen).toBe(0);
+      expect(stalled.most).toBeGreaterThan(refreshes(200) * 0.7);
+
+      const minimised = await watched(async () => {
+        await app.eval(`
+          const text = document.querySelector("#glide > div");
+          globalThis.__ticks = setInterval(() => { text.textContent = String(performance.now()); }, 40);
+          0`);
+        await Bun.sleep(300);
+        user32.symbols.ShowWindow(hwnd, 7 /* SW_SHOWMINNOACTIVE */);
+        await Bun.sleep(1_500);
+        user32.symbols.ShowWindow(hwnd, 4 /* SW_SHOWNOACTIVATE */);
+        await Bun.sleep(700);
+      });
+      console.log("1.5 s minimised:", JSON.stringify(minimised));
+      expect(minimised.shown).toBeGreaterThan(5);
+      expect(minimised.most).toBeLessThan(refreshes(1_500) * 0.5);
+    } finally {
+      user32.symbols.ShowWindow(hwnd, 4 /* SW_SHOWNOACTIVATE */);
+      user32.close();
+      await app.eval(`
+        clearInterval(globalThis.__ticks);
+        document.getElementById("glide").remove();
+        __SK_WINDOW__.appWindow.alwaysOnTop = false;
+        0`);
+    }
+  },
+  T,
+);
+
+test.skipIf(!WINDOWS)(
   "frames presented while the window is minimised are dropped as hidden",
   async () => {
     const { dlopen, FFIType } = await import("bun:ffi");

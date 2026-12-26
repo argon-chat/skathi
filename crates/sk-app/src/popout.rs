@@ -284,6 +284,18 @@ pub fn notify_all(cx: &mut App) {
     notify_where(cx, |_| true);
 }
 
+/// Every pop-out draws with the main window while something moves: see `Window::want_frame`.
+pub fn want_frames(cx: &mut App) {
+    if !gpui::present_feedback::present_feedback_wanted() {
+        return;
+    }
+    let ids: Vec<WindowId> = POPOUTS.with(|p| p.borrow().iter().map(|w| w.id).collect());
+    for id in ids {
+        let _ = gpui::AnyWindowHandle::from(WindowHandle::<PopoutShell>::new(id))
+            .update(cx, |_, window, _| window.want_frame());
+    }
+}
+
 /// [`notify_all`] for the pop-outs among `keys` only.
 pub fn notify(cx: &mut App, keys: &[sk_tree::WinKey]) {
     notify_where(cx, |id| keys.contains(&id.as_u64()));

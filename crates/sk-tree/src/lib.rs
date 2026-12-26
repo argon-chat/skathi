@@ -886,6 +886,16 @@ pub fn animating() -> bool {
     tree::animating()
 }
 
+/// Whether the last [`frame_tick`] left something that moves again with every refresh. A video or a
+/// Lottie does not: it has a frame rate of its own.
+pub fn moves_on() -> bool {
+    MOVES_ON.get()
+}
+
+thread_local! {
+    static MOVES_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn lotties_animating() -> bool {
     trim::with::<{ LOTTIE.id }, _>(lottie::any_playing, || false)
 }
@@ -998,6 +1008,7 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     let restored = img::residency_tick(window, cx);
     let selecting = selection::tick(window, cx);
     let transition = view_transition::tick(window) | view_transition_js::deliver(window, cx);
+    MOVES_ON.set(scroll::gliding() | transition | selecting);
     let other = anim
         | transition
         | scripted
