@@ -77,4 +77,5 @@ main {
 }
 #many span {
   width: 12px;
+  text-transition: numeric 400ms ease-out;
 }
