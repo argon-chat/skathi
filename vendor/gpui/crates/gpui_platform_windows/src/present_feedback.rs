@@ -26,12 +26,13 @@
 //! none, so all of those are estimated.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, OnceLock, mpsc};
 
 use gpui::present_feedback::{
-    EstimateReason, PresentOutcome, PresentTiming, feedback_after_composition,
+    EstimateReason, PresentOutcome, PresentTiming, feedback_after_composition, next_present,
     present_feedback_wanted, present_queued, present_resolved, presents_ended, presents_refreshed,
+    presents_slept,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
@@ -249,18 +250,32 @@ impl Decoder {
             });
             let (held, certain) = holds(front, frame, on_screen, last, poll)?;
             sure &= certain;
+            // It may have been shown before, with a frame DWM noted nothing of.
+            let earlier = held
+                && frame.unsure.is_some_and(|start| {
+                    front.done.is_some_and(|done| done <= start + poll.margin)
+                });
+            sure &= !earlier;
             // Two presents racing one frame were not both shown with it.
             if !held || (!certain && self.credited == Some(frame.start)) {
                 continue;
             }
+            let replaced = match earlier {
+                true => Outcome::Displayed {
+                    at: at - frame.refresh,
+                    refresh: frame.refresh,
+                    timing: PresentTiming::Estimated(EstimateReason::Undecided),
+                },
+                false => Outcome::Discarded,
+            };
             if on_screen.is_some_and(|count| newer(count, front.count)) {
-                return Some(Outcome::Discarded);
+                return Some(replaced);
             }
             if let Some(next) = pending.get(1) {
-                let (replaced, certain) = holds(next, frame, on_screen, last, poll)?;
+                let (held, certain) = holds(next, frame, on_screen, last, poll)?;
                 // Unless it is certain, the frame was for the older one and the next is for this.
-                if replaced && certain {
-                    return Some(Outcome::Discarded);
+                if held && certain {
+                    return Some(replaced);
                 }
                 sure &= certain;
             }
@@ -492,7 +507,6 @@ struct Chain {
     hwnd: isize,
     swap_chain: IDXGISwapChain,
     fence: Option<ID3D12Fence>,
-    next: u64,
     pending: VecDeque<Pending>,
     decoder: Decoder,
     display: WindowDisplay,
@@ -634,6 +648,24 @@ pub(crate) fn presenting() -> (i64, u64) {
     }
 }
 
+/// Whether the system slept since this was last asked: the clock of the presents ran on, and the
+/// interrupt time did not.
+fn slept() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
+    }
+    const LEAST_MS: i64 = 100;
+    static BEHIND_MS: AtomicI64 = AtomicI64::new(i64::MAX);
+    let mut awake = 0;
+    // SAFETY: writes the one value it is given.
+    if unsafe { QueryUnbiasedInterruptTime(&mut awake) } == 0 {
+        return false;
+    }
+    let behind = (qpc_ns(qpc()) / 1_000_000) as i64 - (awake / 10_000) as i64;
+    behind.saturating_sub(BEHIND_MS.swap(behind, Ordering::AcqRel)) >= LEAST_MS
+}
+
 struct GpuWork {
     hwnd: isize,
     present: u64,
@@ -719,7 +751,6 @@ pub(crate) fn presented(
                     hwnd: key,
                     swap_chain: swap_chain.clone(),
                     fence: None,
-                    next: 0,
                     pending: VecDeque::new(),
                     decoder: Decoder::default(),
                     display: WindowDisplay::default(),
@@ -731,11 +762,13 @@ pub(crate) fn presented(
         let chain = &mut chains[index];
         settled.extend(sample(chain, clock()));
         chain.fence = fence.map(|(f, _)| f.clone());
-        chain.next += 1;
-        (chain.next, settled)
+        (next_present(), settled)
     };
     for (old, outcome) in settled {
         present_resolved(key as u64, old, to_platform(outcome));
+    }
+    if slept() {
+        presents_slept();
     }
     present_queued(key as u64, present, qpc_ns(began));
     drop(reporting);
@@ -1199,6 +1232,7 @@ mod tests {
             timed: true,
             refresh: P,
             synced: None,
+            unsure: None,
         }
     }
 
@@ -1274,6 +1308,28 @@ mod tests {
         assert_eq!(
             d.decode(&mut q, by_frames(12_400, &frames), |_| true),
             [(1, late(11_300)), (2, at(12_300, true))]
+        );
+    }
+
+    #[test]
+    fn a_present_an_unnoted_frame_may_have_shown_is_neither_exact_nor_discarded() {
+        let unsure = |start| Composed {
+            unsure: Some(start),
+            ..frame(12_100, Some(13_300))
+        };
+        // Ready before the frame nothing is known of started.
+        let mut d = Decoder::default();
+        let mut q = VecDeque::from([finished(1, 9_500, 9_600)]);
+        assert_eq!(
+            d.decode(&mut q, by_frames(13_400, &[unsure(11_100)]), |_| true),
+            [(1, at(13_300, false))]
+        );
+        // The next one came after that frame, so this one had it to itself if it was shown at all.
+        let mut d = Decoder::default();
+        let mut q = VecDeque::from([finished(1, 9_500, 9_600), finished(2, 11_300, 11_500)]);
+        assert_eq!(
+            d.decode(&mut q, by_frames(13_400, &[unsure(10_100)]), |_| true),
+            [(1, at(12_300, false)), (2, at(13_300, true))]
         );
     }
 

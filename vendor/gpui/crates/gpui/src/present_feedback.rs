@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -30,6 +30,7 @@ pub enum PresentOutcome {
 
 /// How the time of a displayed present is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PresentTiming {
     /// The system measured it.
     Exact,
@@ -66,7 +67,8 @@ pub struct PresentContext {
     /// The gpui window's ID, as `WindowId::as_u64` gives it; 0 where it is not known.
     pub window_id: u64,
     /// Refreshes between the present shown before and this one that could have shown a new frame,
-    /// counted from when the window wanted one. A window with nothing new to show misses none.
+    /// counted from when the window wanted one. A window with nothing new to show misses none, and
+    /// neither does one that was not on screen.
     pub missed: u32,
 }
 
@@ -192,6 +194,19 @@ fn tell(f: impl Fn(&dyn PresentListener)) {
     }
 }
 
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// For a platform: the number of a new present. No other present has it, whatever its window or
+/// swap chain.
+pub fn next_present() -> u64 {
+    NUMBER.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// The number [`next_present`] gave last.
+pub fn last_present() -> u64 {
+    NUMBER.load(Ordering::Acquire)
+}
+
 /// For a platform: `window` queued `present` at `at_ns`, on the presenting thread.
 pub fn present_queued(window: u64, present: u64, at_ns: u64) {
     let (window_id, since) = PRESENTING.take();
@@ -205,18 +220,21 @@ pub fn present_queued(window: u64, present: u64, at_ns: u64) {
         present,
         at: at_ns,
         wanted: wanted.unwrap_or(at_ns),
+        rested: false,
     });
     drop(tracks);
     tell(|l| l.queued(window, present));
 }
 
-/// For a platform: what became of `present`.
+/// For a platform: what became of `present`. One that does not wait for its outcome any more,
+/// such as after [`presents_ended`], is ignored.
 pub fn present_resolved(window: u64, present: u64, outcome: PresentOutcome) {
-    let context = match tracks().get_mut(&window) {
-        Some(track) => track.resolve(present, outcome),
-        None => PresentContext::default(),
-    };
-    tell(|l| l.resolved(window, present, outcome, context));
+    let context = tracks()
+        .get_mut(&window)
+        .and_then(|track| track.resolve(present, outcome));
+    if let Some(context) = context {
+        tell(|l| l.resolved(window, present, outcome, context));
+    }
 }
 
 /// For a platform: see [`PresentListener::refresh`].
@@ -224,9 +242,41 @@ pub fn presents_refreshed() {
     tell(|l| l.refresh());
 }
 
-/// For a platform: `window` presents no more under this handle.
+/// For a platform: `window` presents no more under this handle, or its swap chain is gone. The
+/// presents that wait are discarded.
 pub fn presents_ended(window: u64) {
-    tracks().remove(&window);
+    let Some(track) = tracks().remove(&window) else {
+        return;
+    };
+    let context = PresentContext {
+        window_id: track.window_id,
+        missed: 0,
+    };
+    for queued in track.queued {
+        tell(|l| l.resolved(window, queued.present, PresentOutcome::Discarded, context));
+    }
+}
+
+/// [`presents_ended`] for every window: the app quits, and the platform may report no more.
+pub fn all_presents_ended() {
+    let windows: Vec<u64> = tracks().keys().copied().collect();
+    for window in windows {
+        presents_ended(window);
+    }
+}
+
+/// For a platform: the system slept, so no window missed the refreshes since its last frame.
+pub fn presents_slept() {
+    tracks().values_mut().for_each(Track::rest);
+}
+
+/// The window `window_id` is not on screen: it misses nothing until it shows a frame again.
+pub(crate) fn window_rests(window_id: u64) {
+    if present_feedback_wanted() {
+        let mut tracks = tracks();
+        let own = tracks.values_mut().filter(|t| t.window_id == window_id);
+        own.for_each(Track::rest);
+    }
 }
 
 struct Queued {
@@ -234,6 +284,8 @@ struct Queued {
     at: u64,
     /// Since when the window wanted this frame.
     wanted: u64,
+    /// The window left the screen after this frame.
+    rested: bool,
 }
 
 /// Presents whose latency is remembered.
@@ -275,26 +327,44 @@ fn tracks() -> Tracks {
 }
 
 impl Track {
-    fn resolve(&mut self, present: u64, outcome: PresentOutcome) -> PresentContext {
+    /// The next frame shown is as the window's first.
+    fn rest(&mut self) {
+        self.last = None;
+        self.owed = None;
+        self.queued.iter_mut().for_each(|q| q.rested = true);
+    }
+
+    /// `None` when `present` does not wait.
+    fn resolve(&mut self, present: u64, outcome: PresentOutcome) -> Option<PresentContext> {
         let mut own = None;
         while let Some(queued) = self.queued.pop_front_if(|q| q.present <= present) {
             let owed = self.owed.get_or_insert(queued.wanted);
             *owed = queued.wanted.min(*owed);
             own = Some(queued);
         }
-        let missed = match (own.filter(|q| q.present == present), outcome) {
-            (
-                Some(own),
-                PresentOutcome::Displayed {
-                    at_ns, refresh_ns, ..
-                },
-            ) => self.shown(&own, at_ns, refresh_ns),
-            _ => 0,
+        let own = own.filter(|q| q.present == present)?;
+        let missed = match outcome {
+            PresentOutcome::Displayed {
+                timing: PresentTiming::Estimated(EstimateReason::NotVisible),
+                ..
+            } => {
+                self.last = None;
+                self.owed = None;
+                0
+            }
+            PresentOutcome::Displayed {
+                at_ns, refresh_ns, ..
+            } => self.shown(&own, at_ns, refresh_ns),
+            PresentOutcome::Discarded => 0,
         };
-        PresentContext {
+        if own.rested {
+            self.last = None;
+            self.owed = None;
+        }
+        Some(PresentContext {
             window_id: self.window_id,
             missed,
-        }
+        })
     }
 
     fn shown(&mut self, own: &Queued, at: u64, refresh: u64) -> u32 {
@@ -360,10 +430,12 @@ impl FrameWant {
         self.now.set(self.next.take());
     }
 
-    /// A frame limit put the frame off, so the refreshes until then are not wanted.
+    /// A frame limit put the frame off, or no frame would be seen, so the refreshes until then
+    /// are not wanted.
     pub(crate) fn put_off(&self) {
         self.changed.set(None);
         self.next.set(None);
+        self.now.set(None);
     }
 
     /// Before the platform draws and presents the frame of the window `window_id`.
@@ -416,19 +488,27 @@ mod tests {
                 present,
                 at,
                 wanted,
+                rested: false,
             });
             present
         }
 
         fn show(&mut self, present: u64, refresh: u64) -> u32 {
+            self.show_as(present, refresh, PresentTiming::Exact)
+        }
+
+        fn show_as(&mut self, present: u64, refresh: u64, timing: PresentTiming) -> u32 {
             let outcome = PresentOutcome::Displayed {
                 at_ns: refresh * R,
                 refresh_ns: R,
-                timing: PresentTiming::Exact,
+                timing,
             };
-            self.track.resolve(present, outcome).missed
+            self.track.resolve(present, outcome).unwrap().missed
         }
     }
+
+    /// What listeners need is one count for the process, so the tests that need something take turns.
+    static NEEDY: Mutex<()> = Mutex::new(());
 
     struct Deaf;
 
@@ -439,6 +519,7 @@ mod tests {
 
     #[test]
     fn a_listener_that_needs_nothing_leaves_the_others_theirs() {
+        let _turn = NEEDY.lock().unwrap_or_else(|e| e.into_inner());
         let (own, other) = (
             watch_presents(Arc::new(Deaf)),
             watch_presents(Arc::new(Deaf)),
@@ -485,5 +566,73 @@ mod tests {
         // The same, but the UI thread came to it three refreshes late.
         let next = run.queue(103 * R + 100, 99 * R + 500);
         assert_eq!(run.show(next, 105), 3);
+    }
+
+    #[test]
+    fn a_window_that_was_off_screen_missed_none_of_that_time() {
+        let mut run = Run::default();
+        let first = run.queue(100, 100);
+        run.show(first, 2);
+        // Presented just before the window was minimised, and told of after it.
+        let last = run.queue(R + 100, 50);
+        run.track.rest();
+        run.show(last, 3);
+        // A timer changed the page meanwhile.
+        let restored = run.queue(900 * R + 100, 40 * R);
+        assert_eq!(run.show(restored, 902), 0);
+        let late = run.queue(903 * R + 100, 901 * R);
+        assert_eq!(run.show(late, 905), 2);
+    }
+
+    #[test]
+    fn a_window_uncovered_after_a_stall_missed_none_of_it() {
+        let mut run = Run::default();
+        let first = run.queue(100, 100);
+        run.show(first, 2);
+        let covered = run.queue(R + 100, 50);
+        let unseen = PresentTiming::Estimated(EstimateReason::NotVisible);
+        assert_eq!(run.show_as(covered, 9, unseen), 0);
+        let uncovered = run.queue(50 * R + 100, 2 * R);
+        assert_eq!(run.show(uncovered, 52), 0);
+    }
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<(u64, PresentOutcome)>>);
+
+    impl PresentListener for Heard {
+        fn queued(&self, _: u64, _: u64) {}
+        fn resolved(&self, window: u64, present: u64, outcome: PresentOutcome, _: PresentContext) {
+            if window == ENDS {
+                self.0.lock().unwrap().push((present, outcome));
+            }
+        }
+    }
+
+    const ENDS: u64 = 0xe4d5;
+
+    #[test]
+    fn a_present_of_a_window_that_ended_is_discarded_once() {
+        let _turn = NEEDY.lock().unwrap_or_else(|e| e.into_inner());
+        let heard = Arc::new(Heard::default());
+        let watch = watch_presents(heard.clone());
+        watch.need(FeedbackNeed::Presents);
+        let present = next_present();
+        present_queued(ENDS, present, 5);
+        presents_ended(ENDS);
+        // Its handler runs late, after another window took the handle.
+        let next = next_present();
+        present_queued(ENDS, next, 6);
+        let shown = PresentOutcome::Displayed {
+            at_ns: 7,
+            refresh_ns: R,
+            timing: PresentTiming::Exact,
+        };
+        present_resolved(ENDS, present, shown);
+        present_resolved(ENDS, next, shown);
+        let heard = heard.0.lock().unwrap();
+        assert_eq!(
+            *heard,
+            [(present, PresentOutcome::Discarded), (next, shown)]
+        );
     }
 }

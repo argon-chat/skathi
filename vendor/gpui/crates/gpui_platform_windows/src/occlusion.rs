@@ -194,7 +194,12 @@ pub(crate) struct Sight {
 impl Sight {
     /// Whether `hwnd` is seen now and was when last asked.
     pub(crate) fn seen(&mut self, hwnd: isize) -> bool {
-        let placement = placement(HWND(hwnd as *mut _));
+        let own = HWND(hwnd as *mut _);
+        if !is_window_presentable(own) {
+            self.last = Some((Instant::now(), 0, false));
+            return false;
+        }
+        let placement = placement(own);
         if let Some((at, then, seen)) = self.last
             && then == placement
             && at.elapsed() < RECHECK

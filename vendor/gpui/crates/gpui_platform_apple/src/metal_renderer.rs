@@ -344,9 +344,7 @@ pub struct MetalRenderer {
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "test-support"))]
     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
-    /// vue-native: presents made while present feedback was wanted.
-    presents: u64,
-    /// vue-native: those whose outcome has not been reported yet.
+    /// vue-native: presents whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
     errors: Arc<CommandErrors>,
     recoveries: [Option<std::time::Instant>; 2],
@@ -615,7 +613,6 @@ impl MetalRenderer {
             core_video_texture_cache,
             #[cfg(any(test, feature = "test-support"))]
             headless_render_target: None,
-            presents: 0,
             presented: Arc::default(),
             errors,
             recoveries: [None; 2],
@@ -1182,19 +1179,18 @@ impl MetalRenderer {
         target: u64,
     ) {
         let wanted = gpui::present_feedback::present_feedback_wanted();
+        let present = gpui::present_feedback::next_present();
         {
             let mut presented = self.presented.lock();
             presented.presenting(target, self.refresh_ns);
             if wanted {
-                self.presents += 1;
-                presented.queued(self.presents, target);
+                presented.queued(present, target);
             }
         }
         if !wanted {
             return;
         }
         let window = ptr::from_ref(layer) as u64;
-        let present = self.presents;
         gpui::present_feedback::present_queued(window, present, host_ns(current_media_time()));
         let presented = self.presented.clone();
         type Shown = ptr::NonNull<ProtocolObject<dyn MTLDrawable>>;
@@ -2304,6 +2300,16 @@ impl MetalRenderer {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for MetalRenderer {
+    fn drop(&mut self) {
+        if let Some(layer) = self.layer.as_deref() {
+            // Another layer can take the address, and handlers of this one can still run.
+            let _reporting = self.presented.lock();
+            gpui::present_feedback::presents_ended(ptr::from_ref(layer) as u64);
+        }
     }
 }
 
