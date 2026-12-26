@@ -102,6 +102,7 @@
 
 use crate::*;
 
+pub(crate) mod branch;
 pub(crate) mod debug;
 
 use crate::support::collections::{FxHashMap, FxHashSet};
@@ -148,6 +149,8 @@ pub(crate) struct A11y {
     /// determine whether we should actually send the finished [`TreeUpdate`].
     active_this_frame: bool,
     pub(crate) nodes: A11yNodeBuilder,
+    /// vue-native fork: [`crate::Window::vn_a11y_branch`].
+    pub(crate) branches: branch::Branches,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
@@ -176,6 +179,7 @@ impl A11y {
             active_flag,
             active_this_frame: false,
             nodes: A11yNodeBuilder::new(),
+            branches: Default::default(),
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
@@ -279,11 +283,13 @@ impl A11y {
         self.node_bounds.clear();
         self.action_listeners.clear();
         self.nodes.begin_frame(self.window_title.as_ref());
+        self.branches.begin_frame();
     }
 
     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
     pub(crate) fn end_frame(&mut self, frame: debug::FrameDebugInfo) -> TreeUpdate {
-        let update = self.nodes.finalize();
+        let mut update = self.nodes.finalize();
+        self.branches.finish(&mut update);
         self.debug.capture(
             &update,
             self.nodes.focus,

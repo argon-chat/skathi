@@ -3772,12 +3772,12 @@ impl PlatformWindow for MacWindow {
         lock.accesskit_adapter = Some(adapter);
     }
 
-    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+    fn a11y_tree_update(&self, tree_update: Box<dyn FnOnce() -> accesskit::TreeUpdate + '_>) {
         let events = {
             let mut lock = self.0.lock();
             lock.accesskit_adapter
                 .as_mut()
-                .and_then(|adapter| adapter.update_if_active(|| tree_update))
+                .and_then(|adapter| adapter.update_if_active(tree_update))
         };
         if let Some(events) = events {
             events.raise();

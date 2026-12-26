@@ -1896,11 +1896,11 @@ impl PlatformWindow for WindowsWindow {
         });
     }
 
-    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+    fn a11y_tree_update(&self, tree_update: Box<dyn FnOnce() -> accesskit::TreeUpdate + '_>) {
         let events = {
             let mut a11y = self.state.a11y.borrow_mut();
             a11y.as_mut()
-                .and_then(|a11y| a11y.adapter.update_if_active(|| tree_update))
+                .and_then(|a11y| a11y.adapter.update_if_active(tree_update))
         };
         // The borrow must be dropped before raising events, because
         // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`

@@ -85,6 +85,7 @@ mod native_view;
 mod prompts;
 
 pub use a11y::A11ySubtreeBuilder;
+pub use a11y::branch::{VnA11yAct, VnA11yBranch};
 use native_view::NativeViewState;
 pub use native_view::{NativeView, NativeViewId};
 
@@ -2929,6 +2930,7 @@ impl Window {
 
         let accessibility_force_disabled = cx.accessibility_force_disabled;
         let a11y_active_flag = Arc::new(AtomicBool::new(false));
+        let a11y_activations = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
         #[cfg(not(target_family = "wasm"))]
         if !accessibility_force_disabled {
@@ -2950,8 +2952,10 @@ impl Window {
             platform_window.a11y_init(crate::A11yCallbacks {
                 activation: {
                     let active_flag = a11y_active_flag.clone();
+                    let activations = a11y_activations.clone();
                     Box::new(move || {
                         log::info!("Accessibility activated");
+                        activations.fetch_add(1, SeqCst);
                         active_flag.store(true, SeqCst);
                         activation_sender
                             .send_blocking(())
@@ -3941,11 +3945,15 @@ impl Window {
             inspector: None,
             #[cfg(feature = "profiler")]
             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
-            a11y: A11y::new(
-                a11y_active_flag,
-                accessibility_force_disabled,
-                initial_window_title,
-            ),
+            a11y: {
+                let mut a11y = A11y::new(
+                    a11y_active_flag,
+                    accessibility_force_disabled,
+                    initial_window_title,
+                );
+                a11y.branches.activations = a11y_activations;
+                a11y
+            },
         })
     }
 
@@ -4218,6 +4226,7 @@ impl Window {
         let visibility = self.platform_window.visibility();
         if self.visibility != visibility {
             self.visibility = visibility;
+            self.rest_frames();
             #[cfg(feature = "profiler")]
             profiler::journal::record_window_visibility(self.handle.window_id(), visibility);
             self.visibility_observers
@@ -5094,6 +5103,13 @@ impl Window {
     /// `present_feedback` counts the refreshes that come without one.
     pub fn want_frame(&self) {
         self.invalidator.want.next();
+    }
+
+    /// vue-native fork: the window is not on screen, so `present_feedback` counts no refresh as
+    /// missed until it shows a frame again.
+    pub fn rest_frames(&self) {
+        self.invalidator.want.put_off();
+        crate::present_feedback::window_rests(self.handle.window_id().as_u64());
     }
 
     /// vue-native fork: like [`Self::on_next_frame`], but rides along with the
@@ -6422,11 +6438,12 @@ impl Window {
             self.scene_animation_interval.get().is_some(),
         );
         self.needs_present.set(false);
+        self.vn_finish_drawings();
         profiling::finish_frame!();
     }
 
     fn vn_submit(&mut self) {
-        if !self.rendered_frame.scene.vn_drawings.is_empty() {
+        if !self.rendered_frame.scene.vn_drawings.is_empty() || self.vn_image_pages.is_some() {
             self.vn_prepare_drawings();
         }
         let scene = &self.rendered_frame.scene;
@@ -6650,7 +6667,7 @@ impl Window {
                     "Sending a11y tree update: {} nodes",
                     tree_update.nodes.len()
                 );
-                self.platform_window.a11y_tree_update(tree_update);
+                self.vn_send_a11y_frame(tree_update);
             }
         }
     }
@@ -13904,6 +13921,9 @@ impl Window {
             if matched {
                 return;
             }
+        }
+        if self.vn_act_on_branch(request.target_node, request.action, cx) {
+            return;
         }
 
         // Fall back to built-in action handling.
