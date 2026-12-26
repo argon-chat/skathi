@@ -1,7 +1,7 @@
 ---
 title: "Elements of your own"
 label: Elements of your own
-description: Register a tag that your Rust program paints and hears, such as a node graph, a timeline or a map. Pan and zoom thousands of boxes without a layout, style them with the app's CSS, put real inputs on them and describe them to screen readers.
+description: Register a tag that your Rust program paints and hears, such as a node graph, a timeline or a map. Pan and zoom thousands of boxes without a layout, style them with the app's CSS and put real inputs on them.
 section: Embedding
 order: 3.5
 ---
@@ -122,9 +122,47 @@ That is what dragging a node is. Its picture is not touched. The wires at its en
 cx.record_part(("wire", 3), revision, |c| paint_wire(curve, c));
 ```
 
-`record_part` replaces one part without a run of `paint`. For anything bigger, call `cx.repaint()`: `paint` runs before the next frame, and parts with an old revision are kept.
+`record_part` replaces one part without a run of `paint`. For anything bigger, call `cx.repaint()`: `paint` runs before the next frame, and parts whose revision has not changed are kept.
 
 Two helpers for the zoom: `canvas.pinned(at, …)` keeps its size on the screen, for a label or a handle, and `canvas.scales(0.4.., …)` shows something only from that zoom on, for a grid that would turn to noise.
+
+## Images
+
+An `Image` holds pixels: rows from the top, four bytes for each. Make it where the pixels are, on any thread:
+
+```rust
+let image = Image::new(256, 256, pixels)?;
+```
+
+Then hand it to the element, call `wake()` on the handle from `cx.handle()`, and draw it:
+
+```rust
+canvas.draw_image(&self.thumbnail, Rect::new(8., 40., 64., 64.));
+```
+
+A clone is the same image, so many nodes and many elements can show one. `draw_image_part` takes a piece of it, for an atlas.
+
+When the pixels change, change the image. No part is recorded again, and only those pixels go to the GPU:
+
+```rust
+image.update_rect([x, y], [width, height], &pixels)?;
+```
+
+That also works from any thread and asks for the frame by itself.
+
+At most 4 MB of pixels go up in a frame. A new large image shows once all of it is there, and a large change to one already shown appears over a few frames. For a picture that changes all the time, such as a video or a live preview, put a [`<sk-surface>`](/embedding/native-frames/) on an anchor there.
+
+Drop the last clone when you are done. The memory is free once no picture shows the image, and `image.release()` frees it at once.
+
+## Sharp text while zooming
+
+Letters are pictures of one size. During a zoom they are made at a few sizes and stretched in between, which looks a little soft. Once the view rests, they are made at the exact size.
+
+`cx.set_text_zoom(TextZoom::SHARP)` takes much smaller steps, so text is as crisp in motion as at rest.
+
+It costs time on the UI thread, and video memory for the letters of each step. A frame makes only as many as it has time for, so a zoom through a lot of text stays smooth, with some letters a little soft for a moment. `cx.text_memory()` tells how much they take.
+
+For steps of your own there is `TextZoom::new(step, rest)`.
 
 ## Hear the input
 
@@ -213,51 +251,7 @@ When the rectangle leaves the element, the child hides. Its focus and its text s
 
 `cx.set_anchor("graph", "--title", rect)` moves an anchor without painting, and `cx.remove_anchor("--title")` takes it away.
 
-## Describe it to screen readers
-
-A picture says nothing to someone who cannot see it. Describe what is in it, and assistive technology treats every node as a thing of its own:
-
-```rust
-fn describe(&mut self, tree: &mut AccessTree) {
-    tree.set("nodes", AccessNode::new(Role::ListBox, "Nodes"));
-    for (index, node) in self.nodes.iter().enumerate() {
-        let told = AccessNode::new(Role::ListItem, node.title.clone())
-            .parent("nodes")
-            .part(("node", index as u64), Rect::new(node.x, node.y, 200., 116.))
-            .selected(node.selected)
-            .activates()
-            .focusable();
-        tree.set(("node", index as u64), told);
-    }
-}
-```
-
-`describe` runs when a screen reader or another assistive tool comes. Without one it never runs, and costs nothing.
-
-You give a rectangle once. `.part(…)` ties it to a part and `.world(…)` to a world, and it follows both from then on.
-
-When something changes, say so for that one node:
-
-```rust
-cx.describe(|tree| tree.set(("node", 7), self.told(7)));
-```
-
-The closure also runs only while someone listens. Requests come in as input:
-
-```rust
-ElementInput::Access { id, action } => match (action, id.number()) {
-    (AccessAction::Select, Some(node)) => self.toggle(node, cx),
-    (AccessAction::Activate, Some(node)) => self.rename(node, cx),
-    (AccessAction::Focus, Some(node)) => self.focus(node, cx),
-    _ => return Handled::No,
-},
-```
-
-The keyboard is on the element, but the user is on a node of it. `tree.set_focused(Some(("node", 7)))` says which, and a screen reader reads that node.
-
-A node that can be both selected and activated gets a button inside it, with the same name. The platforms have one action per node, and a list item uses it to be selected.
-
-Give the element itself a name with `aria-label`.
+Use one way for each name. If you use both, the last one counts: a part that records `--title` again takes the name back from `set_anchor`.
 
 ## Stay fast
 
@@ -270,7 +264,8 @@ Give the element itself a name with `aria-label`.
 | A token, an attribute or a style changes    | Records the parts that read it.                             |
 | A zoom, in a part that read `canvas.zoom()` | Records that part, at every step of the zoom.               |
 | Children on anchors, during a pan           | Places them again, without a layout while their size stays. |
-| `describe` for one node                     | Sends that node, if someone listens.                        |
+| `update_rect` of an image                   | Copies those pixels to the GPU, up to 4 MB in a frame.      |
+| A zoom with `TextZoom::SHARP`               | Makes letters again, as many as the frame has time for.     |
 
 In practice:
 
@@ -279,4 +274,7 @@ In practice:
 - **Do not read `canvas.zoom()` to keep a line thin.** `Width::Screen(1.)` is one pixel at any zoom, and `scales` hides what is too small. Neither records anything.
 - **Do not redraw the page in answer to a pan.** A `{{ zoom }}` label that follows each `view` event has the page drawn each time. Update it when the pan is over, or paint it in the element.
 - **Give an anchored child a size of its own.** One that is as wide as its text fits itself to the room it has, and near the edge that room changes with each step. `width: max-content` or a fixed width avoids the layout.
+- **Anchor to the picture, not to a child on it.** A box that stands by an anchored child is placed by a draw at each step of a pan. Give both the same anchor in the picture, or put one inside the other.
 - **Keep `input` short.** It runs on the UI thread, before the frame. Work that takes long goes to a thread, and comes back through `cx.handle()`.
+
+To know whether a pan is smooth, count the frames it missed. `Handle::on_window_frame` tells when each frame of a window was shown and how many refreshes went by without one: see [when a window's frames are on screen](/embedding/native-frames/#when-a-windows-frames-are-on-screen).
