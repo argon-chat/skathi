@@ -27,7 +27,7 @@ For that, the [`skathi`](https://docs.rs/skathi) crate puts the whole engine (gp
 
 **What it costs**
 
-- **A heavier build.** The first `cargo build` downloads the pinned JavaScriptCore prebuilt (about 1.6 GB unpacked on Windows). On Windows it needs MSVC, `clang-cl` and the static CRT.
+- **A heavier build.** The first `cargo build` downloads the pinned JavaScriptCore prebuilt (50 to 75 MB, about 300 MB unpacked on Windows). On Windows it needs MSVC, `clang-cl` and the static CRT.
 - **A build script.** Your exe must carry linker arguments and, on Windows, a manifest. The crate tells your `build.rs` what to pass.
 - **Once per process.** Skathi starts once and cannot be restarted in the same process.
 - **The UI thread is shared.** A module function runs on the Skathi thread; one that blocks freezes the UI. Slow work goes in a task, on a worker.

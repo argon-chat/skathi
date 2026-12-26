@@ -70,7 +70,7 @@ Removed together, the optional features save 16.5 MB, a little less than the col
 
 The `fs` figure is from the release `sk-app` host with Skathi's own release profile, the defaults with and without `fs` (114.8 MB and 114.6 MB), not from the minimal embedder.
 
-What every build needs whatever the features: the JavaScriptCore prebuilt (a download of about 1.6 GB unpacked on Windows, cached), mimalloc, and on Windows the MSVC tools and `clang-cl`. None of the features above adds CMake, nasm or another toolchain: ThorVG, libvpx and SQLite are compiled by `cc` with the C and C++ compiler the build already needs.
+What every build needs whatever the features: the JavaScriptCore prebuilt (a download of 50 to 75 MB, about 300 MB unpacked on Windows, cached), mimalloc, and on Windows the MSVC tools and `clang-cl`. None of the features above adds CMake, nasm or another toolchain: ThorVG, libvpx and SQLite are compiled by `cc` with the C and C++ compiler the build already needs.
 
 On a clean target directory, with the JavaScriptCore prebuilt and the ThorVG archive already in their caches, the release build of that embedder took 3 min 39 s with the defaults and 2 min 36 s with everything off but `prod`, on a 24-thread machine. The second one fetches and compiles no ThorVG, libvpx or SQLite: their crates are not in the graph, and without `indexeddb` the engine's build script skips SQLite.
 
