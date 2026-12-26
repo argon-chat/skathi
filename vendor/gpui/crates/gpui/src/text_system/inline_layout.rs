@@ -220,6 +220,8 @@ pub(crate) struct ShapedInline {
     ellipsis: Option<Arc<LineLayout>>,
     /// Some glyphs come from a font their text does not name.
     has_fallback: bool,
+    /// Some text has [`TextWrap::break_spaces`].
+    break_spaces: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -766,6 +768,7 @@ impl InlineContent {
         }
         shaper.flush();
         let mut out = shaper.out;
+        out.break_spaces = self.text_items().any(|text| text.rules.break_spaces);
         self.mark_opportunities(&mut out);
         let run = |strut: &Strut, len| FontRun {
             len,
@@ -1045,7 +1048,7 @@ impl InlineContent {
                 CellKind::OutOfFlow => {}
                 CellKind::Glyphs { .. } if cell.ch == ' ' => {
                     x += cell.width;
-                    if self.rules_of(cell).1.break_spaces {
+                    if shaped.break_spaces && self.rules_of(cell).1.break_spaces {
                         content = x;
                     }
                     hanging = true;
