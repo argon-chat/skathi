@@ -189,7 +189,15 @@ fn input(&mut self, event: &ElementInput, cx: &mut ElementContext) -> Handled {
 
 Positions are CSS pixels from the content box, and `view.to_world(position)` turns one into the units of your world. From there it is your own search for the node under it.
 
-For a drag, call `cx.capture_pointer()` on the press: moves keep coming when the pointer leaves the window. `cx.autoscroll(Some(36.))` pans while it waits at an edge. If something takes the pointer away, `PointerCancel` arrives in place of the release, so put things back there.
+For a drag, call `cx.capture_pointer()` on the press: moves keep coming when the pointer leaves the window. `cx.autoscroll(Some(36.))` sends `ElementInput::Autoscroll` for as long as it waits at an edge, and your element pans by it:
+
+```rust
+ElementInput::Autoscroll { speed, elapsed, .. } => {
+    self.view.offset = self.view.offset - speed.map(|v| v * elapsed.as_secs_f32());
+}
+```
+
+`pointer` in that event is where the pointer waits, so what you drag can go along. If something takes the pointer away, `PointerCancel` arrives in place of the release, so put things back there.
 
 Give the element a `tabindex` to have it hear keys.
 
