@@ -540,7 +540,13 @@ impl VnImagePages {
                 }
                 self.queues[queue].pop_front();
                 if let Some(tile) = self.tiles.get_mut(&id) {
-                    tile.queued[queue] = false;
+                    // What changed since its copy began may lie in rows copied before.
+                    let image = tile.image.upgrade().filter(|image| !image.is_released());
+                    let version = image.map(|image| image.version.load(Ordering::Acquire));
+                    tile.queued[queue] = version.is_some_and(|version| tile.has_work(version));
+                    if tile.queued[queue] {
+                        self.queues[queue].push_back(id);
+                    }
                 }
             }
         }
@@ -838,6 +844,10 @@ mod tests {
             ask(pages);
             pages.meet(&mut self.synced);
             ask(pages);
+            self.copy(pages);
+        }
+
+        fn copy(&mut self, pages: &mut VnImagePages) {
             let known = std::mem::take(&mut self.textures);
             for page in pages.pages() {
                 let texels = (page.width * page.height) as usize;
@@ -976,6 +986,54 @@ mod tests {
             frames += 1;
         }
         assert_eq!((rows, pages.is_waiting()), (side, false));
+    }
+
+    #[test]
+    fn a_change_behind_the_band_being_copied_is_not_lost() {
+        use crate::{Bounds, ScaledPixels, point, px, size};
+        let side = 2048;
+        let image = flat([side; 2], [1, 1, 1, 255]);
+        let drawing = Arc::new(crate::VnDrawing::default());
+        let mut state = drawing.lock();
+        let world = state.add_world().unwrap();
+        let part = state.add_part(world);
+        let mut paint = crate::VnPartPaint::default();
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(9.), px(9.)));
+        let source = [0., 0., side as f32, side as f32];
+        paint.picture(&image, source, bounds, false, 1.);
+        assert!(state.store_part(part, &mut paint).is_ok());
+        state.set_order(&[part]);
+        drop(state);
+        let window = Bounds::new(Default::default(), size(ScaledPixels(9.), ScaledPixels(9.)));
+        let painted = VnPaintedDrawing {
+            order: 0,
+            bounds: window,
+            content_mask: crate::ContentMask::rect(window),
+            transformation: crate::TransformationMatrix::unit(),
+            origin: Default::default(),
+            scale: 1.,
+            opacity: 1.,
+            drawing,
+            glyphs: Default::default(),
+            images: Arc::new(Mutex::new(VnImagePages::new(4096))),
+        };
+        let mut gpu = Gpu::default();
+        for frame in 0.. {
+            if frame == 2 {
+                assert!(painted.images.lock().place(&image).is_none());
+                image.write([0, 0, 4, 4], &[9; 64]);
+            }
+            let mut state = painted.drawing.lock();
+            state.give_up();
+            state.refresh_pictures(&painted);
+            state.follow_pictures(&painted, &mut gpu.synced);
+            gpu.copy(&mut painted.images.lock());
+            if !state.is_unfinished() {
+                break;
+            }
+            assert!(frame < 20);
+        }
+        assert!(gpu.shows(&painted.images.lock(), &image));
     }
 
     #[test]
