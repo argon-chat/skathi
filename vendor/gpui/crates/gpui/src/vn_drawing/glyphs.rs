@@ -14,13 +14,14 @@ use std::{sync::Arc, time::Duration};
 
 /// Table entries of one glyph: a picture per horizontal phase.
 pub(super) const PHASES: u32 = 5;
-/// How long a view holds still before its text is drawn at its exact size.
-const REST: Duration = Duration::from_millis(200);
 /// Glyph pictures for a new zoom are made for at most this long per frame; until its own is
 /// ready, a glyph is drawn from the picture it had.
 const FRAME_BUDGET: Duration = Duration::from_millis(3);
-/// Between two size steps the GPU scales the picture.
-const STEP: f32 = 1.25;
+/// The same with fine steps, where the picture a glyph had is nearly its own.
+const FINE_BUDGET: Duration = Duration::from_micros(600);
+/// Up to this step a picture is so near the size wanted that it is drawn as it is, unscaled and on
+/// the pixel grid.
+const FINE_STEP: f32 = 1.05;
 /// Glyphs beyond this size are scaled up from it.
 const MAX_PPEM: f32 = 256.;
 const MIN_PPEM: f32 = 2.;
@@ -31,6 +32,47 @@ const EXACT: u32 = 0x8_0000;
 const COLOR: u32 = 0x10_0000;
 
 const NO_TILE: u32 = u32::MAX;
+
+/// How the text of a drawing follows a changing zoom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VnTextZoom {
+    /// The ratio between two sizes glyphs are made at while the zoom changes: 1 for every size, 4 at
+    /// most.
+    pub step: f32,
+    /// How long a view holds still before its picture is drawn exactly.
+    pub rest: Duration,
+}
+
+impl Default for VnTextZoom {
+    fn default() -> Self {
+        Self {
+            step: 1.25,
+            rest: Duration::from_millis(200),
+        }
+    }
+}
+
+impl VnTextZoom {
+    pub(super) fn is_fine(&self) -> bool {
+        self.step <= FINE_STEP
+    }
+
+    /// How far from its own size a picture may be to be drawn unscaled: half a step, and what a
+    /// glyph can be behind while the pictures of a step are made.
+    pub(super) fn unscaled(&self) -> f32 {
+        match self.is_fine() {
+            true => (self.step - 1.) * 0.5 + 0.015,
+            false => 0.,
+        }
+    }
+
+    fn step_of(&self, scale: f32) -> f32 {
+        match self.step > 1. {
+            true => self.step.powf((scale.ln() / self.step.ln()).round()),
+            false => scale,
+        }
+    }
+}
 
 /// A glyph as a drawing asks for it; `view` is the world whose zoom it follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +105,8 @@ pub(super) struct Glyphs {
     list: Vec<Glyph>,
     index: FxHashMap<GlyphKey, u32>,
     free: Vec<u32>,
+    /// The glyph the last frame had no time for.
+    next: usize,
 }
 
 impl Glyphs {
@@ -121,6 +165,13 @@ impl Glyphs {
             glyph.made = false;
         }
     }
+
+    /// Has the pictures made for a zoom in motion made again.
+    pub fn forget_steps(&mut self) {
+        for glyph in &mut self.list {
+            glyph.asked = glyph.asked.filter(|(_, exact)| *exact);
+        }
+    }
 }
 
 /// How the text of one world stands to its zoom.
@@ -139,8 +190,8 @@ impl Zoom {
         self.moved_at.is_none()
     }
 
-    pub fn rests_at(&self) -> Option<Instant> {
-        self.moved_at.map(|at| at + REST)
+    pub fn rests_at(&self, zoom: &VnTextZoom) -> Option<Instant> {
+        self.moved_at.and_then(|at| at.checked_add(zoom.rest))
     }
 
     pub fn glyphs_changed(&mut self) {
@@ -148,7 +199,13 @@ impl Zoom {
     }
 
     /// Whether anything about this world's text may be due.
-    fn follow(&mut self, scale: f32, offset: [f32; 2], now: Instant) -> Option<(f32, bool)> {
+    fn follow(
+        &mut self,
+        scale: f32,
+        offset: [f32; 2],
+        text: &VnTextZoom,
+        now: Instant,
+    ) -> Option<(f32, bool)> {
         if self.scale != scale || self.offset != offset {
             if self.scale != 0. {
                 self.moved_at = Some(now);
@@ -156,21 +213,17 @@ impl Zoom {
             self.scale = scale;
             self.offset = offset;
         }
-        if self.moved_at.is_some_and(|at| now - at >= REST) {
+        if self.moved_at.is_some_and(|at| now - at >= text.rest) {
             self.moved_at = None;
         }
         let want = if self.at_rest() {
             (scale, true)
         } else {
-            (step_of(scale), false)
+            (text.step_of(scale), false)
         };
         let served = self.served.is_some_and(|had| serves(had, want, scale));
         (!served).then_some(want)
     }
-}
-
-fn step_of(scale: f32) -> f32 {
-    STEP.powf((scale.ln() / STEP.ln()).round())
 }
 
 /// Whether pictures made for `had` do for `want`: a pan keeps the exact ones.
@@ -201,6 +254,7 @@ impl VnDrawingState {
             }
         }
         let started = Instant::now();
+        let zoom = self.text_zoom;
         let mut sight: Option<Vec<bool>> = None;
         self.unfinished = false;
         self.starved = false;
@@ -210,7 +264,7 @@ impl VnDrawingState {
             if !(scale > 0. && scale.is_finite()) {
                 continue;
             }
-            let Some(want) = world.zoom.follow(scale, world.offset, now) else {
+            let Some(want) = world.zoom.follow(scale, world.offset, &zoom, now) else {
                 continue;
             };
             let mut limited = self.crowded || self.glyphs.index.len() > SMALL_SET;
@@ -219,7 +273,13 @@ impl VnDrawingState {
             }
             let mut complete = true;
             let mut full = false;
-            for id in 0..self.glyphs.list.len() {
+            let budget = match zoom.is_fine() {
+                true => FINE_BUDGET,
+                false => FRAME_BUDGET,
+            };
+            let count = self.glyphs.list.len();
+            let first = std::mem::take(&mut self.glyphs.next).min(count);
+            for id in (first..count).chain(0..first) {
                 let glyph = self.glyphs.list[id];
                 if glyph.uses == 0
                     || glyph.key.view != view
@@ -231,8 +291,11 @@ impl VnDrawingState {
                     complete = false;
                     continue;
                 }
-                if glyph.made && (full || started.elapsed() >= FRAME_BUDGET) {
-                    self.unfinished |= !full;
+                if glyph.made && (full || started.elapsed() >= budget) {
+                    if !full && !self.unfinished {
+                        self.unfinished = true;
+                        self.glyphs.next = id;
+                    }
                     complete = false;
                     continue;
                 }
@@ -365,8 +428,9 @@ impl VnDrawingState {
         let key = self.glyphs.list[id as usize].key;
         let font_size = f32::from_bits(key.font_size);
         let ppem = font_size * want.0;
+        let fine = self.text_zoom.is_fine();
         let (scale, exact) = if (MIN_PPEM..=MAX_PPEM).contains(&ppem) {
-            want
+            (want.0, want.1 || fine)
         } else {
             (ppem.clamp(MIN_PPEM, MAX_PPEM) / font_size, false)
         };
@@ -394,7 +458,7 @@ impl VnDrawingState {
                 dilation: key.dilation,
             };
             let sigma = key.shadow.map(|sigma| f32::from_bits(sigma) * scale);
-            match atlas.hold(params, sigma, text) {
+            match atlas.hold(params, sigma, text, fine) {
                 Held::Tile(tile) => {
                     tiles[phase as usize] = tile;
                     *entry = atlas.entry(tile, info);
@@ -429,10 +493,17 @@ struct Tile {
     alloc: Option<AllocId>,
     origin: [u32; 2],
     size: [u32; 2],
+    planes: u32,
     offset: [i32; 2],
     uses: u32,
     /// When it was used last, for the ones nothing uses.
     freed_at: u64,
+}
+
+impl Tile {
+    fn texels(&self) -> u64 {
+        u64::from(self.size[0] * self.planes) * u64::from(self.size[1])
+    }
 }
 
 enum Held {
@@ -466,6 +537,8 @@ pub struct VnGlyphAtlas {
     index: FxHashMap<TileKey, u32>,
     free: Vec<u32>,
     clock: u64,
+    /// The texels of the pictures something shows.
+    used: u64,
 }
 
 impl std::fmt::Debug for VnGlyphAtlas {
@@ -504,7 +577,14 @@ impl VnGlyphAtlas {
             index: Default::default(),
             free: Vec::new(),
             clock: 0,
+            used: 0,
         }
+    }
+
+    /// The bytes of the pictures shown, of the texture, and those it may grow to.
+    pub fn usage(&self) -> [u64; 3] {
+        let rows = |rows: u32| u64::from(Self::WIDTH) * u64::from(rows);
+        [self.used, rows(self.height), rows(self.max_height)]
     }
 
     #[allow(missing_docs)]
@@ -552,6 +632,9 @@ impl VnGlyphAtlas {
             if let Some(tile) = self.tiles.get_mut(*tile as usize) {
                 tile.uses -= 1;
                 tile.freed_at = self.clock;
+                if tile.uses == 0 {
+                    self.used -= tile.texels();
+                }
             }
         }
     }
@@ -561,13 +644,18 @@ impl VnGlyphAtlas {
         glyph: RenderGlyphParams,
         sigma: Option<f32>,
         text: &WindowTextSystem,
+        passing: bool,
     ) -> Held {
         let key = TileKey {
             glyph,
             sigma_quarters: sigma.map(GlyphShadowParams::quantize_sigma),
         };
         if let Some(id) = self.index.get(&key) {
-            self.tiles[*id as usize].uses += 1;
+            let tile = &mut self.tiles[*id as usize];
+            tile.uses += 1;
+            if tile.uses == 1 {
+                self.used += tile.texels();
+            }
             return Held::Tile(*id);
         }
         let Some((size, offset, planes, bytes)) = rasterize(&key, text) else {
@@ -577,7 +665,7 @@ impl VnGlyphAtlas {
         if width * planes > Self::WIDTH || height > self.max_height {
             return Held::Not(Unfit::Large);
         }
-        let Some(alloc) = self.place(width * planes, height) else {
+        let Some(alloc) = self.place(width * planes, height, passing) else {
             return Held::Not(Unfit::Full);
         };
         let min = alloc.rectangle.min;
@@ -588,10 +676,12 @@ impl VnGlyphAtlas {
             alloc: Some(alloc.id),
             origin,
             size: [width, height],
+            planes,
             offset,
             uses: 1,
             freed_at: 0,
         };
+        self.used += tile.texels();
         let id = match self.free.pop() {
             Some(id) => {
                 self.tiles[id as usize] = tile;
@@ -606,11 +696,15 @@ impl VnGlyphAtlas {
         Held::Tile(id)
     }
 
-    fn place(&mut self, width: u32, height: u32) -> Option<etagere::Allocation> {
+    /// With `passing` pictures, few of which are wanted again, room is made before the atlas grows.
+    fn place(&mut self, width: u32, height: u32, passing: bool) -> Option<etagere::Allocation> {
         let wanted = size2(width as i32, height as i32);
         loop {
             if let Some(alloc) = self.allocator.allocate(wanted) {
                 return Some(alloc);
+            }
+            if passing && self.evict() {
+                continue;
             }
             if self.height < self.max_height {
                 self.height = (self.height * 2).min(self.max_height);
@@ -661,7 +755,8 @@ type Raster = (Size<DevicePixels>, [i32; 2], u32, Vec<u8>);
 
 /// One byte a texel. A colour glyph becomes four pictures side by side: red, green, blue, alpha.
 fn rasterize(key: &TileKey, text: &WindowTextSystem) -> Option<Raster> {
-    let bounds = text.raster_bounds(&key.glyph).ok()?;
+    // The system would keep the bounds of every size a zoom goes through.
+    let bounds = text.new_raster_bounds(&key.glyph).ok()?;
     if bounds.is_zero() {
         return None;
     }
@@ -794,6 +889,7 @@ mod tests {
                     opacity: 1.,
                     drawing,
                     glyphs: Arc::new(Mutex::new(VnGlyphAtlas::new(rows))),
+                    images: Default::default(),
                 },
                 text: WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(Squares(
                     NoopTextSystem,
@@ -832,7 +928,7 @@ mod tests {
             state.set_view(1, point(zoom, zoom), point(x, 20.));
             drop(state);
             self.frame();
-            self.now += REST;
+            self.now += self.painted.drawing.lock().text_zoom.rest;
             self.frame();
         }
 
@@ -889,6 +985,34 @@ mod tests {
         for zoom in [0.08, 4., 0.08] {
             shown.rest_at(zoom, 0.);
             assert!(shown.sizes().iter().all(|(_, exact)| *exact), "at {zoom}");
+        }
+    }
+
+    #[test]
+    fn fine_steps_follow_a_long_zoom_in_a_small_atlas() {
+        let mut shown = Shown::new(8192);
+        shown.show([0..60]);
+        let zoom = VnTextZoom {
+            step: 1.02,
+            rest: Duration::MAX,
+        };
+        shown.painted.drawing.lock().set_text_zoom(zoom);
+        for frame in 0..1000 {
+            let scale = 0.2 * 20f32.powf(frame as f32 / 1000.);
+            let mut state = shown.painted.drawing.lock();
+            state.set_view(1, point(scale, scale), Point::default());
+            drop(state);
+            shown.now += Duration::from_millis(6);
+            shown.frame();
+            let state = shown.painted.drawing.lock();
+            assert!(!state.worlds[1].zoom.at_rest() || frame == 0);
+            for glyph in state.glyphs.list.iter() {
+                let (made, _) = glyph.asked.unwrap();
+                let off = (made / (scale * 2.) - 1.).abs();
+                assert!(off <= zoom.unscaled(), "{made} for {scale}");
+            }
+            let [used, size, _] = state.text_usage();
+            assert!(used > 0 && size <= 2 << 20, "{used} of {size}");
         }
     }
 

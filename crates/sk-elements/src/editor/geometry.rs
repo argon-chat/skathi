@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use gpui::{
-    point, px, size, Bounds, Edges, Pixels, Point, SharedString, TransformationMatrix, WrappedLine,
+    point, px, size, Bounds, Edges, Pixels, Point, SharedString, VnDrawnTransform, WrappedLine,
 };
 
 use super::layout::LineIndex;
@@ -170,7 +170,7 @@ pub struct Geometry {
     pub(crate) lines: Vec<LineGeom>,
     pub(crate) index: LineIndex,
     pub(crate) bounds: Option<Bounds<Pixels>>,
-    pub(crate) transform: Option<(TransformationMatrix, f32)>,
+    pub(crate) transform: Option<(VnDrawnTransform, f32)>,
     pub(crate) line_height: Pixels,
     /// An average advance, for positions on lines not laid out.
     pub(crate) char_width: Pixels,
@@ -553,9 +553,10 @@ impl Geometry {
 
     /// A window point (pointer events, IME) into layout space, undoing a CSS transform.
     pub(crate) fn untransform(&self, p: Point<Pixels>) -> Option<Point<Pixels>> {
-        let Some((matrix, scale)) = self.transform else {
+        let Some((matrix, scale)) = &self.transform else {
             return Some(p);
         };
+        let (matrix, scale) = (matrix.get(), *scale);
         let inv = matrix.inverse()?;
         let d = inv.apply(point(
             px(f32::from(p.x) * scale),
@@ -566,9 +567,10 @@ impl Geometry {
     }
 
     pub(crate) fn transform_bounds(&self, b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let Some((matrix, scale)) = self.transform else {
+        let Some((matrix, scale)) = &self.transform else {
             return Some(b);
         };
+        let (matrix, scale) = (matrix.get(), *scale);
         matrix.inverse()?;
         let map = |p: Point<Pixels>| {
             let d = matrix.apply(point(

@@ -172,6 +172,11 @@ float4 sample_linear(Texture2D<float4> image, float2 uv) {
     __requirePrelude("constexpr sampler sk_atlas_sampler(mag_filter::linear, min_filter::linear);");
     __intrinsic_asm "$0.sample(sk_atlas_sampler, $1, level(0.0f))";
 }
+
+float4 sample_linear_level(Texture2D<float4> image, float2 uv, float at) {
+    __requirePrelude("constexpr sampler sk_level_sampler(mag_filter::linear, min_filter::linear, mip_filter::nearest);");
+    __intrinsic_asm "$0.sample(sk_level_sampler, $1, level($2))";
+}
 #endif
 
 float4 blend_color(float4 color, float coverage) {

@@ -124,10 +124,28 @@ Use [`anchor()`](/css/function-anchor/) in `top`, `right`, `bottom`, `left` and 
 
 The second argument is a fallback for when there is no anchor: `left: anchor(--selected left, 0px)`.
 
+## Stand by something in a picture
+
+An element that the [embedding program paints](/embedding/native-elements/) can name rectangles in its picture. Its children use them like any other anchor, and need no `anchor-name`:
+
+```css
+.rename {
+  position: absolute;
+  position-anchor: --title;
+  position-area: center;
+  position-scale: anchor;
+  width: anchor-size(width);
+  height: anchor-size(height);
+}
+```
+
+The box moves with the picture in the same frame, and disappears while its rectangle is outside of it. [`position-scale: anchor`](/css/position-scale/) lets it grow with the zoom, for a field that edits what is under it. Without it, the box keeps its size.
+
 ## Which element an anchor name finds
 
 - An anchor in the flow can be anywhere in the document. One that is `absolute` or `fixed`, or inside such an element, must come before the box.
 - The anchor cannot be the box's own containing block, the nearest ancestor with a `position` for an `absolute` box. Remove `position: relative` from the button, or use `position: fixed`.
+- A rectangle that the picture around the box names comes before any element.
 - When several elements have the name, the box takes its nearest ancestor with it, or else the last one in the document.
 - An element with `display: none` is no anchor. The box is then placed by its other properties.
 - Only the default anchor, the one in `position-anchor`, carries the box along when it scrolls. A box that reads another element by name in `anchor()` stays where that element was when the box appeared.

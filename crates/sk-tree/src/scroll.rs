@@ -330,6 +330,9 @@ impl ScrollBox {
                 note_moved(id);
             }
         }
+        if to != at {
+            window.want_frame();
+        }
         sk_runtime::frames::wake();
         true
     }
@@ -804,7 +807,12 @@ pub(crate) fn tick(window: &mut Window, cx: &mut App) -> bool {
     for id in &moved {
         note_moved(*id);
     }
-    !moved.is_empty() || GLIDES.with(|g| !g.borrow().is_empty())
+    !moved.is_empty() || gliding()
+}
+
+/// Whether some box moves on its own with the next frame too.
+pub(crate) fn gliding() -> bool {
+    GLIDES.with_borrow(|g| !g.is_empty())
 }
 
 fn note_moved(id: u32) {

@@ -972,6 +972,14 @@ impl TextSystem {
         }
     }
 
+    /// [`Self::raster_bounds`] for a caller that keeps what it makes of them.
+    pub(crate) fn new_raster_bounds(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<Bounds<DevicePixels>> {
+        self.platform_text_system.glyph_raster_bounds(params)
+    }
+
     pub(crate) fn rasterize_glyph_with_bounds(
         &self,
         params: &RenderGlyphParams,

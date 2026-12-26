@@ -10,6 +10,11 @@ declare namespace SkathiElements {
     /** The drag was given up, and the nodes went back. */
     cancelled: boolean;
   };
+  /** The user wants another title for a node. The anchor `--title` is on the one it has. */
+  export type Rename = {
+    id: number;
+    title: string;
+  };
   export type Shown = {
     scale: number;
     x: number;
@@ -19,6 +24,7 @@ declare namespace SkathiElements {
     "node-graph": {
       select: number[];
       move: Moved;
+      rename: Rename;
       view: Shown;
     };
   }

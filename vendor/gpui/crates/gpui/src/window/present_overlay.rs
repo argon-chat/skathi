@@ -45,6 +45,7 @@ pub(super) fn present_alone(window: AnyWindowHandle, cx: &mut crate::AsyncApp) {
         .update(cx, |_, window, _| {
             window.vn_paint_present_overlay(true);
             window.vn_submit();
+            window.vn_finish_drawings();
         })
         .with_context(|| format!("presenting the overlay of window {:?}", window.window_id()))
         .log_err();

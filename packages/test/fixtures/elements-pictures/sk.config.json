@@ -1,0 +1,13 @@
+{
+  "$comment": "Text a program zooms, and images it makes, changes and gives up.",
+
+  "name": "sk-test-elements-pictures",
+
+  "window": {
+    "title": "Skathi — element pictures (fixture)",
+    "width": 600,
+    "height": 300,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

@@ -92,6 +92,9 @@ pub(crate) struct Composed {
     /// there (0 until it was): the refresh a swap chain's statistics put the frame's presents on.
     /// `None` too where that refresh may stand for more than one frame.
     pub(crate) synced: Option<i64>,
+    /// DWM showed something on the display since the frame before this one, in a frame it noted
+    /// nothing of that started at this time at the latest.
+    pub(crate) unsure: Option<i64>,
 }
 
 /// What DWM did for a display lately.
@@ -203,6 +206,61 @@ fn shown(stats: &COMPOSITION_TARGET_STATS, target: i64) -> Option<(i64, bool)> {
     Some((at - refreshes.max(1) * refresh, false))
 }
 
+/// Frames DWM noted no present of, since the last one it did: each its start and `synced`.
+#[derive(Default)]
+struct Unnoted {
+    frames: Vec<(i64, Option<i64>)>,
+    /// The display's present and refresh counts at the last frame noted.
+    before: Option<(u32, u32)>,
+}
+
+impl Unnoted {
+    fn add(&mut self, start: i64, synced: Option<i64>, own: &COMPOSITION_TARGET_STATS) {
+        let last = &own.presentedStats;
+        self.before
+            .get_or_insert((last.presentCount, last.refreshCount));
+        self.frames.push((start, synced));
+    }
+
+    /// The frames as shown, by the next one noted (`next`, presented as `stats` says). On a display
+    /// out of step with the primary one DWM can present a frame once its record is closed. The
+    /// display's counts then skip exactly its present and its refresh. Where they skip something
+    /// else, `next` says so; where nothing, the frames were for a display on which nothing changed.
+    fn settle(&mut self, next: &mut Composed, stats: &COMPOSITION_TARGET_STATS) -> Vec<Composed> {
+        let frames = std::mem::take(&mut self.frames);
+        let last = &stats.presentedStats;
+        let counts = (last.presentCount, last.refreshCount);
+        let Some(before) = self.before.replace(counts) else {
+            return Vec::new();
+        };
+        let presents = counts.0.wrapping_sub(before.0);
+        let refreshes = counts.1.wrapping_sub(before.1);
+        let ahead = frames.len();
+        if presents <= 1 {
+            return Vec::new();
+        }
+        if presents as usize != ahead + 1 || refreshes != presents {
+            let latest = frames.last().map(|f| f.0);
+            next.unsure = Some(latest.unwrap_or(next.start - next.refresh));
+            return Vec::new();
+        }
+        let due = last.time as i64;
+        // Late itself, it was taken for shown on a refresh the counts are not of.
+        let on_time = next
+            .shown
+            .is_some_and(|at| (at - due).abs() < next.refresh / 2);
+        let composed = |(i, (start, synced))| Composed {
+            start,
+            presented: start + (next.presented - next.start),
+            shown: next.shown.map(|_| due - (ahead - i) as i64 * next.refresh),
+            timed: next.timed && on_time,
+            synced,
+            ..*next
+        };
+        frames.into_iter().enumerate().map(composed).collect()
+    }
+}
+
 /// The display a window is on, and the primary one.
 #[derive(Default)]
 pub(crate) struct WindowDisplay {
@@ -233,6 +291,7 @@ impl WindowDisplay {
         let (mut any, mut found, mut found_primary) = (false, false, false);
         let mut frames = DisplayFrames::default();
         let mut last_synced = 0;
+        let mut unnoted = Unnoted::default();
         let first = since.saturating_sub(EARLIER);
         for id in first.max(last.saturating_sub(LOOKBACK))..=last {
             let mut stats = COMPOSITION_FRAME_STATS::default();
@@ -271,25 +330,31 @@ impl WindowDisplay {
             if own.presentedStats.time != 0 && refresh > 0 {
                 frames.clock = Some((own.presentedStats.time as i64, refresh));
             }
-            if own.presentTime != 0 {
-                let shown_at = shown(&own, stats.targetTime as i64);
-                let synced = primary.filter(|p| p.presentTime != 0).and_then(|p| {
-                    let raw = p.completedStats.time as i64;
-                    let alone = raw == 0
-                        || raw != last_synced
-                            && p.completedStats.presentCount == p.presentedStats.presentCount;
-                    last_synced = raw;
-                    alone.then_some(raw)
-                });
-                frames.composed.push(Composed {
-                    start: stats.startTime as i64,
-                    presented: own.presentTime as i64,
-                    shown: shown_at.map(|(at, _)| at),
-                    timed: shown_at.is_some_and(|(_, timed)| timed),
-                    refresh: refresh.max(1),
-                    synced,
-                });
+            let synced = primary.filter(|p| p.presentTime != 0).and_then(|p| {
+                let raw = p.completedStats.time as i64;
+                let alone = raw == 0
+                    || raw != last_synced
+                        && p.completedStats.presentCount == p.presentedStats.presentCount;
+                last_synced = raw;
+                alone.then_some(raw)
+            });
+            let start = stats.startTime as i64;
+            if own.presentTime == 0 {
+                unnoted.add(start, synced, &own);
+                continue;
             }
+            let shown_at = shown(&own, stats.targetTime as i64);
+            let mut noted = Composed {
+                start,
+                presented: own.presentTime as i64,
+                shown: shown_at.map(|(at, _)| at),
+                timed: shown_at.is_some_and(|(_, timed)| timed),
+                refresh: refresh.max(1),
+                synced,
+                unsure: None,
+            };
+            frames.composed.extend(unnoted.settle(&mut noted, &own));
+            frames.composed.push(noted);
         }
         self.own.absent = any && !found;
         self.primary.absent = any && !found_primary;
@@ -366,6 +431,72 @@ mod tests {
             assert!(!lost.due(monitor, 5_999, 1_000));
             assert!(lost.due(monitor, 6_000, 1_000));
         }
+    }
+
+    fn counted(present: u32, refresh: u32, time: u64) -> COMPOSITION_TARGET_STATS {
+        COMPOSITION_TARGET_STATS {
+            presentedStats: COMPOSITION_STATS {
+                presentCount: present,
+                refreshCount: refresh,
+                time,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// What a frame that started at 12 000 and was shown at `shown` settles after unnoted frames
+    /// with these starts, and how it is `unsure`.
+    fn settled(
+        starts: &[i64],
+        shown: i64,
+        after: COMPOSITION_TARGET_STATS,
+    ) -> (Vec<(i64, Option<i64>, bool)>, Option<i64>) {
+        let mut next = Composed {
+            start: 12_000,
+            presented: 12_200,
+            shown: Some(shown),
+            timed: true,
+            refresh: 1_000,
+            synced: None,
+            unsure: None,
+        };
+        let mut unnoted = Unnoted {
+            before: Some((7, 90)),
+            ..Default::default()
+        };
+        for start in starts {
+            unnoted.add(*start, None, &counted(7, 90, 11_400));
+        }
+        let frames = unnoted.settle(&mut next, &after);
+        let frames = frames.iter().map(|f| (f.start, f.shown, f.timed));
+        (frames.collect(), next.unsure)
+    }
+
+    #[test]
+    fn a_frame_presented_after_its_record_closed_is_shown_between_its_neighbours() {
+        let (frames, unsure) = settled(&[11_000], 13_400, counted(9, 92, 13_400));
+        assert_eq!(frames, [(11_000, Some(12_400), true)]);
+        assert_eq!(unsure, None);
+        // Nothing changed on the display while it was composed.
+        let none = settled(&[11_000], 13_400, counted(8, 92, 13_400));
+        assert_eq!(none, (Vec::new(), None));
+    }
+
+    #[test]
+    fn a_frame_before_a_late_one_is_estimated_on_the_refresh_the_counts_give() {
+        let (frames, _) = settled(&[11_000], 14_400, counted(9, 92, 13_400));
+        assert_eq!(frames, [(11_000, Some(12_400), false)]);
+    }
+
+    #[test]
+    fn a_frame_after_a_present_nothing_places_is_unsure() {
+        // One of the two was presented, and nothing tells which.
+        let two = settled(&[10_000, 11_000], 13_400, counted(9, 93, 13_400));
+        assert_eq!(two, (Vec::new(), Some(11_000)));
+        // DWM has no record at all of the frame between.
+        let gone = settled(&[], 13_400, counted(9, 92, 13_400));
+        assert_eq!(gone, (Vec::new(), Some(11_000)));
     }
 
     #[test]

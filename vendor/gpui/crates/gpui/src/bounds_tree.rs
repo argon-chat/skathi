@@ -84,6 +84,8 @@ pub(crate) struct BoundsTree {
     /// The bounds and key of a stored bounds with the greatest key, which answers
     /// any query that intersects it without searching.
     max_leaf: Option<(NodeBounds, Key)>,
+    /// vue-native fork: no ordering is less ([`Self::vn_raise`]).
+    vn_floor: u32,
     /// Reusable stack of the internal pages and slots visited while inserting.
     insert_path: Vec<PathStep>,
     /// Reusable stack of internal page indices and their max keys for searching.
@@ -742,8 +744,20 @@ impl BoundsTree {
         }
         self.scene_bounds = None;
         self.max_leaf = None;
+        self.vn_floor = 0;
         self.insert_path.clear();
         self.search_stack.clear();
+    }
+
+    /// vue-native fork: the greatest ordering given out or left out so far.
+    pub(crate) fn vn_top_order(&self) -> u32 {
+        let top = self.max_leaf.as_ref().map_or(0, |(_, key)| key.ordering());
+        top.max(self.vn_floor.saturating_sub(1))
+    }
+
+    /// vue-native fork: gives what is inserted from here on orderings from `floor` up.
+    pub(crate) fn vn_raise(&mut self, floor: u32) {
+        self.vn_floor = self.vn_floor.max(floor);
     }
 
     /// Inserts bounds of the given kind into the tree and returns its assigned
@@ -767,7 +781,8 @@ impl BoundsTree {
                 max_key.ordering()
             }
             Some((max_key, _)) => max_key.ordering() + 1,
-        };
+        }
+        .max(self.vn_floor);
         let key = Key::new(ordering, kind);
 
         // Any query intersecting the new bounds would also intersect the winner,

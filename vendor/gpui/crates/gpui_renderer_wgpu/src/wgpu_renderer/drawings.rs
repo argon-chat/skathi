@@ -2,9 +2,10 @@
 
 use super::*;
 use gpui::{
-    VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VN_DRAWING_VIEWS, VnDrawView, VnDrawing, VnGlyphAtlas,
-    VnKept, VnPaintedDrawing,
+    VN_DRAWING_COPIED, VN_DRAWING_SLOTS, VN_DRAWING_VIEWS, VnDrawTexture, VnDrawView, VnDrawing,
+    VnGlyphAtlas, VnImagePages, VnKept, VnPaintedDrawing,
 };
+use parking_lot::Mutex;
 use std::sync::Weak;
 use wgpu::util::DeviceExt as _;
 
@@ -86,6 +87,11 @@ struct Atlas {
     synced: u64,
 }
 
+struct Image {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
 struct Shared {
     data_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -98,6 +104,10 @@ struct Shared {
 pub(super) struct Drawings {
     copies: FxHashMap<u64, Copied>,
     atlas: Option<Atlas>,
+    images: FxHashMap<u64, Image>,
+    images_synced: u64,
+    /// Whose textures `images` are.
+    image_pages: Weak<Mutex<VnImagePages>>,
     shared: Option<Shared>,
     /// The frame's drawings, by their place in the scene; `None` for one that is not copied yet.
     painted: Vec<Option<Painted>>,
@@ -229,6 +239,84 @@ impl Drawings {
         }
         atlas.view.clone()
     }
+
+    /// Lets go of the textures no image is in any more.
+    fn purge_images(&mut self) {
+        if self.images.is_empty() {
+            return;
+        }
+        let pages = self.image_pages.upgrade();
+        let live: Vec<u64> = pages.map_or(Vec::new(), |pages| {
+            pages.lock().pages().map(|page| page.id).collect()
+        });
+        self.images.retain(|id, _| live.contains(id));
+    }
+
+    fn meet_images(&mut self, pages: &Arc<Mutex<VnImagePages>>) {
+        if self.image_pages.as_ptr() != Arc::as_ptr(pages) {
+            self.image_pages = Arc::downgrade(pages);
+            self.images.clear();
+            self.images_synced = 0;
+        }
+    }
+
+    /// Copies what this frame has to of the images.
+    fn sync_images(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pages: &Arc<Mutex<VnImagePages>>,
+    ) {
+        let mut own = pages.lock();
+        for page in own.pages() {
+            self.images.entry(page.id).or_insert_with(|| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("vn_drawing_images"),
+                    size: wgpu::Extent3d {
+                        width: page.width,
+                        height: page.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: page.levels,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                let view = texture.create_view(&Default::default());
+                Image { texture, view }
+            });
+        }
+        let images = &self.images;
+        own.take_changes(|rows| {
+            let Some(image) = images.get(&rows.page) else {
+                return Ok(());
+            };
+            let [x, y, width, height] = rows.rect;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &image.texture,
+                    mip_level: rows.level,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rows.bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(rows.pitch),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            Ok::<_, std::convert::Infallible>(())
+        });
+    }
 }
 
 impl WgpuRendererCore {
@@ -242,6 +330,7 @@ impl WgpuRendererCore {
             copy.idle += 1;
             copy.idle < IDLE_FRAMES && copy.drawing.strong_count() > 0
         });
+        drawings.purge_images();
         if scene.vn_drawings.is_empty() {
             if !drawings.copies.is_empty() {
                 self.drawings = drawings;
@@ -249,8 +338,18 @@ impl WgpuRendererCore {
             return;
         }
         if self.vn_drawing_pipeline().is_none() {
+            for painted in &scene.vn_drawings {
+                painted.drawing.lock().give_up();
+            }
             return;
         }
+        for painted in &scene.vn_drawings {
+            drawings.meet_images(&painted.images);
+            let synced = &mut drawings.images_synced;
+            painted.drawing.lock().follow_pictures(painted, synced);
+        }
+        let (device, queue) = (&*self.resources.device, &*self.resources.queue);
+        drawings.sync_images(device, queue, &scene.vn_drawings[0].images);
         for painted in &scene.vn_drawings {
             let ready = self
                 .sync_drawing(&mut drawings, painted)
@@ -360,9 +459,16 @@ impl WgpuRendererCore {
         let runs = (state.runs.iter())
             .map(|run| {
                 // A slot without an image is never read, so the glyphs fill it.
-                let images = run.images.map(|id| {
-                    id.and_then(|id| self.atlas.get_texture_info(id))
-                        .map_or_else(|| glyphs.clone(), |info| info.view)
+                let images = run.images.map(|texture| {
+                    let view = texture.and_then(|texture| match texture {
+                        VnDrawTexture::Atlas(id) => {
+                            self.atlas.get_texture_info(id).map(|info| info.view)
+                        }
+                        VnDrawTexture::Page(id) => {
+                            drawings.images.get(&id).map(|image| image.view.clone())
+                        }
+                    });
+                    view.unwrap_or_else(|| glyphs.clone())
                 });
                 let texture = |binding, view| wgpu::BindGroupEntry {
                     binding,

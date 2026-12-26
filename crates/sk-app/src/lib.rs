@@ -605,6 +605,7 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
         window.refresh();
     } else if background::pumped_once() && (window::cloaked() || window::occluded()) {
         window::declined(window, cx);
+        window.rest_frames();
         idle::rearm_paced(window, pump_frame, Some(idle::CLOAKED_INTERVAL));
         return;
     }
@@ -632,11 +633,14 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     if devtools::busy() {
         idle::note_moved();
     }
-    idle::rearm(
+    let every_refresh = idle::rearm(
         window,
         pump_frame,
         window::app_focused(cx) || quiet::never_focus(),
     );
+    if every_refresh {
+        popout::want_frames(cx);
+    }
     perf::pump_done();
     // Observers run after layout and before paint, so this draws ahead of gpui's draw. After
     // `pump_done` so that draw stays in gpui's bucket of the frame trace. Container queries settle
@@ -768,6 +772,9 @@ pub(crate) fn after_wave(window: &mut Window, cx: &mut App) {
     // A hidden page paints no animation. Playing media asks for a draw only via `media_moved`.
     let animating = sk_tree::animating() && !window::page_hidden();
     let moving = animating || media_moved;
+    if animating || sk_tree::moves_on() && !window::page_hidden() {
+        idle::note_moves_on();
+    }
     if flush == sk_tree::Flush::DrawnBySync {
         // A forced layout already drew this tree; with no newer work the notify below is skipped.
         sk_tree::perf::note_sync_tail(!moving);

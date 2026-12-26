@@ -280,7 +280,7 @@ impl Element for TextElement {
 
         let (scroll_top, selection_range, cursor, content_height) =
             self.state.update(cx, |state, _| {
-                state.set_input_transform(window.element_transform(), window.scale_factor());
+                state.set_input_transform(window);
                 state.set_layout(
                     bounds,
                     shaped,
@@ -365,7 +365,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.state.update(cx, |state, _| {
-            state.set_input_transform(window.element_transform(), window.scale_factor());
+            state.set_input_transform(window);
             state.focus_handle()
         });
         window.handle_input(

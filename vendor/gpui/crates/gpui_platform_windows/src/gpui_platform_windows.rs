@@ -15,6 +15,7 @@ mod frame_pacing;
 mod haptics;
 mod keyboard;
 mod mouse;
+mod occlusion;
 #[doc(hidden)]
 pub mod pause;
 mod pen;
@@ -48,6 +49,7 @@ pub(crate) use wrapper::*;
 
 pub use device_loss::{DeviceLoss, install_device_loss_observer};
 pub use frame_pacing::{pace_frames, pace_frames_from_frame, wake_frames};
+pub use occlusion::{window_covered, window_unseen};
 mod composed_frames;
 pub mod device_loss;
 mod directx12;

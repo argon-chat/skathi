@@ -344,9 +344,7 @@ pub struct MetalRenderer {
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "test-support"))]
     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
-    /// vue-native: presents made while present feedback was wanted.
-    presents: u64,
-    /// vue-native: those whose outcome has not been reported yet.
+    /// vue-native: presents whose outcome has not been reported yet.
     presented: Arc<Mutex<presented::Presents>>,
     errors: Arc<CommandErrors>,
     recoveries: [Option<std::time::Instant>; 2],
@@ -615,7 +613,6 @@ impl MetalRenderer {
             core_video_texture_cache,
             #[cfg(any(test, feature = "test-support"))]
             headless_render_target: None,
-            presents: 0,
             presented: Arc::default(),
             errors,
             recoveries: [None; 2],
@@ -1181,22 +1178,20 @@ impl MetalRenderer {
         command: &ProtocolObject<dyn MTLCommandBuffer>,
         target: u64,
     ) {
-        use gpui::present_feedback::{present_feedback_wanted, present_listener};
-        let listener = present_listener().filter(|_| present_feedback_wanted());
+        let wanted = gpui::present_feedback::present_feedback_wanted();
+        let present = gpui::present_feedback::next_present();
         {
             let mut presented = self.presented.lock();
             presented.presenting(target, self.refresh_ns);
-            if listener.is_some() {
-                self.presents += 1;
-                presented.queued(self.presents, target);
+            if wanted {
+                presented.queued(present, target);
             }
         }
-        let Some(listener) = listener else {
+        if !wanted {
             return;
-        };
+        }
         let window = ptr::from_ref(layer) as u64;
-        let present = self.presents;
-        listener.queued(window, present);
+        gpui::present_feedback::present_queued(window, present, host_ns(current_media_time()));
         let presented = self.presented.clone();
         type Shown = ptr::NonNull<ProtocolObject<dyn MTLDrawable>>;
         let handler = RcBlock::new(move |shown: Shown| {
@@ -2308,25 +2303,34 @@ impl MetalRenderer {
     }
 }
 
+impl Drop for MetalRenderer {
+    fn drop(&mut self) {
+        if let Some(layer) = self.layer.as_deref() {
+            // Another layer can take the address, and handlers of this one can still run.
+            let _reporting = gpui::present_feedback::reporting();
+            gpui::present_feedback::presents_ended(ptr::from_ref(layer) as u64);
+        }
+    }
+}
+
 /// vue-native: hands the listener what `presented` can settle now, and schedules the next settle
 /// for what it holds back.
 fn report_outcomes(presented: &Arc<Mutex<presented::Presents>>, window: u64) {
-    let Some(listener) = gpui::present_feedback::present_listener() else {
-        return;
-    };
     let now = host_ns(current_media_time());
     // Held while reporting, so handlers and timers on different threads report in present order.
+    let reporting = gpui::present_feedback::reporting();
     let mut log = presented.lock();
     for (present, outcome, timeless) in log.settle(now) {
         if timeless {
             log::debug!("present {present} had no presentedTime: {outcome:?}");
         }
-        listener.resolved(window, present, outcome);
+        gpui::present_feedback::present_resolved(window, present, outcome);
     }
     let Some(at) = log.wake_at() else {
         return;
     };
     drop(log);
+    drop(reporting);
     let presented = presented.clone();
     let queue = dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::Priority(
         dispatch2::DispatchQueueGlobalPriority::High,
@@ -3131,7 +3135,7 @@ mod tests {
     #[test]
     #[ignore = "installs the process-wide Metal shader set, run on its own"]
     fn metal_drawings_match_the_page() -> Result<()> {
-        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        use gpui::shader_fixture::drawing::{check_largest, check_strokes, frame, pairs, strokes};
         let bytes = std::fs::read(gpui::shader_fixture::generated("macos.skrs"))
             .context("reading macos.skrs")?;
         gpui::set_render_shaders(gpui::RenderShaderSet::for_host(bytes)?)?;
@@ -3150,7 +3154,11 @@ mod tests {
             pair.check(page.as_raw(), drawing.as_raw())?;
         }
         let scene = strokes(renderer.sprite_atlas.as_ref())?;
-        check_strokes(renderer.render_scene_to_image(&scene, frame())?.as_raw())
+        check_strokes(renderer.render_scene_to_image(&scene, frame())?.as_raw())?;
+        let atlas = renderer.sprite_atlas.clone();
+        check_largest(atlas.as_ref(), |scene| {
+            Ok(renderer.render_scene_to_image(scene, frame())?.into_raw())
+        })
     }
 
     #[cfg(target_os = "macos")]

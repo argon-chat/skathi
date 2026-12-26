@@ -293,6 +293,31 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_in_a_group_is_hidden_with_its_follower() {
+        let area = crate::ContentMask::rect(Bounds::new(
+            point(ScaledPixels(0.), ScaledPixels(0.)),
+            size(ScaledPixels(20.), ScaledPixels(20.)),
+        ));
+        for shown in [true, false] {
+            let mut scene = Scene::default();
+            scene.vn_begin_follower(7, area.clone(), shown);
+            scene.vn_push_isolation(crate::VnIsolation {
+                geometry: std::sync::Arc::new(crate::VnClipGeometry::rect(area.bounds)),
+                color_filter: None,
+                text_paint: None,
+                content_mask: area.clone(),
+                capture: None,
+                opacity: None,
+            });
+            scene.vn_insert_underlay(underlay(0., 1, true));
+            scene.vn_pop_isolation();
+            scene.vn_end_follower();
+            let clips: Vec<_> = scene.vn_underlays.iter().map(|u| u.clip).collect();
+            assert_eq!(clips, vec![area.bounds; usize::from(shown)]);
+        }
+    }
+
+    #[test]
     fn a_group_reads_the_root_only_for_its_own_backdrop() {
         let area = Bounds::new(
             point(ScaledPixels(0.), ScaledPixels(0.)),

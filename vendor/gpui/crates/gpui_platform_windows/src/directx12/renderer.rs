@@ -1111,6 +1111,12 @@ impl Renderer {
                     }
                     return Ok(false);
                 }
+                if !self.latency_ready {
+                    log::debug!(
+                        "the compositor took no frame of {:?} in {timeout} ms",
+                        self.hwnd
+                    );
+                }
                 // On timeout (an occluded or stalled compositor) present anyway,
                 // as before; the queue then holds one frame more until it drains.
             }
@@ -1469,10 +1475,14 @@ impl Renderer {
                     let state = painted.drawing.lock();
                     (state.runs.iter())
                         .flat_map(|run| run.images.into_iter().flatten())
+                        .filter_map(|texture| match texture {
+                            VnDrawTexture::Atlas(id) => Some(id),
+                            VnDrawTexture::Page(_) => None,
+                        })
                         .collect::<Vec<_>>()
                 })),
         )?;
-        self.drawings.begin_frame();
+        self.drawings.begin_frame(scene.vn_drawings.is_empty());
         let atlas_time = atlas_started
             .map(|started| started.elapsed())
             .unwrap_or_default();
@@ -2276,7 +2286,7 @@ impl Descriptors {
                 Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                     Texture2D: D3D12_TEX2D_SRV {
                         MostDetailedMip: 0,
-                        MipLevels: 1,
+                        MipLevels: u32::MAX,
                         PlaneSlice: 0,
                         ResourceMinLODClamp: 0.0,
                     },
@@ -5385,7 +5395,7 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires a D3D12 adapter and the renderer shader artifacts"]
     fn native_drawings_match_the_page_and_outlive_their_device() -> Result<()> {
-        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        use gpui::shader_fixture::drawing::{check_largest, check_strokes, frame, pairs, strokes};
         let appearance = WindowBackgroundAppearance::Transparent;
         let (width, height) = (frame().width.0 as u32, frame().height.0 as u32);
         let mut renderer = offscreen(width, height)?;
@@ -5397,6 +5407,10 @@ mod tests {
         let scene = strokes(renderer.atlas.as_ref())?;
         let first = renderer.render_to_image(&scene, appearance)?;
         check_strokes(first.as_raw())?;
+        let atlas = renderer.atlas.clone();
+        check_largest(atlas.as_ref(), |scene| {
+            Ok(renderer.render_to_image(scene, appearance)?.into_raw())
+        })?;
         let mut again = offscreen(width, height)?;
         assert_eq!(again.render_to_image(&scene, appearance)?, first);
         Ok(())

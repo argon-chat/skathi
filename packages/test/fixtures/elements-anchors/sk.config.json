@@ -1,0 +1,13 @@
+{
+  "$comment": "Children of a program's element that stand by rectangles of its picture.",
+
+  "name": "sk-test-elements-anchors",
+
+  "window": {
+    "title": "Skathi — elements-anchors (fixture)",
+    "width": 900,
+    "height": 560,
+    "titleBarStyle": "hidden",
+    "titleBarFallback": false
+  }
+}

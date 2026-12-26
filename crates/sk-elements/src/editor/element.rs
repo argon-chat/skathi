@@ -1073,7 +1073,7 @@ impl EditorElement {
         g.revision = Some(revision);
         g.head = Some(selection.head);
         g.bounds = Some(bounds);
-        g.transform = Some((window.element_transform(), window.scale_factor()));
+        g.transform = Some((window.vn_drawn_transform(), window.scale_factor()));
         g.line_height = layout.inputs.base_lh;
         g.char_width = layout.inputs.char_width;
         g.text_left = gutter_w;

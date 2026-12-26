@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::boxes::{Placed, Texts};
+use super::images::{Drawn, ImageFilter};
 use super::kept::{Kept, Part, PartKey, Reads, Source, Value, View};
 use super::looks::StyledBox;
 use super::{Rect, Token};
@@ -64,10 +65,10 @@ pub struct Shadow {
 }
 
 #[derive(Clone)]
-struct State {
+pub(super) struct State {
     origin: Point<f32>,
     scale: f32,
-    alpha: f32,
+    pub(super) alpha: f32,
     /// `None` is the colour the element inherits.
     fill: Option<Background>,
     stroke: Option<Hsla>,
@@ -81,7 +82,8 @@ struct State {
     italic: Option<bool>,
     align: Align,
     baseline: Baseline,
-    scope: VnScope,
+    pub(super) filter: ImageFilter,
+    pub(super) scope: VnScope,
 }
 
 impl Default for State {
@@ -102,6 +104,7 @@ impl Default for State {
             italic: None,
             align: Align::Left,
             baseline: Baseline::Alphabetic,
+            filter: ImageFilter::Smooth,
             scope: VnScope::default(),
         }
     }
@@ -115,7 +118,7 @@ impl State {
         )
     }
 
-    fn rect(&self, rect: Rect) -> Bounds<Pixels> {
+    pub(super) fn rect(&self, rect: Rect) -> Bounds<Pixels> {
         let origin = self.map(point(rect.x, rect.y));
         Rect::new(
             origin.x,
@@ -192,6 +195,7 @@ impl Op {
             }
             Op::Line(from, to, _) => is_finite_point(from) && is_finite_point(to),
             Op::Wire(points, _) => points.iter().all(is_finite_point),
+            Op::Image(image) => image.is_finite(),
             Op::Text(line, origin, _) => {
                 is_finite_point(&origin.map(f32::from)) && f32::from(line.width).is_finite()
             }
@@ -206,6 +210,7 @@ pub(super) enum Op {
     Shadow(Bounds<Pixels>, Corners<Pixels>, BoxShadow),
     Line(Point<f32>, Point<f32>, VnStroke),
     Wire([Point<f32>; 4], VnStroke),
+    Image(Drawn),
     /// The top left of the line's box.
     Text(Box<ShapedLine>, Point<Pixels>, f32),
 }
@@ -219,13 +224,17 @@ pub struct Canvas<'a> {
     pub(super) el: &'a mut Kept,
     pub(super) window: &'a mut Window,
     pub(super) app: &'a mut App,
-    world: u32,
-    state: State,
+    pub(super) world: u32,
+    pub(super) state: State,
     saved: Vec<State>,
     path: Vec<Figure>,
     out: VnPartPaint,
     reads: Reads,
+    /// The part being recorded.
+    pub(super) part: Option<u32>,
     in_part: bool,
+    /// The anchors recorded in it, or outside any part.
+    pub(super) anchors: Vec<SharedString>,
     order: Vec<u32>,
     seen: HashSet<PartKey>,
     loose: usize,
@@ -250,7 +259,9 @@ impl<'a> Canvas<'a> {
             path: Vec::new(),
             out: VnPartPaint::default(),
             reads: Reads::default(),
+            part: None,
             in_part: false,
+            anchors: Vec::new(),
             order: Vec::new(),
             seen: HashSet::new(),
             loose: 0,
@@ -377,10 +388,15 @@ impl<'a> Canvas<'a> {
         let outside = std::mem::take(&mut self.reads);
         self.world = part.world;
         self.in_part = true;
+        self.part = Some(part.index);
+        self.el.anchors.forget(&mut part.anchors, self.part);
+        let outside_anchors = std::mem::take(&mut self.anchors);
         let outside_texts = self.texts.replace(std::mem::take(&mut part.texts));
         self.apart(paint);
         part.texts = std::mem::replace(&mut self.texts, outside_texts).into_shaped();
         self.in_part = false;
+        self.part = None;
+        part.anchors = std::mem::replace(&mut self.anchors, outside_anchors);
         let reads = std::mem::replace(&mut self.reads, outside);
         self.el.store(part, &mut self.out, reads);
     }
@@ -418,8 +434,10 @@ impl<'a> Canvas<'a> {
             seen,
             loose,
             reads,
+            anchors,
             ..
         } = self;
+        el.anchors.keep(anchors);
         el.drawing.lock().set_order(&order);
         let mut gone = el.loose.split_off(loose);
         let keys: Vec<PartKey> = match el.parts.len() == seen.len() {
@@ -888,7 +906,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn emit(&mut self, op: Op) {
+    pub(super) fn emit(&mut self, op: Op) {
         let scope = self.state.scope;
         if !op.is_finite() || !is_finite_scope(&scope) {
             return self.say_not_finite();
@@ -902,7 +920,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn say_not_finite(&self) {
+    pub(super) fn say_not_finite(&self) {
         self.el.advise(
             "not-finite",
             "something was given a coordinate or a size that is not a finite number: it is not \
@@ -935,6 +953,7 @@ impl<'a> Canvas<'a> {
             }
             Op::Line(from, to, stroke) => return out.line(*from, *to, &stroked(stroke)),
             Op::Wire(points, stroke) => return out.wire(*points, &stroked(stroke)),
+            Op::Image(image) => return image.paint(out, alpha),
             Op::Shadow(..) | Op::Text(..) => {}
         }
         let scale = self.window.scale_factor();
@@ -1250,9 +1269,10 @@ fn dashes(pieces: &[Piece], dash: &[f64], offset: f64) -> Option<Vec<Vec<Piece>>
 }
 
 impl Kept {
-    pub fn move_part(&self, key: &PartKey, offset: Point<f32>) {
+    pub fn move_part(&mut self, key: &PartKey, offset: Point<f32>) {
         if let Some(part) = self.parts.get(key) {
             self.drawing.lock().move_part(part.index, offset);
+            self.anchors.move_part(part.index, offset);
         }
     }
 

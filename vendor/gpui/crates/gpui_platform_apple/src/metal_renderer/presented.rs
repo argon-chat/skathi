@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use gpui::present_feedback::PresentOutcome;
+use gpui::present_feedback::{EstimateReason, PresentOutcome, PresentTiming};
 
 /// How long a drawable without a time waits for the next present's handler, after that present's
 /// target, before it is taken as shown.
@@ -122,15 +122,15 @@ impl Presents {
             }
             let estimated = PresentOutcome::Displayed {
                 at_ns: p.target.max(p.completed.unwrap_or_default()),
-                refresh_ns: 0,
-                exact: false,
+                refresh_ns: r,
+                timing: PresentTiming::Estimated(EstimateReason::NoStatistics),
             };
             let outcome = match p.heard {
                 _ if p.failed => PresentOutcome::Discarded,
                 Some(at) if at > 0 => PresentOutcome::Displayed {
                     at_ns: at,
-                    refresh_ns: 0,
-                    exact: true,
+                    refresh_ns: r,
+                    timing: PresentTiming::Exact,
                 },
                 _ if p.next.is_some_and(|next| next < p.target + r / 2) => {
                     PresentOutcome::Discarded
@@ -154,11 +154,13 @@ impl Presents {
                 },
             };
             let due = match outcome {
-                PresentOutcome::Displayed { at_ns, exact, .. } if !exact => at_ns,
+                PresentOutcome::Displayed { at_ns, timing, .. } if !timing.is_exact() => at_ns,
                 _ => 0,
             };
             if let PresentOutcome::Displayed {
-                at_ns, exact: true, ..
+                at_ns,
+                timing: PresentTiming::Exact,
+                ..
             } = outcome
             {
                 self.shown = Some(at_ns);
@@ -229,8 +231,11 @@ mod tests {
     fn shown(at_ns: u64, exact: bool) -> PresentOutcome {
         PresentOutcome::Displayed {
             at_ns,
-            refresh_ns: 0,
-            exact,
+            refresh_ns: REFRESH,
+            timing: match exact {
+                true => PresentTiming::Exact,
+                false => PresentTiming::Estimated(EstimateReason::NoStatistics),
+            },
         }
     }
 
@@ -423,7 +428,13 @@ mod tests {
         assert_eq!(presents, (1..=30).collect::<Vec<_>>());
         for (p, outcome) in out {
             assert!(
-                matches!(outcome, PresentOutcome::Displayed { exact: false, .. }),
+                matches!(
+                    outcome,
+                    PresentOutcome::Displayed {
+                        timing: PresentTiming::Estimated(_),
+                        ..
+                    }
+                ),
                 "present {p}: {outcome:?}"
             );
         }

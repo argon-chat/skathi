@@ -39,6 +39,6 @@ body {
 }
 
 :active-view-transition-type(hold)::view-transition-group(*) {
-  animation-duration: 1.5s;
+  animation-duration: 9s;
   animation-timing-function: steps(3, jump-none);
 }

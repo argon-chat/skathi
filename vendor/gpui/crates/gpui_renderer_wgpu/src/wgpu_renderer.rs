@@ -3053,7 +3053,7 @@ mod tests {
     #[ignore = "requires a wgpu adapter"]
     fn wgpu_drawings_match_the_page() -> anyhow::Result<()> {
         use gpui::PlatformHeadlessRenderer;
-        use gpui::shader_fixture::drawing::{check_strokes, frame, pairs, strokes};
+        use gpui::shader_fixture::drawing::{check_largest, check_strokes, frame, pairs, strokes};
         let mut r = WgpuHeadlessRenderer::new()?;
         for pair in pairs(r.core.atlas.as_ref())? {
             let page = r.render_scene_to_image(&pair.page, frame())?;
@@ -3062,6 +3062,10 @@ mod tests {
         }
         let scene = strokes(r.core.atlas.as_ref())?;
         check_strokes(r.render_scene_to_image(&scene, frame())?.as_raw())?;
+        let atlas = r.core.atlas.clone();
+        check_largest(atlas.as_ref(), |scene| {
+            Ok(r.render_scene_to_image(scene, frame())?.into_raw())
+        })?;
         r.check_gpu_errors()
     }
 

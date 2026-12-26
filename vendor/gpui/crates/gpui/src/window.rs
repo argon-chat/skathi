@@ -1,4 +1,5 @@
 mod drawing;
+mod follower;
 mod present_overlay;
 mod replay;
 #[cfg(feature = "profiler")]
@@ -33,6 +34,7 @@ use crate::{
     WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, blur_glyph_coverage, point,
     prelude::*, px, rems, size, transparent_black,
 };
+pub use follower::{VnDrawnTransform, VnFollowerMove};
 pub use present_overlay::{VnPresent, VnPresentOverlay};
 pub use replay::{VnMeshPatch, VnPaintPatch};
 
@@ -173,6 +175,7 @@ struct FrameDirtyAccumulator {
 #[derive(Clone)]
 pub(crate) struct WindowInvalidator {
     inner: Rc<RefCell<WindowInvalidatorInner>>,
+    pub(crate) want: Rc<crate::present_feedback::FrameWant>,
 }
 
 impl WindowInvalidator {
@@ -189,6 +192,7 @@ impl WindowInvalidator {
                 frame_dirty: FrameDirtyAccumulator::default(),
                 platform_waker: None,
             })),
+            want: Rc::default(),
         }
     }
 
@@ -210,6 +214,9 @@ impl WindowInvalidator {
                 profiler::journal::record_frame_pending(window_id, dirty_at);
             }
             cx.push_effect(Effect::Notify { emitter: entity });
+            if became_dirty {
+                self.want.changed();
+            }
             if let Some(waker) = waker {
                 waker();
             }
@@ -239,6 +246,9 @@ impl WindowInvalidator {
         #[cfg(feature = "profiler")]
         if became_dirty && let Some(dirty_at) = dirty_at {
             profiler::journal::record_frame_pending(window_id, dirty_at);
+        }
+        if became_dirty {
+            self.want.changed();
         }
         if let Some(waker) = waker {
             waker();
@@ -1383,6 +1393,8 @@ pub(crate) struct DeferredDraw {
     /// vue-native fork: [`Window::vn_hidden`] where the element was deferred
     /// FROM: it is laid out and hit-tested, and not painted.
     vn_hidden: bool,
+    /// vue-native fork: [`Window::vn_unseen`] where the element was deferred FROM.
+    vn_unseen: bool,
     /// vue-native fork: the `clip-path` shapes in force where the element
     /// was deferred FROM, taken with the content mask (none when the draw
     /// escapes its ancestors' clips). Its prepaint re-enters them, and its
@@ -1472,6 +1484,8 @@ pub(crate) struct Frame {
     /// vue-native fork: [`Frame::vn_tagged_paint_order`], worked out on the
     /// first question about this frame and kept until it is cleared.
     vn_tagged_order: std::cell::OnceCell<Option<Vec<u32>>>,
+    /// vue-native fork: what [`Window::vn_move_followers`] moves.
+    pub(crate) vn_followers: Vec<follower::Follower>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1496,6 +1510,7 @@ pub(crate) struct PrepaintStateIndex {
     /// like `hitboxes` beside it, so a reused prepaint span has to carry its
     /// slice forward too — see [`Window::reuse_prepaint`].
     vn_tagged_hitboxes_index: usize,
+    vn_followers_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
@@ -1539,6 +1554,7 @@ impl Frame {
             scene: Scene::default(),
             hitboxes: Vec::new(),
             vn_tagged_hitboxes: Vec::new(),
+            vn_followers: Vec::new(),
             vn_hit_order: Vec::new(),
             vn_deferred_tagged: 0..0,
             vn_tagged_order: std::cell::OnceCell::new(),
@@ -1577,6 +1593,7 @@ impl Frame {
         self.painted_images.clear();
         self.hitboxes.clear();
         self.vn_tagged_hitboxes.clear();
+        self.vn_followers.clear();
         self.vn_hit_order.clear();
         self.vn_deferred_tagged = 0..0;
         self.vn_tagged_order = std::cell::OnceCell::new();
@@ -2241,6 +2258,9 @@ pub struct Window {
     /// `Visibility::Hidden`. Its in-flow children go unpainted with it; a
     /// draw deferred from inside it has to be told ([`DeferredDraw`]).
     pub(crate) vn_hidden: bool,
+    /// vue-native fork: whether what is prepainted is out of sight for now. It is painted, under an
+    /// empty mask, so that a text input in it keeps the keyboard.
+    vn_unseen: bool,
     /// vue-native fork: the opacity the enclosing content-effect groups take
     /// off their content ([`Window::vn_with_effect_content`] paints it at 1 and
     /// composites the group at that opacity), multiplied. 1 outside any.
@@ -2316,6 +2336,8 @@ pub struct Window {
     /// rectangle, innermost first ([`Window::vn_with_clip_shape`]). A hitbox
     /// and a deferred draw take it as they take the content mask.
     pub(crate) vn_clip_stack: Option<Arc<crate::VnClipNode>>,
+    /// vue-native fork: the moves of the follower being drawn ([`Window::vn_prepaint_follower`]).
+    vn_follower_shift: Option<Rc<std::cell::Cell<TransformationMatrix>>>,
     /// vue-native fork: every capture drawn and not forgotten, with the
     /// pixels its snapshot covers ([Window::vn_with_capture]).
     vn_capture_records: FxHashMap<u64, (crate::VnCaptureInfo, Bounds<ScaledPixels>)>,
@@ -2413,6 +2435,7 @@ pub struct Window {
     vn_text_settle_timer: Option<Task<()>>,
     /// Glyph pictures of the drawings shown here, from the first one on.
     vn_glyph_atlas: Option<Arc<parking_lot::Mutex<crate::VnGlyphAtlas>>>,
+    vn_image_pages: Option<Arc<parking_lot::Mutex<crate::VnImagePages>>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -3227,6 +3250,7 @@ impl Window {
                 // Idle display-link ticks must neither consume a frame slot nor
                 // wake a demand-driven frame source.
                 if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {
+                    invalidator.want.put_off();
                     // Don't lose a pending forced render to throttling.
                     deferred_force_render |= force_render;
                     // Passive callbacks alone wait for the next delivered frame.
@@ -3279,6 +3303,7 @@ impl Window {
                     return;
                 }
 
+                invalidator.want.begin();
                 if !next_frame_callbacks.borrow().is_empty() {
                     handle
                         .update(&mut cx, |_, window, cx| {
@@ -3808,12 +3833,14 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             vn_clip_stack: None,
+            vn_follower_shift: None,
             vn_capture_records: FxHashMap::default(),
             element_opacity: 1.0,
             vn_light_limit: None,
             vn_light_base: None,
             vn_light_scoped: false,
             vn_hidden: false,
+            vn_unseen: false,
             vn_group_opacity: 1.0,
             vn_group_geometry: None,
             element_image_tint: Hsla::transparent_black(),
@@ -3903,6 +3930,7 @@ impl Window {
             vn_text_settle: Default::default(),
             vn_text_settle_timer: None,
             vn_glyph_atlas: None,
+            vn_image_pages: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -4196,6 +4224,7 @@ impl Window {
         let visibility = self.platform_window.visibility();
         if self.visibility != visibility {
             self.visibility = visibility;
+            self.rest_frames();
             #[cfg(feature = "profiler")]
             profiler::journal::record_window_visibility(self.handle.window_id(), visibility);
             self.visibility_observers
@@ -5068,6 +5097,25 @@ impl Window {
         self.invalidator.wake_platform();
     }
 
+    /// vue-native fork: says that the window's next frame will differ from its last, so that
+    /// `present_feedback` counts the refreshes that come without one.
+    pub fn want_frame(&self) {
+        self.invalidator.want.next();
+    }
+
+    /// vue-native fork: [`Self::want_frame`] for an animation that may show nothing in this
+    /// window: until something changed here, no refresh before this call counts.
+    pub fn want_frame_unless_still(&self) {
+        self.invalidator.want.next_unless_still();
+    }
+
+    /// vue-native fork: the window is not on screen, so `present_feedback` counts no refresh as
+    /// missed until it shows a frame again.
+    pub fn rest_frames(&self) {
+        self.invalidator.want.put_off();
+        crate::present_feedback::window_rests(self.handle.window_id().as_u64());
+    }
+
     /// vue-native fork: like [`Self::on_next_frame`], but rides along with the
     /// next frame the platform delivers without asking for one. A frame source
     /// that paces idle windows can then let a self-rescheduling pump wait for
@@ -5091,6 +5139,7 @@ impl Window {
     /// and skip the frame request when it is set.
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
+        self.want_frame();
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
@@ -6393,17 +6442,21 @@ impl Window {
             self.scene_animation_interval.get().is_some(),
         );
         self.needs_present.set(false);
+        self.vn_finish_drawings();
         profiling::finish_frame!();
     }
 
     fn vn_submit(&mut self) {
-        if !self.rendered_frame.scene.vn_drawings.is_empty() {
+        if !self.rendered_frame.scene.vn_drawings.is_empty() || self.vn_image_pages.is_some() {
             self.vn_prepare_drawings();
         }
         let scene = &self.rendered_frame.scene;
         if self.vn_on_frame_submitted.is_some() {
             scene.vn_begin_underlay_frame();
         }
+        self.invalidator
+            .want
+            .presenting(self.handle.window_id().as_u64());
         self.platform_window.draw(scene);
         self.vn_frames_submitted += 1;
         if let Some(submitted) = self.vn_on_frame_submitted.as_mut() {
@@ -6735,6 +6788,7 @@ impl Window {
                     element_opacity,
                     light_limit,
                     hidden,
+                    unseen,
                     content_mask,
                     vn_clip,
                     vn_scope,
@@ -6756,7 +6810,8 @@ impl Window {
                         deferred_draw.element_opacity,
                         deferred_draw.vn_light_limit,
                         deferred_draw.vn_hidden,
-                        deferred_draw.content_mask,
+                        deferred_draw.vn_unseen,
+                        deferred_draw.vn_mask(),
                         deferred_draw.vn_clip.clone(),
                         deferred_draw.vn_scope.clone(),
                         deferred_draw.vn_fixed_frame.clone(),
@@ -6778,6 +6833,7 @@ impl Window {
                     let outer_light = self.vn_light_limit;
                     self.vn_put_light_limit(light_limit);
                     let outer_hidden = mem::replace(&mut self.vn_hidden, hidden);
+                    let outer_unseen = mem::replace(&mut self.vn_unseen, unseen);
                     let outer_fixed = mem::replace(&mut self.vn_fixed_frame, vn_fixed_frame);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
@@ -6813,6 +6869,7 @@ impl Window {
                     });
                     self.vn_put_light_limit(outer_light);
                     self.vn_hidden = outer_hidden;
+                    self.vn_unseen = outer_unseen;
                     self.vn_fixed_frame = outer_fixed;
                     if a11y_parent.is_some() {
                         self.a11y.nodes.end_adopted();
@@ -6902,7 +6959,7 @@ impl Window {
             .set_active_node(deferred_draw.parent_node);
 
         let deferred_draw = &mut self.next_frame.deferred_draws[ix];
-        let content_mask = deferred_draw.content_mask;
+        let content_mask = deferred_draw.vn_mask();
         let element_transform = deferred_draw.element_transform;
         let (element_opacity, base) = match &scope {
             Some((opacity, base)) => (
@@ -7056,6 +7113,7 @@ impl Window {
             hitboxes_index: self.next_frame.hitboxes.len(),
             // vue-native fork.
             vn_tagged_hitboxes_index: self.next_frame.vn_tagged_hitboxes.len(),
+            vn_followers_index: self.next_frame.vn_followers.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
@@ -7065,6 +7123,7 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        self.vn_reuse_followers(&range);
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -7126,6 +7185,7 @@ impl Window {
                     element_opacity: deferred_draw.element_opacity,
                     vn_light_limit: deferred_draw.vn_light_limit,
                     vn_hidden: deferred_draw.vn_hidden,
+                    vn_unseen: deferred_draw.vn_unseen,
                     vn_clip: deferred_draw.vn_clip.clone(),
                     vn_scope: deferred_draw.vn_scope.clone(),
                     vn_fixed_frame: None,
@@ -8345,6 +8405,9 @@ impl Window {
                 .vn_tagged_hitboxes
                 .truncate(index.vn_tagged_hitboxes_index);
             self.next_frame
+                .vn_followers
+                .truncate(index.vn_followers_index);
+            self.next_frame
                 .tooltip_requests
                 .truncate(index.tooltips_index);
             self.next_frame
@@ -8748,6 +8811,7 @@ impl Window {
             element_opacity: self.element_opacity,
             vn_light_limit: self.vn_light_limit,
             vn_hidden: self.vn_hidden,
+            vn_unseen: self.vn_unseen,
             vn_clip: clip,
             vn_scope: self.vn_defer_scope.clone(),
             vn_fixed_frame: self.vn_fixed_frame.clone(),
