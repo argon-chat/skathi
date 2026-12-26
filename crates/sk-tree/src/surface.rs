@@ -773,6 +773,7 @@ pub(super) fn app_closed() {
         }
     }
     feedback::app_closed();
+    gpui::present_feedback::all_presents_ended();
 }
 
 static ANY: AtomicBool = AtomicBool::new(false);

@@ -1639,8 +1639,8 @@ impl Handle {
 
     /// Hears when each frame the app's windows present reached the screen, how that time is known,
     /// and how many refreshes the window missed before it, until the returned guard drops. Windows
-    /// and macOS; elsewhere it is never called. It runs on the thread that paces the windows, or on
-    /// one of the system's: record and return.
+    /// and macOS; elsewhere it is never called. It runs on a thread of its own; after a panic it is
+    /// not called again.
     ///
     /// Unstable: this API may change in a minor release.
     pub fn on_window_frame(
