@@ -356,7 +356,12 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
     if (kind == ITEM_GLYPH) {
         float2 pen = place.xy + rect.xy * place.zw + float2(rect.z * size, 0.0);
         VnDrawGlyph glyph = load_glyph(head.y);
-        bool exact = at_rest & (glyph.info & GLYPH_EXACT) != 0u & (glyph.info & 0xffffu) == made_for;
+        float2 tile = unsigned_pair(glyph.size);
+        float k = size / f16tof32(glyph.info & 0xffffu);
+        // A picture made for nearly this size is off by less than a pixel at its far end.
+        float off = abs(k - 1.0);
+        bool near = view.flags.w != 0u & off <= f16tof32(view.flags.w) & off * max(tile.x, tile.y) <= 1.0;
+        bool exact = (glyph.info & GLYPH_EXACT) != 0u & (near | (at_rest & (glyph.info & 0xffffu) == made_for));
         if (exact) {
             float q = float((glyph.info >> 16u) & 7u);
             bool floors = (view.flags.x & VIEW_FLOORS_PHASES) != 0u;
@@ -364,10 +369,10 @@ ItemVarying vn_drawing_vertex(VertexIndices indices
             float whole = floor(steps / q);
             glyph = load_glyph(head.y + uint(steps - whole * q + 0.5));
             pen = float2(whole, ceil(pen.y - 0.001 - 0.5));
+            tile = unsigned_pair(glyph.size);
+            k = 1.0;
         }
-        float2 tile = unsigned_pair(glyph.size);
         if (tile.x == 0.0) return output;
-        float k = exact ? 1.0 : size / f16tof32(glyph.info & 0xffffu);
         float gutter = exact ? 0.0 : 1.0;
         low = pen + (signed_pair(glyph.raster) - gutter) * k;
         high = low + (tile + 2.0 * gutter) * k;

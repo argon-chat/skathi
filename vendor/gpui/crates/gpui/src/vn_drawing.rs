@@ -8,7 +8,7 @@ mod glyphs;
 mod kept;
 mod record;
 
-pub use glyphs::{VnAtlasRect, VnGlyphAtlas};
+pub use glyphs::{VnAtlasRect, VnGlyphAtlas, VnTextZoom};
 pub use kept::VnKept;
 pub(crate) use record::HUGE;
 pub(crate) use record::KnownLook;
@@ -90,7 +90,8 @@ pub struct VnDrawView {
     pub clip: [f32; 4],
     pub clip_radii: [f32; 4],
     pub clip_shapes: [u32; 4],
-    /// [`AT_REST`], [`TURNED`] and [`FLOORS_PHASES`], then the scales of this world and of pinned content as half floats.
+    /// [`AT_REST`], [`TURNED`] and [`FLOORS_PHASES`], then the scales of this world and of pinned
+    /// content and how far from them a glyph is drawn unscaled, as half floats.
     pub flags: [u32; 4],
 }
 
@@ -169,6 +170,7 @@ pub struct VnDrawingState {
     image_count: usize,
     used: u32,
     glyphs: Glyphs,
+    text_zoom: VnTextZoom,
     atlas: Option<Arc<Mutex<VnGlyphAtlas>>>,
     /// The atlas was once full: only glyphs in sight keep their pictures.
     crowded: bool,
@@ -253,6 +255,32 @@ impl VnDrawingState {
         world.scale = [scale.x, scale.y];
         world.offset = [offset.x, offset.y];
         self.version += 1;
+    }
+
+    /// How text follows the zooms from now on.
+    pub fn set_text_zoom(&mut self, zoom: VnTextZoom) {
+        let zoom = VnTextZoom {
+            step: match zoom.step.is_finite() {
+                true => zoom.step.clamp(1., 4.),
+                false => VnTextZoom::default().step,
+            },
+            ..zoom
+        };
+        if self.text_zoom == zoom {
+            return;
+        }
+        self.text_zoom = zoom;
+        self.glyphs.forget_steps();
+        for world in &mut self.worlds {
+            world.zoom.glyphs_changed();
+        }
+        self.version += 1;
+    }
+
+    /// The bytes of the glyph pictures shown, of their texture, and those it may grow to; the
+    /// drawings of a window share them.
+    pub fn text_usage(&self) -> [u64; 3] {
+        (self.atlas.as_ref()).map_or([0; 3], |atlas| atlas.lock().usage())
     }
 
     /// A place for a part in `world`; it shows once it is in the order.
@@ -422,7 +450,7 @@ impl VnDrawingState {
     pub fn rests_at(&self) -> Option<Instant> {
         self.worlds
             .iter()
-            .filter_map(|world| world.zoom.rests_at())
+            .filter_map(|world| world.zoom.rests_at(&self.text_zoom))
             .min()
     }
 
@@ -601,6 +629,11 @@ impl VnDrawingState {
         let made_for = |world: &World| u32::from(crate::color::f16_bits(world.device_scale(unit)));
         let pinned = made_for(&self.worlds[0]);
         let floors = u32::from(crate::text_system::FLOORS_PHASES) * FLOORS_PHASES;
+        let unscaled = match turned {
+            true => 0.,
+            false => self.text_zoom.unscaled(),
+        };
+        let unscaled = u32::from(crate::color::f16_bits(unscaled));
         self.worlds
             .iter()
             .map(|world| {
@@ -640,7 +673,7 @@ impl VnDrawingState {
                         u32::from(at_rest) * AT_REST | u32::from(turned) * TURNED | floors,
                         made_for(world),
                         pinned,
-                        0,
+                        unscaled,
                     ],
                 }
             })
