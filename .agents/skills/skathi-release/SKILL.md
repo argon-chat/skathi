@@ -39,6 +39,18 @@ The redjs Release run must be green. Skathi's Release begins with a "Vendor crat
 
 ## 3. Skathi version commit
 
+First look for known vulnerabilities: CI checks only the root `Cargo.lock`, and GitHub's alerts do not
+read `bun.lock`.
+
+```sh
+bun audit
+cargo deny --manifest-path tools/sk-aot/Cargo.toml check advisories
+```
+
+`bun audit fix` and `cargo update -p <crate>` take what the declared ranges allow. A critical or high one
+that is left in a package we ship (`bun audit --prod` leaves out the dev dependencies) goes to the
+maintainer before the tag.
+
 Run `bun run version <v>` from the root, then `cargo fmt --check` in `tools/sk-aot`.
 Remove `draft: true` and set the date on the release post, if any. Clear `unreleased: true`
 and replace `since: "Unreleased"` for shipped entries in `docs/src/data`. Commit as `chore(release): <v>`.
