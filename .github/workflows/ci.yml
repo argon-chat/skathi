@@ -352,11 +352,11 @@ jobs:
         env:
           SK_D3D12_TEST_EFFECTS_DIR: ${{ runner.temp }}/renderer-test-effects
           SK_FINAL_COLOR_TEST_DIR: ${{ runner.temp }}/final-color
-        # Two tests create HWNDs and one requires GPU timestamps on hardware.
+        # Two tests create HWNDs; the frame and startup costs are benchmarks, which take minutes on WARP.
         run: >-
           cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           directx12:: -- --include-ignored --test-threads=1 --nocapture
-          --skip native_live_resize --skip popup_renderers_share_pipelines --skip native_faded_cards_frame_cost
+          --skip native_live_resize --skip popup_renderers_share_pipelines --skip frame_cost
           --skip native_renderer_startup_cost
       - if: runner.os == 'Windows'
         name: Debugger pause loop
