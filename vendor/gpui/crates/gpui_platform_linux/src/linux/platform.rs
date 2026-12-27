@@ -1109,10 +1109,6 @@ impl Platform for LinuxPlatform {
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
 /// did.
 #[cfg(feature = "wayland")]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "starting a launcher does not block, and `exit_status` waits elsewhere"
-)]
 async fn run_open_commands(
     target: &std::ffi::OsStr,
     activation_token: Option<&str>,
@@ -1124,25 +1120,28 @@ async fn run_open_commands(
             command.env("XDG_ACTIVATION_TOKEN", token);
         }
         let program = format!("{:?}", command.get_program());
-        match command.spawn() {
-            Ok(child) => match exit_status(child).await {
-                Ok(status) if status.success() => return true,
-                Ok(status) => log::error!("Command {} exited with status: {}", program, status),
-                Err(error) => log::error!("Failed to get status from {}: {}", program, error),
-            },
+        match run_to_exit(command).await {
+            Ok(status) if status.success() => return true,
+            Ok(status) => log::error!("Command {} exited with status: {}", program, status),
             Err(error) => log::error!("Failed to open with {}: {}", program, error),
         }
     }
     false
 }
 
-/// Waits on a thread of its own: a launcher can run for as long as the app it opened.
+/// Runs on a thread of its own: a launcher can run for as long as the app it opened.
 #[cfg(feature = "wayland")]
-async fn exit_status(mut child: std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+#[expect(
+    clippy::disallowed_methods,
+    reason = "blocks only the thread made for it"
+)]
+async fn run_to_exit(
+    mut command: std::process::Command,
+) -> std::io::Result<std::process::ExitStatus> {
     let (sender, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("launcher".into())
-        .spawn(move || sender.send(child.wait()).ok())?;
+        .spawn(move || sender.send(command.status()).ok())?;
     receiver.await.map_err(std::io::Error::other)?
 }
 
