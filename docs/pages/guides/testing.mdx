@@ -133,7 +133,7 @@ When an assertion fails, its message shows what it expected, what it last saw an
 
 <Sample src="testing/todo.spec.ts" region="eval" title="todo.spec.ts" />
 
-The result crosses over as JSON, so it can be a string, number, boolean, array or plain object. A promise is not awaited and comes back as `{}`; `app.evalAsync(js)` waits for it and returns what it resolves to. If the code throws, `app.eval` rejects with the exception's message.
+The result crosses over as JSON, so it can be a string, number, boolean, array or plain object. A promise is not awaited and comes back as `{}`; `app.eval(js, { await: true })` waits for it and returns what it resolves to. If the code throws, `app.eval` rejects with the exception's message.
 
 Variables declared inside your modules are not globals, so `eval` cannot see them. To reach app state from a test, put a hook on `globalThis` in a development build, or read what the app already exposes: `document.title`, `localStorage`, `location`.
 

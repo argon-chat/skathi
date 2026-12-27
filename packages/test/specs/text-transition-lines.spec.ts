@@ -27,11 +27,14 @@ const change = (a: string, b: string) => app.eval(`(values.value = ${JSON.string
 
 /** Waits for `count` frames; after three the last change is drawn. */
 const drawn = (count = 3) =>
-  app.evalAsync(`new Promise((done) => {
+  app.eval(
+    `new Promise((done) => {
     let left = ${count};
     const step = () => (left-- > 0 ? requestAnimationFrame(step) : done(0));
     step();
-  })`);
+  })`,
+    { await: true },
+  );
 
 /** Shows two numbers without a roll. */
 async function reset(a: string, b: string) {

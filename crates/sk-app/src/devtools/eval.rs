@@ -1,5 +1,6 @@
 use super::native::Scope;
 use crate::js::{Context, Error, Value};
+use std::sync::{Arc, Mutex};
 
 fn node(js: &Scope, id: f64) -> crate::js::Result<Value> {
     js.call(
@@ -17,6 +18,42 @@ pub(super) fn evaluate(
     with_selected(context, selected, |context| {
         context.eval_named(source, "sk://devtools-eval.js")
     })
+}
+
+/// Answers `call` when what `source` makes settles, or with an error if that is collected first.
+pub(super) fn settle(
+    context: &Context,
+    source: &str,
+    selected: Option<f64>,
+    call: super::Evaluation,
+) {
+    let call = Arc::new(Mutex::new(Some(call)));
+    let mut waits = false;
+    let result = with_selected(context, selected, |context| {
+        let js = Scope::new(context);
+        let on = |rejected: bool| {
+            let call = call.clone();
+            js.callback("settled", 1, move |js, args| {
+                let value = args.arg(0).0;
+                if let Some(call) = call.lock().unwrap().take() {
+                    call.settled(js.c, if rejected { Err(value) } else { Ok(value) });
+                }
+                Ok(Value::undefined())
+            })
+        };
+        let (fulfilled, rejected) = (on(false), on(true));
+        let made = js.keep(context.eval_named(source, "sk://devtools-eval.js")?);
+        // SAFETY: the values are of this context and rooted by `js`.
+        unsafe {
+            redjs::glue::rjs_promise_chain(context.raw(), made.0, fulfilled.0, rejected.0);
+        }
+        waits = true;
+        Ok(Value::undefined())
+    });
+    if !waits && let Some(call) = call.lock().unwrap().take() {
+        call.finish(result);
+    }
+    context.drain_microtasks();
 }
 
 /// The answer to an `eval` that `run` does with `$0` set to the `selected` node.

@@ -23,12 +23,15 @@ interface Frame {
 /** The frames that drew, out of `count` after `change`. */
 async function trace(change: string, count: number): Promise<Frame[]> {
   await app.send("trace", { op: "start" });
-  await app.evalAsync(`new Promise((done) => {
+  await app.eval(
+    `new Promise((done) => {
     ${change};
     let left = ${count};
     const step = () => (left-- > 0 ? requestAnimationFrame(step) : done(0));
     step();
-  })`);
+  })`,
+    { await: true },
+  );
   const { frames }: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
   return frames.filter((frame) => (frame.draw?.n ?? 0) > 0);
 }
@@ -164,7 +167,8 @@ test("a roll draws without styling or building more than the changed line", asyn
 });
 
 test("a counter that changes in every frame shows its last value soon after", async () => {
-  await app.evalAsync(`new Promise((done) => {
+  await app.eval(
+    `new Promise((done) => {
     let value = 0;
     const step = () => {
       ${el("counter")}.textContent = String(++value);
@@ -172,7 +176,9 @@ test("a counter that changes in every frame shows its last value soon after", as
       else done(0);
     };
     requestAnimationFrame(step);
-  })`);
+  })`,
+    { await: true },
+  );
   await still();
   if (!SCREENSHOTS) return;
   const rolled = (await capture())(420, 330, 180, 40);

@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 export type Handshake = { port: number; pid: number; token: string };
 
 /** The host's envelope, verbatim: `{ok:true,data}` or `{ok:false,error}`. */
-export type Reply = { ok: boolean; data?: any; error?: string };
+export type Reply = { id?: unknown; ok: boolean; data?: any; error?: string };
 
 /** Thrown when the host answered `{ok:false}`. */
 export class SkCommandError extends Error {
@@ -30,7 +30,9 @@ export function readHandshake(distDir: string): Handshake {
 }
 
 type Waiter = {
-  resolve: (line: string) => void;
+  /** The reply's `id`: a command that waits is answered after later ones. */
+  id: unknown;
+  resolve: (reply: Reply) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   label: string;
@@ -40,6 +42,7 @@ export class Wire {
   #socket: Socket | null = null;
   #connecting: Promise<Socket> | null = null;
   #waiters: Waiter[] = [];
+  #sent = 0;
   #buffer = "";
   // A reply's UTF-8 is split wherever TCP splits it.
   #decoder = new StringDecoder("utf8");
@@ -84,11 +87,23 @@ export class Wire {
       if (nl < 0) break;
       const line = this.#buffer.slice(0, nl);
       this.#buffer = this.#buffer.slice(nl + 1);
-      const waiter = this.#waiters.shift();
+      let reply: Reply;
+      try {
+        reply = JSON.parse(line);
+      } catch {
+        this.#drop(new Error(`the host sent something that is not JSON: ${line.slice(0, 400)}`));
+        return;
+      }
+      const waiter = this.#waiters.find((w) => w.id === reply.id);
       if (!waiter) continue;
+      this.#forget(waiter);
       clearTimeout(waiter.timer);
-      waiter.resolve(line);
+      waiter.resolve(reply);
     }
+  }
+
+  #forget(waiter: Waiter) {
+    this.#waiters = this.#waiters.filter((w) => w !== waiter);
   }
 
   /** Tears the socket down and fails everything still in flight. */
@@ -118,27 +133,24 @@ export class Wire {
     const ms = timeoutMs ?? this.defaultTimeoutMs;
     const socket = await this.#connect();
     const label = `sk ${cmd}`;
-    const line = await new Promise<string>((resolve, reject) => {
+    // `touch` and `dialogs` have an `id` of their own, a number, and it comes back the same way.
+    const id = args.id ?? `r${++this.#sent}`;
+    const reply = await new Promise<Reply>((resolve, reject) => {
       const timer = setTimeout(() => {
-        // The reply may still be coming, so the pairing is now unknowable — drop the socket rather
-        // than mis-attribute the next line.
-        this.#drop(
+        this.#forget(waiter);
+        reject(
           new Error(
-            `no reply within ${ms}ms — the host's frame pump may be wedged, or the window is ` +
-              `mid-drag (gpui runs a modal loop there)`,
+            args.await
+              ? `${label}: the promise did not settle within ${ms}ms`
+              : `${label}: no reply within ${ms}ms — the host's frame pump may be wedged, or the window is ` +
+                  `mid-drag (gpui runs a modal loop there)`,
           ),
         );
       }, ms);
-      this.#waiters.push({ resolve, reject, timer, label });
-      socket.write(JSON.stringify({ token: this.handshake.token, cmd, ...args }) + "\n");
+      const waiter: Waiter = { id, resolve, reject, timer, label };
+      this.#waiters.push(waiter);
+      socket.write(JSON.stringify({ ...args, id, token: this.handshake.token, cmd }) + "\n");
     });
-
-    let reply: Reply;
-    try {
-      reply = JSON.parse(line);
-    } catch {
-      throw new Error(`${label}: the host sent something that is not JSON: ${line.slice(0, 400)}`);
-    }
     if (!reply.ok) throw new SkCommandError(cmd, reply.error ?? "unknown error");
     return reply.data;
   }

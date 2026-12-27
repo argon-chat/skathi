@@ -1198,10 +1198,17 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
                     .as_deref()
                     .is_some_and(|s| s != "main" && !s.is_empty()) =>
             {
-                sources::evaluate(a.source.unwrap(), js, reply.clone(), generation);
+                let settle = a.settle == Some(true);
+                sources::evaluate(a.source.unwrap(), js, settle, reply.clone(), generation);
                 return Outcome::Background;
             }
             None => err("eval needs `js`"),
+            Some(js) if a.settle == Some(true) => {
+                let call = Evaluation::new(reply.clone(), generation);
+                JsRuntime::with(|runtime| eval::settle(runtime.ctx(), &js, a.node, call));
+                show_changes(host);
+                return Outcome::Background;
+            }
             Some(js) => cmd_eval(host, &js, a.node),
         },
         Command::Debug(a) => match debugger::command(a, &caller, reply) {
@@ -2677,15 +2684,19 @@ fn style_toggle(args: request::StyleToggle) -> Result<wire::StyleEdit, String> {
     })
 }
 
+fn show_changes(host: &mut Host<'_>) {
+    if sk_tree::flush_changes() {
+        crate::notify_shell(host.cx);
+        crate::popout::notify_all(host.cx);
+    }
+}
+
 fn cmd_eval(host: &mut Host<'_>, src: &str, node: Option<f64>) -> String {
     let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src, node));
     match result {
         Err(e) => err(format!("eval helper failed: {e}")),
         Ok(text) => {
-            if sk_tree::flush_changes() {
-                crate::notify_shell(host.cx);
-                crate::popout::notify_all(host.cx);
-            }
+            show_changes(host);
             ok(json::parse(&text)
                 .and_then(|v| serde_json::from_value((&v).into()).ok())
                 .unwrap_or(wire::Eval::Raw(text)))

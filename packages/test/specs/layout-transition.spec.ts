@@ -27,7 +27,8 @@ type Sample = Record<string, Box>;
  * count from the first one that finds `when` true.
  */
 async function film(host: SkApp, change: string, ids: string[], ms: number, when = "true"): Promise<Sample[]> {
-  return host.evalAsync(`new Promise((done) => {
+  return host.eval(
+    `new Promise((done) => {
     const box = (id) => {
       const r = document.getElementById(id).getBoundingClientRect();
       return { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -44,7 +45,9 @@ async function film(host: SkApp, change: string, ids: string[], ms: number, when
       else done(samples);
     };
     requestAnimationFrame(step);
-  })`);
+  })`,
+    { await: true },
+  );
 }
 
 const track = (samples: Sample[], id: string, side: keyof Box) => samples.map((s) => s[id]![side]);

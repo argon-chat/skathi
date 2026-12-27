@@ -554,10 +554,15 @@ export const cli = {
     description:
       "Evaluate JavaScript inside the app's JSC, in global scope. Returns {value, type} or " +
       "{exception, stack}. The escape hatch for everything the other tools do not cover.",
-    usage: ["  eval     <js source> [--node ID] [--source worker:1]"],
+    usage: ["  eval     <js source> [--await] [--node ID] [--source worker:1]"],
     cli: (rest, flags) => {
       if (!rest.length) die("eval needs a JS source string");
-      return compact({ js: rest.join(" "), node: num(flags.node), source: stringFlag(flags.source) });
+      return compact({
+        js: rest.join(" "),
+        await: flags.await ? true : undefined,
+        node: num(flags.node),
+        source: stringFlag(flags.source),
+      });
     },
   },
   debug: {

@@ -398,6 +398,7 @@ commands! {
         source: String => "source", "main, worker:<id> or isolate:<id>", false;
         js: String => "js", "JavaScript source", true;
         node: f64 => "node", NODE, false;
+        settle: bool => "await", "answer when the promise the source makes settles, with what it settles to; isolates always do", false;
     }
     Sources("sources", Read, true) -> Vec<String> {}
     Debug("debug", Read, true) -> debug::Reply {

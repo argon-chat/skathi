@@ -227,6 +227,7 @@ export const COMMANDS: CommandSpec[] = [
       source: { type: "string", description: "main, worker:<id> or isolate:<id>" },
       js: { type: "string", description: "JavaScript source", required: true },
       node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one" },
+      await: { type: "boolean", description: "answer when the promise the source makes settles, with what it settles to; isolates always do" },
     },
   },
   { cmd: "sources", ...cli["sources"],

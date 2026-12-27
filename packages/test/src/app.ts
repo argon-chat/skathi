@@ -172,7 +172,6 @@ export type PointerIntent = { kind: "node"; selector: string; index: number } | 
 export class SkApp {
   readonly locatorDefaults: LocatorOptions;
   #closed = false;
-  #promises = 0;
   #pointer: PointerIntent | null = null;
 
   constructor(
@@ -282,40 +281,18 @@ export class SkApp {
     });
   }
 
-  /** Evaluates `js` in the app's JSC, in global scope. */
-  async eval(js: string): Promise<any> {
-    const data = await this.send("eval", { js });
+  /**
+   * Evaluates `js` in the app's JSC, in global scope. With `await`, a promise it makes is waited for:
+   * the result is what that resolves to, and a rejection is thrown.
+   */
+  async eval(js: string, options: { await?: boolean; timeoutMs?: number } = {}): Promise<any> {
+    const data = await this.send("eval", { js, ...(options.await ? { await: true } : {}) }, options.timeoutMs);
     if (data?.exception) {
       const e = new Error(`app.eval threw: ${data.exception}`);
       e.stack = `${e.message}\n${data.stack ?? ""}`;
       throw e;
     }
     return data?.value;
-  }
-
-  /** What the promise `js` makes resolves to; {@link eval} returns before it settles. */
-  async evalAsync(js: string, timeoutMs = 15_000): Promise<any> {
-    const slot = `globalThis.__skTest${++this.#promises}`;
-    await this.eval(`(() => {
-      const slot = (${slot} = {});
-      Promise.resolve(${js}).then(
-        (value) => (slot.done = { value }),
-        (error) => (slot.done = { error: String(error?.stack ?? error) }),
-      );
-      return 0;
-    })()`);
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const done = await this.eval(`${slot}.done`);
-      if (!done && Date.now() < deadline) {
-        await sleep(10);
-        continue;
-      }
-      await this.eval(`delete ${slot}`);
-      if (!done) throw new Error(`app.evalAsync: the promise did not settle in ${timeoutMs} ms`);
-      if (done.error) throw new Error(`app.evalAsync rejected: ${done.error}`);
-      return done.value;
-    }
   }
 
   /**
