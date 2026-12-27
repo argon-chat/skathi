@@ -182,15 +182,16 @@ impl LinuxCommon {
     pub(crate) fn start_power_listener(&mut self) {
         if !self.power_listener_started {
             #[cfg(all(target_os = "linux", feature = "wayland"))]
-            smol::spawn({
-                let power_sender = self.power_sender.clone();
-                async move {
-                    if let Err(error) = listen_for_system_power_events(power_sender).await {
-                        log::debug!("failed to listen for system sleep/wake events: {error:?}");
+            self.background_executor
+                .spawn({
+                    let power_sender = self.power_sender.clone();
+                    async move {
+                        if let Err(error) = listen_for_system_power_events(power_sender).await {
+                            log::debug!("failed to listen for system sleep/wake events: {error:?}");
+                        }
                     }
-                }
-            })
-            .detach();
+                })
+                .detach();
 
             self.power_listener_started = true;
         }
@@ -779,18 +780,6 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.callbacks.displays_changed = Some(callback));
     }
 
-    #[cfg(feature = "screen-capture")]
-    fn is_screen_capture_supported(&self) -> bool {
-        self.connection.borrow().is_screen_capture_supported()
-    }
-
-    #[cfg(feature = "screen-capture")]
-    fn screen_capture_sources(
-        &self,
-    ) -> oneshot::Receiver<Result<Vec<Rc<dyn gpui::ScreenCaptureSource>>>> {
-        self.connection.borrow().screen_capture_sources()
-    }
-
     fn active_window(&self) -> Option<AnyWindowHandle> {
         self.connection.borrow().active_window()
     }
@@ -1131,16 +1120,29 @@ async fn run_open_commands(
             command.env("XDG_ACTIVATION_TOKEN", token);
         }
         let program = format!("{:?}", command.get_program());
-        match smol::process::Command::from(command).spawn() {
-            Ok(mut child) => match child.status().await {
-                Ok(status) if status.success() => return true,
-                Ok(status) => log::error!("Command {} exited with status: {}", program, status),
-                Err(error) => log::error!("Failed to get status from {}: {}", program, error),
-            },
+        match run_to_exit(command).await {
+            Ok(status) if status.success() => return true,
+            Ok(status) => log::error!("Command {} exited with status: {}", program, status),
             Err(error) => log::error!("Failed to open with {}: {}", program, error),
         }
     }
     false
+}
+
+/// Runs on a thread of its own: a launcher can run for as long as the app it opened.
+#[cfg(feature = "wayland")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "blocks only the thread made for it"
+)]
+async fn run_to_exit(
+    mut command: std::process::Command,
+) -> std::io::Result<std::process::ExitStatus> {
+    let (sender, receiver) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("launcher".into())
+        .spawn(move || sender.send(command.status()).ok())?;
+    receiver.await.map_err(std::io::Error::other)?
 }
 
 #[cfg(all(not(feature = "xdg-portal"), feature = "wayland"))]

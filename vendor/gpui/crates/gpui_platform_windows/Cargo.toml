@@ -10,9 +10,6 @@ repository.workspace = true
 homepage.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-shear]
-ignored = ["scap"]
-
 [lints]
 workspace = true
 
@@ -24,7 +21,6 @@ doctest = false
 [features]
 default = ["gpui/default"]
 test-support = ["gpui/test-support"]
-screen-capture = ["gpui/screen-capture", "scap"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 skrifa = { workspace = true }
@@ -98,7 +94,6 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 windows-core = { workspace = true }
 windows-registry = { workspace = true }
-scap = { workspace = true, optional = true }
 etagere = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]

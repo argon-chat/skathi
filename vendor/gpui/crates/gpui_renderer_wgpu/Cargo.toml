@@ -20,7 +20,6 @@ doctest = false
 
 [features]
 default = []
-font-kit = ["dep:font-kit"]
 test-support = ["gpui/test-support", "dep:image"]
 
 [dependencies]
@@ -41,7 +40,6 @@ smallvec = { workspace = true }
 swash = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }
-font-kit = { workspace = true, optional = true }
 wgpu = { workspace = true, features = ["std", "vulkan", "wgsl", "naga-ir"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]

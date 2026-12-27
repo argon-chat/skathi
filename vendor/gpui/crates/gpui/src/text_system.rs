@@ -1,6 +1,7 @@
 mod composed_family;
 mod dilated_raster;
 mod experiment;
+mod face_match;
 mod font_fallbacks;
 mod font_features;
 mod font_list;
@@ -23,6 +24,7 @@ pub(crate) use experiment::{
 pub use experiment::{
     TextExperiment, quantize_glyph_origin, subpixel_variant_offset, text_experiment,
 };
+pub use face_match::{FaceTraits, closest_face};
 pub use font_fallbacks::*;
 pub use font_features::*;
 pub use font_list::*;

@@ -7,9 +7,9 @@ use ashpd::desktop::settings::{ColorScheme, Settings};
 use calloop::channel::{Channel, Sender};
 use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
 #[cfg(feature = "xdg-portal")]
-use futures::future::BoxFuture;
+use futures::StreamExt as _;
 #[cfg(feature = "xdg-portal")]
-use smol::stream::StreamExt;
+use futures::future::BoxFuture;
 
 use gpui::{BackgroundExecutor, Task, WindowAppearance};
 

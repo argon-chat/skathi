@@ -109,7 +109,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLBuf
 gpui_platform_apple = { workspace = true, features = ["font-kit"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
-gpui_renderer_wgpu = { workspace = true, features = ["font-kit"] }
+gpui_renderer_wgpu.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 # No DirectWrite here; Core Text and cosmic-text take only sfnt.
