@@ -7692,9 +7692,9 @@ fn apply_with_interpolation(
                 WS::BreakSpaces => WhiteSpaceMode::BreakSpaces,
             };
             x.white_space = Some(mode);
+            // Its spaces take part in the width of their line, but do not wrap one by one.
+            r.text.vn_break_spaces = Some(mode == WhiteSpaceMode::BreakSpaces);
             r.text.white_space = Some(match mode {
-                // `break-spaces` differs from `pre-wrap` only inside a run of spaces, which gpui's
-                // breaker does not expose.
                 WhiteSpaceMode::Nowrap | WhiteSpaceMode::Pre => gpui::WhiteSpace::Nowrap,
                 _ => gpui::WhiteSpace::Normal,
             });

@@ -442,7 +442,7 @@ impl LineBoxes {
     }
 
     /// The visual line that `y` falls in, counting lines past the last as uniform ones would.
-    fn line_at(&self, y: Pixels) -> usize {
+    pub(crate) fn line_at(&self, y: Pixels) -> usize {
         match self {
             Self::Uniform { height, .. } => (y / *height) as usize,
             Self::Mixed(boxes) => boxes
@@ -1292,6 +1292,9 @@ pub struct WrappedLineLayout {
 
     /// vue-native fork: CSS `line-leading` of the text.
     pub(crate) leading: LineLeading,
+
+    /// vue-native fork: [`TextWrap::break_spaces`] of the text.
+    pub(crate) break_spaces: bool,
 }
 
 /// A boundary at which a line was wrapped
@@ -1863,6 +1866,7 @@ impl LineLayoutCache {
                 hyphen_breaks: wrapping.hyphens,
                 overflow_width: wrapping.overflow,
                 leading: rules.line_box.leading,
+                break_spaces: rules.break_spaces,
             });
             let key = Arc::new(CacheKey {
                 text,
@@ -3671,6 +3675,36 @@ pub(super) mod tests {
                 "{text:?}",
             );
         }
+    }
+
+    #[test]
+    fn only_the_space_hangs_past_a_line_of_right_to_left_text() {
+        let text = "אבג דהו";
+        let glyphs = [11, 9, 7, 6, 4, 2, 0].into_iter().enumerate();
+        let mut unwrapped = make_layout(
+            glyphs
+                .map(|(position, index)| glyph_at(position as f32 * 10., index))
+                .collect(),
+        );
+        unwrapped.width = px(70.);
+        unwrapped.len = text.len();
+        let line = crate::WrappedLine {
+            layout: Arc::new(WrappedLineLayout {
+                unwrapped_layout: Arc::new(unwrapped),
+                wrap_boundaries: smallvec::smallvec![WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 4
+                }],
+                ..Default::default()
+            }),
+            text: text.into(),
+            decoration_runs: Default::default(),
+        };
+        assert_eq!(line.vn_hanging(0).1, px(10.));
+        assert_eq!(
+            line.vn_row_start(0, crate::TextAlign::Right, px(40.)),
+            px(10.)
+        );
     }
 
     #[test]

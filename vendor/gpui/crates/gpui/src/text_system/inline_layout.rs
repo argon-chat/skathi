@@ -220,6 +220,8 @@ pub(crate) struct ShapedInline {
     ellipsis: Option<Arc<LineLayout>>,
     /// Some glyphs come from a font their text does not name.
     has_fallback: bool,
+    /// Some text has [`TextWrap::break_spaces`].
+    break_spaces: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,6 +243,32 @@ pub(crate) struct InlineLine {
     pub top: Pixels,
     pub height: Pixels,
     pub baseline: Pixels,
+    /// Where its content starts and ends, with the ellipsis, without the spaces that hang past it.
+    pub left: Pixels,
+    pub right: Pixels,
+    first_cell: u32,
+    end_cell: u32,
+    /// `text-align: justify` spread its content.
+    pub justified: bool,
+}
+
+/// How far the content of a line is painted from its places, around the texts that change in it.
+#[derive(Debug)]
+pub(crate) struct LineShift {
+    pub line: usize,
+    /// For each such text, its cells and the shifts of what is before and after it.
+    pub texts: SmallVec<[(Range<usize>, [Pixels; 2]); 1]>,
+}
+
+impl LineShift {
+    fn at(&self, cell: usize) -> Pixels {
+        let after = self.texts.iter().rev().find(|(text, _)| cell >= text.end);
+        match (after, self.texts.first()) {
+            (Some((_, [_, end])), _) => *end,
+            (None, Some((_, [start, _]))) => *start,
+            (None, None) => px(0.),
+        }
+    }
 }
 
 /// The part of a text one line holds.
@@ -275,6 +303,8 @@ struct FragmentGlyphs {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineLayout {
     shaped: Option<Rc<ShapedInline>>,
+    /// See [`InlineContent::carried`].
+    carried: usize,
     pub size: Size<Pixels>,
     /// The width of the widest line, which may be past `size`.
     pub content_width: Pixels,
@@ -291,7 +321,8 @@ pub(crate) struct InlineLayout {
     pub clamped_atoms: Range<usize>,
     pub breaks: Vec<Bounds<Pixels>>,
     pub out_of_flow: Vec<Point<Pixels>>,
-    pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>); 1]>,
+    /// Each with its line.
+    pub ellipses: SmallVec<[(Point<Pixels>, Arc<WrappedLineLayout>, usize); 1]>,
 }
 
 impl InlineLayout {
@@ -327,6 +358,93 @@ impl InlineLayout {
             }
             // A hyphen is no part of a segment.
             _ => (fragment.line.get()).map_or(px(0.), |line| tallest(&line.unwrapped_layout)),
+        }
+    }
+
+    /// The line that holds the whole text, and its cells there.
+    pub(crate) fn only_line(&self, text: usize) -> Option<(usize, Range<usize>)> {
+        let [fragment] = self.texts.get(text)?.as_slice() else {
+            return None;
+        };
+        let cells = fragment.glyphs.cells.clone();
+        let line = self
+            .lines
+            .partition_point(|line| line.end_cell as usize <= cells.start);
+        (line < self.lines.len()).then_some((line, cells))
+    }
+
+    /// Reports what `shifts`, sorted by line, move: the fragment of a text or of an inline box, or an
+    /// atom, and by how much its left and its right edge.
+    pub(crate) fn for_shifted(
+        &self,
+        shifts: &[LineShift],
+        mut moved: impl FnMut(crate::elements::InlineNode, usize, [Pixels; 2]),
+    ) {
+        use crate::elements::InlineNode;
+        let (Some(shaped), Some(last)) = (&self.shaped, shifts.last()) else {
+            return;
+        };
+        let mut open: SmallVec<[usize; 8]> = (1..=self.carried).collect();
+        let mut placed = vec![0; self.boxes.len()];
+        let mut atom = 0;
+        for (ix, line) in self.lines.iter().enumerate().take(last.line + 1) {
+            let shift = shifts.iter().find(|shift| shift.line == ix);
+            let at = |cell: usize| shift.map_or(px(0.), |shift| shift.at(cell));
+            let (first, end) = (line.first_cell as usize, line.end_cell as usize);
+            let mut lefts: SmallVec<[(usize, Pixels); 8]> =
+                open.iter().map(|&b| (b, at(first))).collect();
+            let mut close = |b: usize, left: Pixels, right: Pixels| {
+                if shift.is_some() {
+                    moved(InlineNode::Box(b), placed[b], [left, right]);
+                }
+                placed[b] += 1;
+            };
+            for cell in first..end {
+                match shaped.cells[cell].kind {
+                    CellKind::Open(b) => {
+                        open.push(b as usize);
+                        lefts.push((b as usize, at(cell)));
+                    }
+                    CellKind::Close(b) => {
+                        open.pop();
+                        if let Some(at_left) = lefts.iter().rposition(|(o, _)| *o == b as usize) {
+                            let (b, left) = lefts.remove(at_left);
+                            close(b, left, at(cell));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (b, left) in lefts {
+                close(b, left, at(end));
+            }
+            for cell in first..end {
+                if shaped.cells[cell].kind == CellKind::Atom {
+                    if shift.is_some() {
+                        moved(InlineNode::Atom(atom), 0, [at(cell); 2]);
+                    }
+                    atom += 1;
+                }
+            }
+            if shift.is_none() {
+                continue;
+            }
+            for (text, fragments) in self.texts.iter().enumerate() {
+                let mut on_line = false;
+                for (ix, fragment) in fragments.iter().enumerate() {
+                    let cells = &fragment.glyphs.cells;
+                    // A hyphen has no cells and stands after the fragment it ends.
+                    let by = if cells.is_empty() {
+                        at(end)
+                    } else {
+                        on_line = (first..end).contains(&cells.start);
+                        at(cells.start)
+                    };
+                    if on_line {
+                        moved(InlineNode::Text(text), ix, [by; 2]);
+                    }
+                }
+            }
         }
     }
 }
@@ -651,6 +769,7 @@ impl InlineContent {
         }
         shaper.flush();
         let mut out = shaper.out;
+        out.break_spaces = self.text_items().any(|text| text.rules.break_spaces);
         self.mark_opportunities(&mut out);
         let run = |strut: &Strut, len| FontRun {
             len,
@@ -930,6 +1049,9 @@ impl InlineContent {
                 CellKind::OutOfFlow => {}
                 CellKind::Glyphs { .. } if cell.ch == ' ' => {
                     x += cell.width;
+                    if shaped.break_spaces && self.rules_of(cell).1.break_spaces {
+                        content = x;
+                    }
                     hanging = true;
                     previous = ' ';
                 }
@@ -1100,6 +1222,7 @@ impl InlineContent {
         };
         let mut out = InlineLayout {
             shaped: Some(shaped.clone()),
+            carried: self.carried,
             content_width,
             size: size(known_width.unwrap_or(own_width), px(0.)),
             ..Default::default()
@@ -1459,6 +1582,9 @@ impl Placer<'_> {
             top,
             height,
             baseline,
+            first_cell: line.start as u32,
+            end_cell: line.end as u32,
+            ..Default::default()
         });
         if !self.detail {
             for cell in &cells[line.start..line.end] {
@@ -1490,11 +1616,15 @@ impl Placer<'_> {
             crate::TextAlign::Right => spare,
             _ => px(0.),
         } + indent;
+        let takes_room = |cell: &Cell| {
+            cell.ch != ' ' || (self.shaped.break_spaces && content.rules_of(cell).1.break_spaces)
+        };
         let last_content = (line.start..shown)
             .rev()
-            .find(|ix| {
-                matches!(cells[*ix].kind, CellKind::Atom)
-                    || (matches!(cells[*ix].kind, CellKind::Glyphs { .. }) && cells[*ix].ch != ' ')
+            .find(|ix| match cells[*ix].kind {
+                CellKind::Atom => true,
+                CellKind::Glyphs { .. } => takes_room(&cells[*ix]),
+                _ => false,
             })
             .filter(|_| line.cut.is_none());
         let gaps = if content.align == crate::TextAlign::Justify && !line.hard && line.cut.is_none()
@@ -1511,6 +1641,7 @@ impl Placer<'_> {
         } else {
             spare / gaps.len() as f32
         };
+        let (left, justified) = (x, !gaps.is_empty());
         let mut gaps = gaps.into_iter().peekable();
 
         let frame = |b: usize, left: Pixels, right: Pixels| {
@@ -1672,6 +1803,11 @@ impl Placer<'_> {
             }
             self.out.boxes[b].push(frame(b, left, right));
         }
+        let mark = self.shaped.ellipsis.as_ref().filter(|_| line.cut.is_some());
+        let right = mark.map_or(x, |mark| mark_x.unwrap_or(x) + mark.width);
+        if let Some(placed) = self.out.lines.last_mut() {
+            (placed.left, placed.right, placed.justified) = (left, right, justified);
+        }
         let hyphen_after = line.hyphen.then_some(last_content).flatten();
         for fragment in fragments {
             let InlineItemStyle::Text(text) = &content.items[fragment.item as usize] else {
@@ -1764,6 +1900,7 @@ impl Placer<'_> {
                     leading: strut.rules.leading,
                     ..Default::default()
                 }),
+                self.out.lines.len() - 1,
             ));
         }
         top + height

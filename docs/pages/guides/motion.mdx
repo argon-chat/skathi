@@ -37,7 +37,7 @@ Like a song until it overtakes the one above it:
 
 - `layout-transition` draws each row on its way from the old place to the new one. The layout is final at once, so a move costs no layout work per frame.
 - The key keeps an element with its song. Without it the text would change places, and no row would move.
-- `text-transition: numeric` rolls the digits that changed: up when the number grows, down when it falls. `tabular-nums` keeps the others still.
+- `text-transition: numeric` rolls the digits that changed: up when the number grows, down when it falls. `tabular-nums` keeps the others still. In a sentence, the words beside the number glide to make room.
 
 Put `layout-transition` on a block, a flex item or a grid item. A new size works too: the box grows without stretching its text.
 
