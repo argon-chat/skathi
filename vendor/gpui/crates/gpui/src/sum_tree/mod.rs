@@ -1,10 +1,10 @@
 mod cursor;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "proptest"))]
 pub mod property_test;
 mod tree_map;
 
+use arrayvec::ArrayVec;
 pub use cursor::{Cursor, FilterCursor, Iter};
-use heapless::Vec as ArrayVec;
 #[cfg(test)]
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator as _};
 use std::marker::PhantomData;
@@ -16,17 +16,6 @@ pub use tree_map::{MapSeekTarget, TreeMap, TreeSet};
 pub const TREE_BASE: usize = 2;
 #[cfg(not(test))]
 pub const TREE_BASE: usize = 6;
-
-// Helper for when we cannot use ArrayVec::<T>::push().unwrap() as T doesn't impl Debug
-trait CapacityResultExt {
-    fn unwrap_oob(self);
-}
-
-impl<T> CapacityResultExt for Result<(), T> {
-    fn unwrap_oob(self) {
-        self.unwrap_or_else(|_| panic!("item should fit into fixed size ArrayVec"))
-    }
-}
 
 /// An item that can be stored in a [`SumTree`]
 ///
@@ -254,9 +243,8 @@ impl<T: Item> SumTree<T> {
 
         let mut iter = iter.into_iter().fuse().peekable();
         while iter.peek().is_some() {
-            let items: ArrayVec<T, { 2 * TREE_BASE }, u8> =
-                iter.by_ref().take(2 * TREE_BASE).collect();
-            let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> =
+            let items: ArrayVec<T, { 2 * TREE_BASE }> = iter.by_ref().take(2 * TREE_BASE).collect();
+            let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }> =
                 items.iter().map(|item| item.summary(cx)).collect();
 
             let mut summary = item_summaries[0].clone();
@@ -296,8 +284,8 @@ impl<T: Item> SumTree<T> {
                 };
                 let child_summary = child_node.summary();
                 <T::Summary as Summary>::add_summary(summary, child_summary, cx);
-                child_summaries.push(child_summary.clone()).unwrap_oob();
-                child_trees.push(child_node.clone()).unwrap_oob();
+                child_summaries.push(child_summary.clone());
+                child_trees.push(child_node.clone());
 
                 if child_trees.len() == 2 * TREE_BASE {
                     parent_nodes.extend(current_parent_node.take());
@@ -328,8 +316,8 @@ impl<T: Item> SumTree<T> {
             .into_par_iter()
             .chunks(2 * TREE_BASE)
             .map(|items| {
-                let items: ArrayVec<T, { 2 * TREE_BASE }, u8> = items.into_iter().collect();
-                let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> =
+                let items: ArrayVec<T, { 2 * TREE_BASE }> = items.into_iter().collect();
+                let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }> =
                     items.iter().map(|item| item.summary(cx)).collect();
                 let mut summary = item_summaries[0].clone();
                 for item_summary in &item_summaries[1..] {
@@ -350,9 +338,9 @@ impl<T: Item> SumTree<T> {
                 .into_par_iter()
                 .chunks(2 * TREE_BASE)
                 .map(|child_nodes| {
-                    let child_trees: ArrayVec<SumTree<T>, { 2 * TREE_BASE }, u8> =
+                    let child_trees: ArrayVec<SumTree<T>, { 2 * TREE_BASE }> =
                         child_nodes.into_iter().collect();
-                    let child_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> = child_trees
+                    let child_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }> = child_trees
                         .iter()
                         .map(|child_tree| child_tree.summary().clone())
                         .collect();
@@ -807,16 +795,14 @@ impl<T: Item> SumTree<T> {
                 <T::Summary as Summary>::add_summary(summary, other_node.summary(), cx);
 
                 let height_delta = *height - other_node.height();
-                let mut summaries_to_append = ArrayVec::<T::Summary, { 2 * TREE_BASE }, u8>::new();
-                let mut trees_to_append = ArrayVec::<SumTree<T>, { 2 * TREE_BASE }, u8>::new();
+                let mut summaries_to_append = ArrayVec::<T::Summary, { 2 * TREE_BASE }>::new();
+                let mut trees_to_append = ArrayVec::<SumTree<T>, { 2 * TREE_BASE }>::new();
                 if height_delta == 0 {
                     summaries_to_append.extend(other_node.child_summaries().iter().cloned());
                     trees_to_append.extend(other_node.child_trees().iter().cloned());
                 } else if height_delta == 1 && !other_node.is_underflowing() {
-                    summaries_to_append
-                        .push(other_node.summary().clone())
-                        .unwrap_oob();
-                    trees_to_append.push(other).unwrap_oob();
+                    summaries_to_append.push(other_node.summary().clone());
+                    trees_to_append.push(other);
                 } else {
                     let tree_to_append = child_trees
                         .last_mut()
@@ -826,17 +812,15 @@ impl<T: Item> SumTree<T> {
                         child_trees.last().unwrap().0.summary().clone();
 
                     if let Some(split_tree) = tree_to_append {
-                        summaries_to_append
-                            .push(split_tree.0.summary().clone())
-                            .unwrap_oob();
-                        trees_to_append.push(split_tree).unwrap_oob();
+                        summaries_to_append.push(split_tree.0.summary().clone());
+                        trees_to_append.push(split_tree);
                     }
                 }
 
                 let child_count = child_trees.len() + trees_to_append.len();
                 if child_count > 2 * TREE_BASE {
-                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }, u8>;
-                    let right_summaries: ArrayVec<_, { 2 * TREE_BASE }, u8>;
+                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }>;
+                    let right_summaries: ArrayVec<_, { 2 * TREE_BASE }>;
                     let left_trees;
                     let right_trees;
 
@@ -881,7 +865,7 @@ impl<T: Item> SumTree<T> {
                     let left_items;
                     let right_items;
                     let left_summaries;
-                    let right_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8>;
+                    let right_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }>;
 
                     let midpoint = (child_count + child_count % 2) / 2;
                     {
@@ -946,10 +930,8 @@ impl<T: Item> SumTree<T> {
             *child_summaries.first_mut().unwrap() = first.summary().clone();
             if let Some(tree) = res {
                 if child_trees.len() < 2 * TREE_BASE {
-                    child_summaries
-                        .insert(0, tree.summary().clone())
-                        .unwrap_oob();
-                    child_trees.insert(0, tree).unwrap_oob();
+                    child_summaries.insert(0, tree.summary().clone());
+                    child_trees.insert(0, tree);
                     None
                 } else {
                     let new_child_summaries = {
@@ -1031,7 +1013,7 @@ impl<T: Item> SumTree<T> {
                         .iter()
                         .chain(child_summaries.iter())
                         .cloned();
-                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }, u8> =
+                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }> =
                         all_summaries.by_ref().take(midpoint).collect();
                     *child_summaries = all_summaries.collect();
 
@@ -1080,7 +1062,7 @@ impl<T: Item> SumTree<T> {
                         .iter()
                         .chain(item_summaries.iter())
                         .cloned();
-                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }, u8> =
+                    let left_summaries: ArrayVec<_, { 2 * TREE_BASE }> =
                         all_summaries.by_ref().take(midpoint).collect();
                     *item_summaries = all_summaries.collect();
 
@@ -1103,11 +1085,11 @@ impl<T: Item> SumTree<T> {
     ) -> Self {
         let height = left.0.height() + 1;
         let mut child_summaries = ArrayVec::new();
-        child_summaries.push(left.0.summary().clone()).unwrap_oob();
-        child_summaries.push(right.0.summary().clone()).unwrap_oob();
+        child_summaries.push(left.0.summary().clone());
+        child_summaries.push(right.0.summary().clone());
         let mut child_trees = ArrayVec::new();
-        child_trees.push(left).unwrap_oob();
-        child_trees.push(right).unwrap_oob();
+        child_trees.push(left);
+        child_trees.push(right);
         SumTree(Arc::new(Node::Internal {
             height,
             summary: sum(child_summaries.iter(), cx),
@@ -1353,8 +1335,8 @@ impl<T: KeyedItem> SumTree<T> {
 
                 let mut merged = merged.into_iter();
                 let mut leaves = node_sizes(merged.len()).map(|size| {
-                    let items: ArrayVec<T, _, _> = merged.by_ref().take(size).collect();
-                    let item_summaries: ArrayVec<_, _, _> =
+                    let items: ArrayVec<T, _> = merged.by_ref().take(size).collect();
+                    let item_summaries: ArrayVec<_, _> =
                         items.iter().map(|item| item.summary(cx)).collect();
                     Node::Leaf {
                         summary: sum(item_summaries.iter(), cx),
@@ -1384,8 +1366,8 @@ impl<T: KeyedItem> SumTree<T> {
     ) -> impl Iterator<Item = SumTree<T>> {
         let mut children = children.into_iter();
         node_sizes(children.len()).map(move |size| {
-            let child_trees: ArrayVec<SumTree<T>, _, _> = children.by_ref().take(size).collect();
-            let child_summaries: ArrayVec<_, _, _> = child_trees
+            let child_trees: ArrayVec<SumTree<T>, _> = children.by_ref().take(size).collect();
+            let child_summaries: ArrayVec<_, _> = child_trees
                 .iter()
                 .map(|tree| tree.summary().clone())
                 .collect();
@@ -1426,13 +1408,13 @@ pub enum Node<T: Item> {
     Internal {
         height: u8,
         summary: T::Summary,
-        child_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8>,
-        child_trees: ArrayVec<SumTree<T>, { 2 * TREE_BASE }, u8>,
+        child_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }>,
+        child_trees: ArrayVec<SumTree<T>, { 2 * TREE_BASE }>,
     },
     Leaf {
         summary: T::Summary,
-        items: ArrayVec<T, { 2 * TREE_BASE }, u8>,
-        item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8>,
+        items: ArrayVec<T, { 2 * TREE_BASE }>,
+        item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }>,
     },
 }
 
@@ -1497,14 +1479,14 @@ impl<T: Item> Node<T> {
         }
     }
 
-    fn child_trees(&self) -> &ArrayVec<SumTree<T>, { 2 * TREE_BASE }, u8> {
+    fn child_trees(&self) -> &ArrayVec<SumTree<T>, { 2 * TREE_BASE }> {
         match self {
             Node::Internal { child_trees, .. } => child_trees,
             Node::Leaf { .. } => panic!("Leaf nodes have no child trees"),
         }
     }
 
-    fn items(&self) -> &ArrayVec<T, { 2 * TREE_BASE }, u8> {
+    fn items(&self) -> &ArrayVec<T, { 2 * TREE_BASE }> {
         match self {
             Node::Leaf { items, .. } => items,
             Node::Internal { .. } => panic!("Internal nodes have no items"),

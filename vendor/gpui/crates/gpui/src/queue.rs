@@ -10,8 +10,6 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, atomic::AtomicUsize},
 };
 
-use rand::{Rng, SeedableRng, rngs::SmallRng};
-
 use crate::Priority;
 
 /// Run a main-thread task with nested frame turns disabled.
@@ -30,6 +28,22 @@ pub fn run_foreground_turn(mut next: impl FnMut() -> Option<crate::RunnableVaria
     while start.elapsed() < std::time::Duration::from_millis(2) {
         let Some(task) = next() else { break };
         run_foreground_task(task);
+    }
+}
+
+/// SplitMix64: the choice between priorities needs an even spread, not secrecy.
+#[derive(Default)]
+struct Dice(u64);
+
+impl Dice {
+    /// True with the probability `weight / mass`.
+    fn roll(&mut self, weight: u32, mass: u32) -> bool {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut bits = self.0;
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bits ^= bits >> 31;
+        ((bits >> 32) * u64::from(mass)) >> 32 < u64::from(weight)
     }
 }
 
@@ -224,7 +238,7 @@ impl<T> Drop for PriorityQueueSender<T> {
 #[doc(hidden)]
 pub struct PriorityQueueReceiver<T> {
     state: Arc<PriorityQueueState<T>>,
-    rand: SmallRng,
+    dice: Dice,
     disconnected: bool,
 }
 
@@ -235,7 +249,7 @@ impl<T> Clone for PriorityQueueReceiver<T> {
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Self {
             state: Arc::clone(&self.state),
-            rand: SmallRng::seed_from_u64(0),
+            dice: Dice::default(),
             disconnected: self.disconnected,
         }
     }
@@ -284,7 +298,7 @@ impl<T> PriorityQueueReceiver<T> {
 
         let receiver = PriorityQueueReceiver {
             state,
-            rand: SmallRng::seed_from_u64(0),
+            dice: Dice::default(),
             disconnected: false,
         };
 
@@ -345,7 +359,7 @@ impl<T> PriorityQueueReceiver<T> {
         let mut mass = high + medium + low;
 
         if !queues.high_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::High.weight(), mass);
+            let flip = self.dice.roll(P::High.weight(), mass);
             if flip {
                 return Ok(queues.high_priority.pop_front());
             }
@@ -353,7 +367,7 @@ impl<T> PriorityQueueReceiver<T> {
         }
 
         if !queues.medium_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::Medium.weight(), mass);
+            let flip = self.dice.roll(P::Medium.weight(), mass);
             if flip {
                 return Ok(queues.medium_priority.pop_front());
             }
@@ -361,7 +375,7 @@ impl<T> PriorityQueueReceiver<T> {
         }
 
         if !queues.low_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::Low.weight(), mass);
+            let flip = self.dice.roll(P::Low.weight(), mass);
             if flip {
                 return Ok(queues.low_priority.pop_front());
             }
@@ -418,7 +432,7 @@ impl<T> PriorityQueueReceiver<T> {
         let mut mass = high + medium + low; //%
 
         if !queues.high_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::High.weight(), mass);
+            let flip = self.dice.roll(P::High.weight(), mass);
             if flip {
                 return Ok(queues.high_priority.pop_front());
             }
@@ -426,7 +440,7 @@ impl<T> PriorityQueueReceiver<T> {
         }
 
         if !queues.medium_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::Medium.weight(), mass);
+            let flip = self.dice.roll(P::Medium.weight(), mass);
             if flip {
                 return Ok(queues.medium_priority.pop_front());
             }
@@ -434,7 +448,7 @@ impl<T> PriorityQueueReceiver<T> {
         }
 
         if !queues.low_priority.is_empty() {
-            let flip = self.rand.random_ratio(P::Low.weight(), mass);
+            let flip = self.dice.roll(P::Low.weight(), mass);
             if flip {
                 return Ok(queues.low_priority.pop_front());
             }

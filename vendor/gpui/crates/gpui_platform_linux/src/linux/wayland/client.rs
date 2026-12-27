@@ -3,7 +3,7 @@ use std::{
     hash::Hash,
     ops::Range,
     os::{
-        fd::{AsRawFd, BorrowedFd, FromRawFd as _, RawFd},
+        fd::{AsFd as _, FromRawFd as _, RawFd},
         unix::net::UnixStream,
     },
     path::PathBuf,
@@ -20,7 +20,6 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
-use filedescriptor::Pipe;
 use gpui::support::{ResultExt as _, collections::FxHashMap};
 use smallvec::SmallVec;
 use url::Url;
@@ -670,7 +669,7 @@ impl Drop for DragIcon {
 
 impl DragIcon {
     fn new(globals: &Globals, image: &gpui::PlatformDragImage, scale: i32) -> Option<Self> {
-        use std::{io::Write, os::fd::AsFd};
+        use std::io::Write;
         let w = i32::try_from(image.width).ok()?;
         let h = i32::try_from(image.height).ok()?;
         if !(1..=1024).contains(&w)
@@ -3426,14 +3425,13 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     state.drag.position = Point::new(x.into(), y.into());
                     answer_offer(&data_offer, serial, mime, gpui::DropOperation::None);
 
-                    let Ok(pipe) = Pipe::new() else { return };
-                    data_offer.receive(mime.to_string(), unsafe {
-                        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
-                    });
-                    let fd = pipe.read;
-                    drop(pipe.write);
+                    let Ok((read, write)) = std::io::pipe() else {
+                        return;
+                    };
+                    data_offer.receive(mime.to_string(), write.as_fd());
+                    drop(write);
                     let task = state.common.borrow().background_executor.spawn(async {
-                        let bytes = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
+                        let bytes = read_fd_with_timeout(read, PIPE_READ_TIMEOUT)?;
                         anyhow::Ok(String::from_utf8(bytes)?)
                     });
                     let this = this.clone();

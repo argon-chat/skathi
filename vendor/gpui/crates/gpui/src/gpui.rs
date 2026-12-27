@@ -5,7 +5,7 @@
 pub extern crate accesskit;
 mod resource_loader;
 pub use resource_loader::{ResourceLoadOptions, ResourceLoader};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "proptest"))]
 pub extern crate proptest;
 /// Subsecond entry points for hot-patching callbacks outside GPUI's render boundaries.
 #[cfg(all(
@@ -124,7 +124,6 @@ pub mod private {
     pub use anyhow;
 
     pub use inventory;
-    pub use rand;
     #[cfg(feature = "schemars")]
     pub use schemars;
     pub use serde;

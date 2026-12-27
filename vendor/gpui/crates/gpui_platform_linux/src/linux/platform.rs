@@ -1,3 +1,5 @@
+#[cfg(feature = "wayland")]
+use std::io::{PipeReader, Read as _};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -10,8 +12,6 @@ use std::{
 use std::{ffi::OsString, time::Duration};
 #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 use std::{fs::File, os::fd::AsFd};
-#[cfg(feature = "wayland")]
-use std::{io::Read as _, os::fd::AsRawFd};
 
 #[cfg(feature = "wayland")]
 use anyhow::ensure;
@@ -1311,37 +1311,26 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
 pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(feature = "wayland")]
-pub(super) fn read_fd_with_timeout(
-    mut fd: filedescriptor::FileDescriptor,
-    timeout: Duration,
-) -> Result<Vec<u8>> {
-    fd.set_non_blocking(true)?;
+pub(super) fn read_fd_with_timeout(mut pipe: PipeReader, timeout: Duration) -> Result<Vec<u8>> {
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        io::Errno,
+    };
+
+    let wait = Timespec::try_from(timeout)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let mut poll_fds = [filedescriptor::pollfd {
-            fd: fd.as_raw_fd(),
-            events: filedescriptor::POLLIN,
-            revents: 0,
-        }];
-        let ready = match filedescriptor::poll(&mut poll_fds, Some(timeout)) {
-            Ok(ready) => ready,
-            Err(filedescriptor::Error::Poll(err))
-                if err.kind() == std::io::ErrorKind::Interrupted =>
-            {
-                continue;
-            }
+        match poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&wait)) {
+            Ok(0) => anyhow::bail!("timed out waiting for data on pipe after {timeout:?}"),
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
             Err(err) => return Err(err.into()),
-        };
-        if ready == 0 {
-            anyhow::bail!("timed out waiting for data on pipe after {timeout:?}");
         }
-        match fd.read(&mut chunk) {
+        match pipe.read(&mut chunk) {
             Ok(0) => return Ok(buffer),
             Ok(len) => buffer.extend_from_slice(&chunk[..len]),
-            Err(err)
-                if err.kind() == std::io::ErrorKind::WouldBlock
-                    || err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err.into()),
         }
     }
@@ -2035,31 +2024,29 @@ mod tests {
 
         #[test]
         fn reads_data_written_before_close() {
-            let mut pipe = filedescriptor::Pipe::new().unwrap();
-            pipe.write.write_all(b"hello clipboard").unwrap();
-            drop(pipe.write);
+            let (read, mut write) = std::io::pipe().unwrap();
+            write.write_all(b"hello clipboard").unwrap();
+            drop(write);
 
-            let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
+            let bytes = read_fd_with_timeout(read, PIPE_READ_TIMEOUT).unwrap();
             assert_eq!(bytes, b"hello clipboard");
         }
 
         #[test]
         fn returns_empty_when_writer_closes_without_writing() {
-            let pipe = filedescriptor::Pipe::new().unwrap();
-            drop(pipe.write);
+            let (read, write) = std::io::pipe().unwrap();
+            drop(write);
 
-            let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
+            let bytes = read_fd_with_timeout(read, PIPE_READ_TIMEOUT).unwrap();
             assert!(bytes.is_empty());
         }
 
         #[test]
         fn times_out_when_writer_never_writes() {
-            let pipe = filedescriptor::Pipe::new().unwrap();
-            let _open_writer = pipe.write;
-
+            let (read, _write) = std::io::pipe().unwrap();
             let timeout = Duration::from_millis(50);
             let started = Instant::now();
-            let result = read_fd_with_timeout(pipe.read, timeout);
+            let result = read_fd_with_timeout(read, timeout);
             let elapsed = started.elapsed();
 
             let err = result.unwrap_err();
@@ -2072,11 +2059,10 @@ mod tests {
 
         #[test]
         fn times_out_when_writer_stalls_after_partial_write() {
-            let mut pipe = filedescriptor::Pipe::new().unwrap();
-            pipe.write.write_all(b"partial").unwrap();
-            let _open_writer = pipe.write;
+            let (read, mut write) = std::io::pipe().unwrap();
+            write.write_all(b"partial").unwrap();
 
-            let err = read_fd_with_timeout(pipe.read, Duration::from_millis(50)).unwrap_err();
+            let err = read_fd_with_timeout(read, Duration::from_millis(50)).unwrap_err();
             assert!(
                 err.to_string().contains("timed out"),
                 "unexpected error: {err}"
@@ -2085,13 +2071,13 @@ mod tests {
 
         #[test]
         fn slow_writer_resets_deadline_between_chunks() {
-            let pipe = filedescriptor::Pipe::new().unwrap();
+            let (read, write) = std::io::pipe().unwrap();
             let chunks = 12;
             let gap = Duration::from_millis(40);
             let timeout = Duration::from_millis(400);
 
             let writer = std::thread::spawn({
-                let mut write = pipe.write;
+                let mut write = write;
                 move || {
                     for _ in 0..chunks {
                         std::thread::sleep(gap);
@@ -2101,23 +2087,23 @@ mod tests {
             });
             // The total transfer (~480ms) exceeds the timeout; this only
             // passes because the timeout is re-armed per chunk.
-            let bytes = read_fd_with_timeout(pipe.read, timeout).unwrap();
+            let bytes = read_fd_with_timeout(read, timeout).unwrap();
             writer.join().unwrap();
             assert_eq!(bytes, vec![b'x'; 1000 * chunks]);
         }
 
         #[test]
         fn reads_payload_larger_than_pipe_capacity() {
-            let pipe = filedescriptor::Pipe::new().unwrap();
+            let (read, write) = std::io::pipe().unwrap();
             // Exceeds the 64 KiB pipe capacity, forcing the writer to block.
             let payload = vec![b'z'; 1024 * 1024];
 
             let writer = std::thread::spawn({
-                let mut write = pipe.write;
+                let mut write = write;
                 let payload = payload.clone();
                 move || write.write_all(&payload).unwrap()
             });
-            let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
+            let bytes = read_fd_with_timeout(read, PIPE_READ_TIMEOUT).unwrap();
             writer.join().unwrap();
             assert_eq!(bytes, payload);
         }

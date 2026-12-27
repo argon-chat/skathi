@@ -366,7 +366,7 @@ pub struct Hsla {
     pub a: f32,
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 mod property {
     use super::Hsla;
     use proptest::prelude::*;
