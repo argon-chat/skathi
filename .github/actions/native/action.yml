@@ -46,8 +46,13 @@ runs:
       name: Free disk space
       shell: bash
       run: |
-        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
         df -h /
+        # In the background: it takes over a minute. Renamed first, as setup-dotnet installs to /usr/share/dotnet.
+        for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; do
+          if [ -d "$dir" ]; then sudo mv "$dir" "$dir.unused"; fi
+        done
+        sudo sh -c 'rm -rf /usr/share/dotnet.unused /usr/local/lib/android.unused /opt/ghc.unused \
+          /usr/local/.ghcup.unused /opt/hostedtoolcache/CodeQL.unused > /dev/null 2>&1 &'
 
     # The headers the -sys crates probe through pkg-config, and clang-20 with libstdc++ 12+ for redjs's
     # C++23 (std::expected). Installed when missing, through apt and passwordless sudo.

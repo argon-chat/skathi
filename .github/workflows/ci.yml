@@ -49,6 +49,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/css-checker
       - name: Types
         run: bun run typecheck
       - name: Svelte custom renderer on the latest 5.59 patch
@@ -74,7 +75,6 @@ jobs:
           if-no-files-found: ignore
       - name: Precompiled runtime shaders are current
         run: bun run runtime-shaders:check
-      - uses: ./.github/actions/css-checker
       - name: Tests
         run: bun run test
       - name: Format
@@ -565,9 +565,9 @@ jobs:
           id=$(displayplacer list | awk '/^Persistent screen id:/ { print $4; exit }')
           displayplacer "id:$id res:1920x1080 hz:60 color_depth:7 scaling:off origin:(0,0) degree:0"
           displayplacer list | grep -m1 '^Resolution:'
-      - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target ${{ matrix.leg.target }}
+      - uses: ./.github/actions/css-checker
       - if: runner.os == 'macOS'
         name: Metal toolchain for window.gpu app builds
         run: xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
@@ -633,9 +633,9 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           cache: e2e
-      - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target x86_64-pc-windows-msvc
+      - uses: ./.github/actions/css-checker
       # WARP shares the CPU with the host. Run one spec file at a time.
       - name: Specs
         working-directory: packages/test
@@ -732,12 +732,12 @@ jobs:
           summary=$(vulkaninfo --summary 2>&1)
           echo "$summary" | grep -E 'apiVersion|deviceName|driverName'
           echo "$summary" | grep -qE 'apiVersion *= *1\.1\.' || { echo "::error::the Profiles layer did not take"; exit 1; }
-      - uses: ./.github/actions/css-checker
       # Build the hosts separately to keep Cargo from unifying their features.
       - name: The iot host
         run: cargo build --locked -p sk-iot-host --target aarch64-unknown-linux-gnu
       - name: The desktop host
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu
+      - uses: ./.github/actions/css-checker
       # Otherwise layer-picture compiles dev dependencies alongside timing-sensitive specs.
       - name: Prebuild the surface example for layer-picture
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu --example surface
