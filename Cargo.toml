@@ -17,7 +17,7 @@ members = [
     "crates/sk-storage",    # localStorage on a disk: folders, atomic writes, DPAPI at rest
     "crates/sk-clipboard",  # navigator.clipboard over the SAME gpui clipboard the <input> uses
     "crates/sk-webview",    # <iframe>: a document in the platform webview (WebView2), under the app surface
-    "crates/sk-thorvg-sys", # ThorVG C++ submodule + checked-in FFI (sk-lottie's `thorvg` feature)
+    "crates/sk-thorvg-sys", # ThorVG C++ submodule + checked-in FFI (sk-lottie)
     "crates/sk-vpx-sys",    # vendored libvpx VP9 decoder (cc, no nasm) + a safe wrapper (sk-sticker's video)
     "crates/sk-yuv",        # I420 + alpha to straight BGRA at any size, SIMD (optimised in dev, below)
     "crates/sk-intrinsics", # skathi:intrinsics SIMD kernels
@@ -415,10 +415,53 @@ debug = true
 package.sk-app.strip = "none"
 package.sk-iot-host.strip = "none"
 
-# Cargo's "*" profile excludes workspace members, including gpui.
+# Unoptimised taffy layout and cascade dominated frame time, so dependencies are optimised. The level
+# is the default and not `package."*"`: "*" also reaches proc macros and build scripts, which run once
+# and take longer to optimise than to run. Workspace members opt out by name.
+[profile.dev]
+opt-level = 2
+
 [profile.dev.package]
+sk-app.opt-level = 0
+sk-audio.opt-level = 0
+sk-capi.opt-level = 0
+sk-clipboard.opt-level = 0
+sk-crash.opt-level = 0
+sk-css.opt-level = 0
+sk-desktop.opt-level = 0
+sk-devtools-proto.opt-level = 0
+sk-devtools-ui.opt-level = 0
+sk-editor.opt-level = 0
+sk-effects.opt-level = 0
+sk-elements.opt-level = 0
+sk-ffi.opt-level = 0
+sk-gamepad.opt-level = 0
+sk-hid.opt-level = 0
+sk-hotkeys.opt-level = 0
+sk-iot-crypto.opt-level = 0
+sk-iot-host.opt-level = 0
+sk-isolate.opt-level = 0
+sk-locale.opt-level = 0
+sk-lottie.opt-level = 0
+sk-net.opt-level = 0
+sk-payload.opt-level = 0
+sk-permissions.opt-level = 0
+sk-render-shaders.opt-level = 0
+sk-runtime.opt-level = 0
+sk-serial.opt-level = 0
+sk-sticker.opt-level = 0
+sk-storage.opt-level = 0
+sk-thorvg-sys.opt-level = 0
+sk-tree.opt-level = 0
+sk-usb.opt-level = 0
+sk-video.opt-level = 0
+sk-vpx-sys.opt-level = 0
+sk-webview.opt-level = 0
+sk-windows.opt-level = 0
+skathi.opt-level = 0
+skathi-macros.opt-level = 0
 skathi-gpui = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
-skathi-gpui-macros = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
+skathi-gpui-macros.opt-level = 0
 skathi-gpui-platform = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
 skathi-gpui-linux = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
 skathi-gpui-wgpu = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
@@ -426,10 +469,6 @@ skathi-gpui-ios = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpack
 skathi-gpui-apple = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
 skathi-gpui-macos = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
 skathi-gpui-windows = { opt-level = 2, codegen-units = 16, split-debuginfo = "unpacked", debug = "limited" }
-
-# Unoptimised taffy layout and cascade dominated frame time.
-[profile.dev.package."*"]
-opt-level = 2
 
 # Pixel kernel: generic `image::imageops::resize` compiles at the calling crate's opt-level.
 [profile.dev.package.sk-resample]
