@@ -74,6 +74,7 @@ test(
         last = now;
         if (same) return now;
         await Bun.sleep(500);
+        return null;
       });
     };
     const moving = await settled();
