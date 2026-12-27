@@ -1,21 +1,69 @@
 name: Rust toolchain
-description: The pinned Rust toolchain with the given targets and a GitHub Actions compiler cache.
+description: The pinned Rust toolchain with the given targets and a compiler cache kept as one archive per job.
 
 inputs:
   targets:
     description: Comma-separated Rust target triples
     required: true
+  cache:
+    description: Name of the compiler cache archive to restore; without one the cache lasts for the job only
+    default: ""
+  save-cache:
+    description: "false in a job that borrows another job's archive"
+    default: "true"
 
 runs:
   using: composite
   steps:
     # A job can install a native target first and add the CSS checker's Wasm target later.
-    - if: env.SCCACHE_PATH == ''
+    - id: first
+      if: env.SCCACHE_PATH == ''
+      shell: bash
+      env:
+        PREFIX: sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
+        INPUTS: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/redjs/redjs/pins.txt') }}
+        SAVES: ${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/master' }}
+      run: |
+        {
+          echo "prefix=$PREFIX"
+          echo "key=$PREFIX$INPUTS-$(date -u +%F)"
+          echo "saves=$SAVES"
+        } >> "$GITHUB_OUTPUT"
+    - if: steps.first.outcome == 'success'
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       with:
         version: v0.20.1
+    # One archive, not sccache's GitHub backend: that uploads each object as an entry, and a repository may
+    # upload only 200 a minute. Pull requests only read, or their entries push master's out of the 10 GB.
+    - if: inputs.cache != '' && steps.first.outputs.saves == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: ${{ steps.first.outputs.key }}
+        restore-keys: ${{ steps.first.outputs.prefix }}
+    - if: inputs.cache != '' && steps.first.outputs.saves == 'false'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: ${{ steps.first.outputs.key }}
+        restore-keys: ${{ steps.first.outputs.prefix }}
+    # An archive holds what one build uses: objects its last build did not read or write go. sccache sets an
+    # object's time on a hit, and tar keeps it.
+    - if: inputs.cache != '' && steps.first.outputs.saves == 'true'
+      name: Drop unused compiler cache objects
+      shell: bash
+      env:
+        CACHE_DIR: ${{ runner.temp }}/sccache
+      run: |
+        mkdir -p "$CACHE_DIR"
+        du -sh "$CACHE_DIR"
+        if [[ -e "$CACHE_DIR/started" ]]; then find "$CACHE_DIR" -type f ! -newer "$CACHE_DIR/started" -delete; fi
+        touch "$CACHE_DIR/started"
+        du -sh "$CACHE_DIR"
     - name: Rust
       shell: bash
+      env:
+        CACHE_DIR: ${{ runner.temp }}/sccache
       run: |
         if ! command -v rustup >/dev/null; then
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
@@ -24,7 +72,9 @@ runs:
         fi
         rustup toolchain install 1.100.0 --profile minimal --target ${{ inputs.targets }}
         {
-          echo 'SCCACHE_GHA_ENABLED=true'
+          echo "SCCACHE_DIR=$CACHE_DIR"
+          echo 'SCCACHE_CACHE_SIZE=4G'
+          echo 'SCCACHE_IDLE_TIMEOUT=0'
           echo 'RUSTC_WRAPPER=sccache'
           echo 'CARGO_INCREMENTAL=0'
         } >> "$GITHUB_ENV"

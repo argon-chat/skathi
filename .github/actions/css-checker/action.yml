@@ -9,28 +9,41 @@ inputs:
 runs:
   using: composite
   steps:
+    # Git's object names, not hashFiles: the module is the same on every platform, so one job builds it for all.
+    - id: key
+      shell: bash
+      env:
+        KIND: ${{ inputs.release == 'true' && 'release' || 'dev' }}
+      run: |
+        inputs=$(git rev-parse HEAD:package.json HEAD:Cargo.toml HEAD:Cargo.lock HEAD:rust-toolchain.toml \
+          HEAD:.cargo/config.toml HEAD:scripts/css-engine.ts HEAD:crates/sk-css HEAD:crates/sk-effects \
+          HEAD:vendor/gpui/crates HEAD:vendor/taffy)
+        echo "key=css-checker-$KIND-$(git hash-object --stdin <<<"$inputs")" >> "$GITHUB_OUTPUT"
     # A hit holds a checker built from the same inputs, and --ensure confirms it without Rust.
-    - name: Cache the CSS checker
+    - name: Restore the CSS checker
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
         path: |
           packages/cli/check/sk-css.wasm.br
           target/css-check-inputs.json
-        key: css-checker-${{ inputs.release == 'true' && 'release' || 'dev' }}-${{ hashFiles('package.json', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'scripts/css-engine.ts', 'crates/sk-css/**', 'crates/sk-effects/**', 'vendor/gpui/crates/**', 'vendor/taffy/Cargo.toml', 'vendor/taffy/src/**') }}
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true
     - if: steps.cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/rust
       with:
         targets: wasm32-unknown-unknown
-    - if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-        key: css-checker-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        cache: ${{ runner.os == 'Linux' && 'css-checker' || '' }}
     - name: Build the CSS checker
       # Git Bash puts its link.exe ahead of MSVC for Cargo's host build scripts.
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: bun scripts/css-engine.ts --ensure ${{ inputs.release == 'true' && '--release' || '' }}
+    # Now, not when the job ends: the other jobs of the run look for it after their host is built.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          packages/cli/check/sk-css.wasm.br
+          target/css-check-inputs.json
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true

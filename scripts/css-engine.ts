@@ -33,9 +33,16 @@ function graphKey(manifests: string[]) {
   return hash.digest("hex");
 }
 
+/** A checkout with CRLF line endings has the digest of one without. */
+function source(path: string): Buffer {
+  const bytes = readFileSync(path);
+  if (!bytes.includes("\r\n") || !/\.(rs|toml|ts)$/.test(path)) return bytes;
+  return Buffer.from(bytes.toString("utf8").replaceAll("\r\n", "\n"));
+}
+
 function read(path: string): Buffer {
   try {
-    return readFileSync(join(root, path));
+    return source(join(root, path));
   } catch {
     return Buffer.alloc(0);
   }
@@ -123,7 +130,7 @@ function sourceDigest(): Buffer {
     for (const entry of readdirSync(join(root, dir), { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const path = join(entry.parentPath, entry.name);
-      const text = readFileSync(path);
+      const text = source(path);
       contents.set(rel(path), text);
       if (!entry.name.endsWith(".rs")) continue;
       for (const [, file] of text.toString("utf8").matchAll(included)) {

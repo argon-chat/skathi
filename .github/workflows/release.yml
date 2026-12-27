@@ -59,6 +59,12 @@ jobs:
     with:
       ref: ${{ github.event.inputs.tag || github.ref_name }}
 
+  capi:
+    needs: [vendor]
+    uses: ./.github/workflows/capi.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref_name }}
+
   hosts:
     name: Hosts (${{ matrix.name }})
     needs: [sk-aot]
@@ -154,7 +160,7 @@ jobs:
 
   publish:
     name: GitHub release
-    needs: [hosts]
+    needs: [hosts, capi]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -23,7 +23,7 @@ const notDesktop = (what: string): Error | null =>
 export interface FeatureExeOptions {
   /** Cargo features, e.g. */
   features: string[];
-  /** Without sk-app's default features: on Windows, the Direct3D 11 renderer instead of Direct3D 12. */
+  /** Without sk-app's default features. */
   noDefaultFeatures?: boolean;
   log?: (line: string) => void;
 }

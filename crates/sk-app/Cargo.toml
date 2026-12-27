@@ -211,6 +211,8 @@ specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"], option
 specta-serde = { version = "=0.0.15", optional = true }
 specta-typescript = { version = "=0.0.15", optional = true }
 
+# A dev-dependency feature that the app's own build lacks makes every example and test recompile gpui
+# and redjs: enable it in the platform's [dependencies] too.
 [dev-dependencies]
 sk-render-shaders.workspace = true
 tempfile = "3"
@@ -272,7 +274,10 @@ gpui_platform = { workspace = true, features = ["font-kit"] }
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSWindow", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2", "objc2-core-foundation", "libc"] }
+# For the tests only, like `libc` of objc2-foundation.
+dispatch2 = "0.3.1"
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["AEMach"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "UNError", "UNNotification", "UNNotificationAction", "UNNotificationAttachment", "UNNotificationCategory",
     "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound",
@@ -313,6 +318,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Com",
+    # For the tests only.
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",

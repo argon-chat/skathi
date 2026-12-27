@@ -49,6 +49,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/css-checker
       - name: Types
         run: bun run typecheck
       - name: Svelte custom renderer on the latest 5.59 patch
@@ -74,7 +75,6 @@ jobs:
           if-no-files-found: ignore
       - name: Precompiled runtime shaders are current
         run: bun run runtime-shaders:check
-      - uses: ./.github/actions/css-checker
       - name: Tests
         run: bun run test
       - name: Format
@@ -124,6 +124,8 @@ jobs:
       - name: Apps from the packed runtime and CLI
         run: bun scripts/smoke-packages.ts
 
+  # Every cargo step selects the same packages: another selection compiles gpui and redjs again. Only this
+  # job and e2e save compiler archives, one per platform each, which is what the 10 GB of caches hold.
   rust:
     name: Rust (${{ matrix.name }})
     strategy:
@@ -143,7 +145,7 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -158,11 +160,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
-      # A JSC pin bump fails here until the entry points the aot-nojit workload removes (the JIT's,
-      # WebAssembly's) are reviewed.
-      - if: runner.os == 'Windows'
-        name: Removed entry points match the pinned engine
-        run: bun scripts/aot/no-jit.ts --check
+          cache: rust
       - if: runner.os == 'macOS'
         name: Signed Mach-O image unwinds into its caller
         run: bun scripts/aot/verify-macho.ts
@@ -178,6 +176,186 @@ jobs:
             gstreamer1.0-plugins-good gstreamer1.0-libav fonts-noto-cjk
           echo "SK_VIDEO_REQUIRE_GSTREAMER=1" >> "$GITHUB_ENV"
           echo "SK_TEST_CJK_FONTS=1" >> "$GITHUB_ENV"
+      - name: Tests
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --target ${{ matrix.target }}
+      - name: Check Web Crypto support table
+        run: bun scripts/webcrypto.ts --check --exe target/${{ matrix.target }}/debug/examples/webcrypto
+      - name: Check out Web Crypto platform tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: web-platform-tests/wpt
+          ref: 902f3a7f04481ac547adc3521c7175ce5e7cd24b
+          sparse-checkout: WebCryptoAPI
+          persist-credentials: false
+          path: .wpt
+      # The algorithms Skathi IoT adds; redjs's own run in its CI.
+      - name: Web Crypto platform tests
+        env:
+          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --test wpt --target ${{ matrix.target }} -- --ignored
+      # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
+      # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
+      - if: runner.os == 'Windows'
+        name: SQLite exports only redjs symbols
+        shell: bash
+        run: |
+          set -eo pipefail
+          archive=$(grep -l rjs_sql_open_v2 $(find target/${{ matrix.target }}/debug/build -path '*redjs*' -name redjs_sqlite.lib) | head -1)
+          llvm-nm -g --defined-only "$archive" | awk 'NF == 3 { print $3 }' |
+            awk '/^rjs_sql_open_v2$/ { found=1 } !/^(rjs_|redjs_|__real@|__xmm@|__ymm@|\?\?_C@)/ { print; bad=1 } END { exit (bad || !found) }'
+      - if: runner.os == 'Windows'
+        name: Power request lifetime
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --lib --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored
+      - if: runner.os == 'macOS'
+        name: Default app of a URL scheme
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --test protocol_macos --target ${{ matrix.target }} -- --ignored --test-threads=1
+      - if: runner.os == 'Linux'
+        name: CSS reference covers native property support
+        shell: bash
+        run: |
+          set -o pipefail
+          target/${{ matrix.target }}/debug/examples/css-catalog | bun scripts/check-css-reference.ts
+
+  lifetimes:
+    name: Isolate lifetimes (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.isolates == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
+            target: aarch64-apple-darwin
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # Debug info is most of a test build's disk; a hosted runner has little.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: ${{ matrix.target }}
+          cache: rust
+          save-cache: "false"
+      - name: Isolate, pool, worker and worklet lifetimes
+        shell: bash
+        run: |
+          cargo test --locked --workspace --exclude "skathi-gpui*" --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
+            -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
+          grep -q ' 6 passed;' "$RUNNER_TEMP/churn.log"
+
+  features:
+    name: Feature sets (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: macOS arm64
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
+            target: aarch64-apple-darwin
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # Debug info is most of a test build's disk; a hosted runner has little.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: ${{ matrix.target }}
+          cache: rust
+          save-cache: "false"
+      - name: Embedding facade with default desktop services
+        run: cargo check --locked -p skathi --target ${{ matrix.target }}
+      - name: Embedding facade with minimal desktop services
+        run: cargo check --locked -p skathi --no-default-features --features prod,storages,clipboard --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: The iot release host builds
+        run: cargo check --locked -p sk-iot-host --features prod,no-devtools --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: The iot host leaves the desktop services' dependencies out
+        shell: bash
+        run: |
+          tree=$(cargo tree --locked -p sk-iot-host --target ${{ matrix.target }} -e normal)
+          left=$(grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' <<<"$tree" || true)
+          if [ -n "$left" ]; then
+            echo "::error::a desktop service dependency is still in the iot host; gate it behind its sk-app feature:"
+            echo "$left"
+            exit 1
+          fi
+      - if: runner.os == 'Linux'
+        name: sk-tree without video
+        run: cargo test --locked -p sk-tree --lib --no-default-features --features webgpu,lottie --target ${{ matrix.target }}
+
+  # As in rust: one package selection per platform.
+  renderer:
+    name: Renderer (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: macOS arm64
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
+            target: aarch64-apple-darwin
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # Debug info is most of a test build's disk; a hosted runner has little.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: ${{ matrix.target }}
+          cache: rust
+          save-cache: "false"
+      - if: runner.os == 'Linux'
+        name: CJK fonts
+        run: |
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends fonts-noto-cjk
+          echo "SK_TEST_CJK_FONTS=1" >> "$GITHUB_ENV"
+      # lavapipe
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/wayland
       # Compile the standalone effect fixtures as well as the packed renderer below.
       - if: runner.os == 'macOS'
         name: Generated MSL compiles
@@ -191,8 +369,7 @@ jobs:
           for f in "$RUNNER_TEMP"/standalone-effects/*.metal; do
             xcrun -sdk macosx metal -c "$f" -o /dev/null
           done
-      - if: runner.os == 'Windows' || runner.os == 'macOS'
-        name: Compile the app output hook
+      - name: Compile the app output hook
         shell: bash
         run: bun run shaders --app packages/test/fixtures/final-color --out "$RUNNER_TEMP/final-color"
       - if: runner.os == 'Windows' || runner.os == 'macOS'
@@ -215,7 +392,7 @@ jobs:
           SK_RENDER_FIXTURE_DIR: ${{ runner.temp }}/renderer-sets
         run: >-
           cargo test --locked
-          -p skathi-gpui-apple --lib --target ${{ matrix.target }}
+          -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }}
           metal_renderer::tests::metal_packed_renderer_scenes -- --exact --ignored --nocapture
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure() && steps.metal_comparison.outcome == 'failure'
@@ -230,7 +407,7 @@ jobs:
         shell: bash
         run: |
           tests=(cargo test --locked
-                 -p skathi-gpui-apple --lib --target ${{ matrix.target }})
+                 -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }})
           "${tests[@]}" metal_renderer:: -- --test-threads=1
           "${tests[@]}" metal_renderer::vn_layer::tests::reloading_shaders_invalidates_compositing_pipelines_on_the_next_frame \
             -- --exact --ignored
@@ -250,90 +427,12 @@ jobs:
             cmp "crates/sk-render-shaders/sets/$target.skrs" "$RUNNER_TEMP/renderer-sets/$target.skrs"
           done
           bun test --timeout 30000 scripts/renderer-final-color.test.ts
-      - name: Check Web Crypto support table
-        run: bun run webcrypto:check
-      - name: Check out Web Crypto platform tests
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: web-platform-tests/wpt
-          ref: 902f3a7f04481ac547adc3521c7175ce5e7cd24b
-          sparse-checkout: WebCryptoAPI
-          persist-credentials: false
-          path: .wpt
-      - name: Web Crypto platform tests
-        env:
-          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
-        run: cargo test --locked -p sk-runtime --test webcrypto --target ${{ matrix.target }} -- --ignored
-      - name: Web Crypto platform tests (iot algorithms)
-        env:
-          SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
-        run: cargo test --locked -p sk-iot-crypto --test wpt --target ${{ matrix.target }} -- --ignored
-      - name: Tests
-        run: cargo test --locked --workspace --exclude "skathi-gpui*" --target ${{ matrix.target }}
+      # Not in Git Bash on Windows, whose own `link` comes before MSVC's.
       - name: Generic font families
-        # Not in Git Bash on Windows, whose own `link` comes before MSVC's.
         run: >-
-          cargo test --locked -p skathi-gpui
-          -p skathi-gpui-${{ runner.os == 'Linux' && 'wgpu' || runner.os == 'macOS' && 'apple' || 'windows' }}
-          --lib --target ${{ matrix.target }} -- generic_famil ideographs_ font_list
-      # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
-      # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
-      - if: runner.os == 'Windows'
-        name: SQLite exports only redjs symbols
-        shell: bash
-        run: |
-          set -eo pipefail
-          archive=$(grep -l rjs_sql_open_v2 $(find target/${{ matrix.target }}/debug/build -path '*redjs*' -name redjs_sqlite.lib) | head -1)
-          llvm-nm -g --defined-only "$archive" | awk 'NF == 3 { print $3 }' |
-            awk '/^rjs_sql_open_v2$/ { found=1 } !/^(rjs_|redjs_|__real@|__xmm@|__ymm@|\?\?_C@)/ { print; bad=1 } END { exit (bad || !found) }'
-      - if: runner.os == 'Windows'
-        name: Power request lifetime
-        run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} powercfg_lists_the_live_request -- --ignored
-      - if: runner.os == 'macOS'
-        name: Default app of a URL scheme
-        run: cargo test --locked -p sk-desktop --target ${{ matrix.target }} --test protocol_macos -- --ignored --test-threads=1
-      # Reuse the workspace test binaries. These measure sk-app itself, independent of the window and edition.
-      - if: runner.os != 'Windows'
-        name: Isolate, pool, worker and worklet lifetimes
-        timeout-minutes: 45
-        shell: bash
-        run: |
-          cargo test --locked --workspace --exclude "skathi-gpui*" --lib --target ${{ matrix.target }} stdlib::isolator::churn:: \
-            -- --ignored --nocapture --test-threads=4 | tee "$RUNNER_TEMP/churn.log"
-          grep -q ' 6 passed;' "$RUNNER_TEMP/churn.log"
-      - if: runner.os == 'Linux'
-        name: CSS reference covers native property support
-        shell: bash
-        run: |
-          cargo run --locked --quiet --target ${{ matrix.target }} -p sk-css --example css-catalog |
-            bun scripts/check-css-reference.ts
-      - name: sk-tree without video
-        run: cargo test --locked -p sk-tree --lib --no-default-features --features webgpu,lottie --target ${{ matrix.target }}
-      - name: Release host builds
-        run: cargo check --locked -p sk-app --features prod --target ${{ matrix.target }}
-      - name: Embedding facade with default desktop services
-        run: cargo check --locked -p skathi --target ${{ matrix.target }}
-      - name: Embedding facade with minimal desktop services
-        run: cargo check --locked -p skathi --no-default-features --features prod,storages,clipboard --target ${{ matrix.target }}
-      - if: runner.os == 'Linux' || runner.os == 'Windows'
-        name: Host builds without the desktop services
-        run: >-
-          cargo check --locked -p sk-app --no-default-features --target ${{ matrix.target }}
-          --features audio,storages,clipboard,indexeddb,lottie,video,ffi,process,fs,serial,hid,usb,types
-      - if: runner.os == 'Linux'
-        name: The iot release host builds
-        run: cargo check --locked -p sk-iot-host --features prod,no-devtools --target ${{ matrix.target }}
-      - if: runner.os == 'Linux'
-        name: The iot host leaves the desktop services' dependencies out
-        shell: bash
-        run: |
-          tree=$(cargo tree --locked -p sk-iot-host --target ${{ matrix.target }} -e normal)
-          left=$(grep -E '\b(ashpd|oo7|accesskit_unix|notify-rust|x11rb) v' <<<"$tree" || true)
-          if [ -n "$left" ]; then
-            echo "::error::a desktop service dependency is still in the iot host; gate it behind its sk-app feature:"
-            echo "$left"
-            exit 1
-          fi
+          cargo test --locked --lib --target ${{ matrix.target }}
+          ${{ runner.os == 'Linux' && '-p skathi-gpui -p skathi-gpui-wgpu' || runner.os == 'macOS' && '-p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos' || '-p skathi-gpui -p skathi-gpui-windows' }}
+          -- generic_famil ideographs_ font_list
       - if: runner.os == 'Windows'
         name: Compile app effect fixtures
         shell: bash
@@ -342,11 +441,8 @@ jobs:
         name: Validate app shader payloads and finalColor uniforms
         run: >-
           cargo test --locked
-          -p skathi-gpui --lib --target ${{ matrix.target }}
+          -p skathi-gpui -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           app_effects::tests -- --test-threads=1
-      - if: runner.os == 'Windows'
-        name: Debugger pause
-        run: cargo test --locked -p skathi-gpui --lib --target ${{ matrix.target }} pause::tests
       - if: runner.os == 'Windows'
         name: Offscreen D3D12 renderer tests
         env:
@@ -354,72 +450,77 @@ jobs:
           SK_FINAL_COLOR_TEST_DIR: ${{ runner.temp }}/final-color
         # Two tests create HWNDs; the frame and startup costs are benchmarks, which take minutes on WARP.
         run: >-
-          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
+          cargo test --locked -p skathi-gpui -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           directx12:: -- --include-ignored --test-threads=1 --nocapture
           --skip native_live_resize --skip popup_renderers_share_pipelines --skip frame_cost
           --skip native_renderer_startup_cost
       - if: runner.os == 'Windows'
-        name: Debugger pause loop
+        name: Debugger pause
         # After the renderer tests: once these have shown windows, DWM on the runner stops taking the
         # frames of a composition chain without a visual, and the renderer test that has one hangs.
         run: >-
-          cargo test --locked -p skathi-gpui-windows --lib --target ${{ matrix.target }}
+          cargo test --locked -p skathi-gpui -p skathi-gpui-windows --lib --target ${{ matrix.target }}
           pause::tests -- --test-threads=1
       - if: runner.os == 'macOS'
         name: macOS platform regressions
         run: |
-          cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             metal_renderer::tests::hdr_output_preserves_signed_surfaces -- --exact --nocapture
-          cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             metal_renderer::tests::drawable_readiness_requires_a_completed_frame_of_the_requested_size -- --exact
-          cargo test --locked -p skathi-gpui-apple --lib --target ${{ matrix.target }} \
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             -- --exact metal_renderer::tests::timeout_checks_the_queue_before_reusing_the_renderer \
             metal_renderer::tests::readback_deadline_tracks_queue_completions \
             metal_renderer::tests::slow_metal_probe_keeps_the_window_alive_until_a_result_or_deadline \
             metal_renderer::tests::terminal_metal_errors_report_once_per_window_even_with_a_pending_probe \
             metal_renderer::tests::a_faulting_app_effect_is_disabled_only_on_its_renderer
-          cargo test --locked -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --lib --target ${{ matrix.target }} \
             events::mouse_tests::appkit_drag_release_uses_its_buttons_press_count -- --exact
-          cargo test --locked -p skathi-gpui-macos --test pause --target ${{ matrix.target }}
-          cargo test --locked -p skathi-gpui-macos --test panel_swap --target ${{ matrix.target }}
-
-  # Its own job: the c_api builds would otherwise add twenty minutes to Rust (Windows x64).
-  capi-windows:
-    name: C and .NET hosts (Windows x64)
-    runs-on: windows-2025
-    timeout-minutes: 120
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - uses: ./.github/actions/native
-        with:
-          target: x86_64-pc-windows-msvc
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-      - name: C and .NET hosts with the shared Skathi engine and NuGet packages
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --test pause --target ${{ matrix.target }}
+          cargo test --locked -p skathi-gpui -p skathi-gpui-apple -p skathi-gpui-macos --test panel_swap --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: Draw renderer scenes on lavapipe
+        run: >-
+          cargo test --locked
+          -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
+          -- --exact --include-ignored --nocapture
+          wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
+          wgpu_renderer::tests::packed_wgsl_has_the_required_stages
+          wgpu_renderer::tests::wgpu_packed_renderer_scenes
+      - if: runner.os == 'Linux'
+        name: Keep drawing after a rejected renderer reload on lavapipe
+        run: >-
+          cargo test --locked
+          -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
+          wgpu_renderer::tests::rejected_shader_reload_keeps_drawing_until_a_valid_replacement
+          -- --exact --ignored --nocapture
+      - if: runner.os == 'Linux'
+        name: Reload backdrop shaders on lavapipe
+        run: >-
+          cargo test --locked
+          -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
+          wgpu_renderer::backdrop::tests::gpu::installed_backdrop_shaders_survive_prewarm_and_reload
+          -- --exact --ignored --nocapture
+      - if: runner.os == 'Linux'
+        name: Draw app effects on lavapipe
         run: |
-          cargo test --locked -p sk-app --lib --features c_api --target x86_64-pc-windows-msvc embed::module::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p sk-capi --lib --features c_api --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun scripts/test-capi.ts
+          bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
+          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" cargo test --locked \
+            -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+            wgpu_renderer::backdrop::tests::gpu::app_effects_from_the_effects_dir_validate_and_draw \
+            -- --exact --ignored --nocapture
+          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked \
+            -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
+            wgpu_renderer::final_color::tests -- --include-ignored --nocapture
 
   e2e:
-    name: E2E (${{ matrix.name }})
+    name: E2E (${{ matrix.leg.name }}, ${{ matrix.shard }}/2)
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        include:
+        shard: [1, 2]
+        leg:
           - name: macOS arm64
             os: ${{ inputs.macos_runner || 'macos-latest' }}
             target: aarch64-apple-darwin
@@ -432,8 +533,8 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             specs: --skip-once
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    runs-on: ${{ matrix.leg.os }}
+    timeout-minutes: 40
     permissions:
       contents: read
       issues: write
@@ -448,16 +549,16 @@ jobs:
           submodules: recursive
       - uses: ./.github/actions/native
         with:
-          target: ${{ matrix.target }}
-          capi: "true"
+          target: ${{ matrix.leg.target }}
+          cache: e2e
       # Software Vulkan renders under a headless Wayland compositor.
       - if: runner.os == 'Linux'
-        name: Display and runtime packages
+        uses: ./.github/actions/wayland
+      - if: runner.os == 'Linux'
+        name: Let the specs drive sway
         run: |
-          sudo -n apt-get update -q
-          sudo -n apt-get install -y -q --no-install-recommends dbus-daemon sway mesa-vulkan-drivers libvulkan1 \
-            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-libav
+          echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
+          echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
       # The hosted VM boots at 1024x768, smaller than several spec windows.
       - if: runner.os == 'macOS'
         name: Display
@@ -466,112 +567,44 @@ jobs:
           id=$(displayplacer list | awk '/^Persistent screen id:/ { print $4; exit }')
           displayplacer "id:$id res:1920x1080 hz:60 color_depth:7 scaling:off origin:(0,0) degree:0"
           displayplacer list | grep -m1 '^Resolution:'
-      - uses: ./.github/actions/css-checker
       - name: Host
-        run: cargo build --locked -p sk-app --target ${{ matrix.target }}
+        run: cargo build --locked -p sk-app --target ${{ matrix.leg.target }}
+      - uses: ./.github/actions/css-checker
       - if: runner.os == 'macOS'
         name: Metal toolchain for window.gpu app builds
         run: xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - if: matrix.leg.target == 'x86_64-unknown-linux-gnu'
         name: The iot host
-        run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
-      - if: runner.os == 'Linux'
-        name: Wayland compositor
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
-            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
-          socket=
-          for _ in $(seq 100); do
-            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
-            [ -n "$socket" ] && break
-            sleep 0.1
-          done
-          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
-          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
-          echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
-          echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        name: Draw renderer scenes on lavapipe
-        run: >-
-          cargo test --locked
-          -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
-          -- --exact --include-ignored --nocapture
-          wgpu_renderer::tests::wgsl_preparation_keeps_parse_and_validation_errors_for_wgpu
-          wgpu_renderer::tests::packed_wgsl_has_the_required_stages
-          wgpu_renderer::tests::wgpu_packed_renderer_scenes
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        name: Keep drawing after a rejected renderer reload on lavapipe
-        run: >-
-          cargo test --locked
-          -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
-          wgpu_renderer::tests::rejected_shader_reload_keeps_drawing_until_a_valid_replacement
-          -- --exact --ignored --nocapture
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        name: Reload backdrop shaders on lavapipe
-        run: >-
-          cargo test --locked
-          -p skathi-gpui-wgpu --lib --target ${{ matrix.target }}
-          wgpu_renderer::backdrop::tests::gpu::installed_backdrop_shaders_survive_prewarm_and_reload
-          -- --exact --ignored --nocapture
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        name: Draw app effects on lavapipe
-        run: |
-          bun run shaders --app-blobs --out "$RUNNER_TEMP/app-effects"
-          SK_EFFECTS_DIR="$RUNNER_TEMP/app-effects" cargo test --locked \
-            -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
-            wgpu_renderer::backdrop::tests::gpu::app_effects_from_the_effects_dir_validate_and_draw \
-            -- --exact --ignored --nocapture
-          bun run shaders --app packages/test/fixtures/final-color --out "$RUNNER_TEMP/final-color"
-          SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked \
-            -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
-            wgpu_renderer::final_color::tests -- --include-ignored --nocapture
-      - if: runner.os == 'Linux'
+        run: cargo build --locked -p sk-iot-host --target ${{ matrix.leg.target }}
+      - if: runner.os == 'Linux' && matrix.shard == 1
         name: Isolate helper startup and host exit
-        run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-      - if: runner.os == 'Linux'
-        name: C and packaged .NET hosts with the shared library
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: dbus-run-session -- bun scripts/test-capi.ts
-      - if: runner.os == 'macOS'
-        name: C and packaged .NET hosts on the AppKit main thread
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: bun scripts/test-capi.ts
+        run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.leg.target }}
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
         env:
-          SK_CI_LEG: ${{ matrix.name }}
+          SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
           GH_TOKEN: ${{ github.token }}
-        run: dbus-run-session -- bun ci.ts --parallel=2 ${{ matrix.specs }}
+        run: dbus-run-session -- bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
-          SK_CI_LEG: ${{ matrix.name }}
+          SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 ${{ matrix.specs }}
+        run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: macos-test-host-crashes
+          name: macos-test-host-crashes-${{ matrix.shard }}
           path: ~/Library/Logs/DiagnosticReports/sk-app-sktest-*.ips
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ matrix.target }}
+          name: e2e-${{ matrix.leg.target }}-${{ matrix.shard }}
           path: |
             .sk-test-artifacts/
             packages/test/.sk-test/logs/
@@ -579,13 +612,15 @@ jobs:
           include-hidden-files: true
 
   e2e-windows:
-    name: E2E (Windows x64, ${{ matrix.shard }}/3)
+    name: E2E (Windows x64, ${{ matrix.shard }}/5)
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     runs-on: windows-2025
-    timeout-minutes: 180
+    # Half of it is for a build without the compiler cache.
+    timeout-minutes: 50
     permissions:
       contents: read
       issues: write
@@ -601,9 +636,10 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/css-checker
+          cache: e2e
       - name: Host
         run: cargo build --locked -p sk-app --target x86_64-pc-windows-msvc
+      - uses: ./.github/actions/css-checker
       # WARP shares the CPU with the host. Run one spec file at a time.
       - name: Specs
         working-directory: packages/test
@@ -612,9 +648,9 @@ jobs:
           SK_DX12_TIMINGS: "1"
           SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
-          SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/3
+          SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/5
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/3
+        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5 ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: always()
         name: Native inspector screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -644,8 +680,9 @@ jobs:
   # as through the Khronos Profiles layer.
   e2e-iot:
     name: E2E (Linux arm64, iot, Vulkan 1.1)
+    needs: changes
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 40
     permissions:
       contents: read
       issues: write
@@ -663,12 +700,9 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: aarch64-unknown-linux-gnu
-      - name: Compositor and runtime packages
-        run: |
-          sudo -n apt-get update -q
-          sudo -n apt-get install -y -q --no-install-recommends sway mesa-vulkan-drivers libvulkan1 vulkan-tools \
-            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-libav
+          cache: e2e
+          save-cache: "false"
+      - uses: ./.github/actions/wayland
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vulkan-profiles
@@ -703,34 +737,15 @@ jobs:
           summary=$(vulkaninfo --summary 2>&1)
           echo "$summary" | grep -E 'apiVersion|deviceName|driverName'
           echo "$summary" | grep -qE 'apiVersion *= *1\.1\.' || { echo "::error::the Profiles layer did not take"; exit 1; }
-      - uses: ./.github/actions/css-checker
       # Build the hosts separately to keep Cargo from unifying their features.
       - name: The iot host
         run: cargo build --locked -p sk-iot-host --target aarch64-unknown-linux-gnu
       - name: The desktop host
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu
+      - uses: ./.github/actions/css-checker
       # Otherwise layer-picture compiles dev dependencies alongside timing-sensitive specs.
       - name: Prebuild the surface example for layer-picture
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu --example surface
-      # Headless sway, no X server: the iot host speaks only Wayland. Windows float, so they keep the size
-      # a spec asks for. It runs until the job ends.
-      - name: Wayland compositor
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
-            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
-          socket=
-          for _ in $(seq 100); do
-            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
-            [ -n "$socket" ] && break
-            sleep 0.1
-          done
-          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
-          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - name: Draw renderer scenes on Vulkan 1.1
         run: >-
           cargo test --locked
@@ -743,7 +758,7 @@ jobs:
           SK_TEST_EDITION: iot
           SK_CI_LEG: Linux arm64, iot
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 --skip-once
+        run: bun ci.ts --parallel=2 --skip-once ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test
@@ -815,18 +830,95 @@ jobs:
       - name: Nothing outside iot/ depends on it
         run: bun scripts/check-iot-deps.ts
 
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      capi: ${{ steps.areas.outputs.capi }}
+      isolates: ${{ steps.areas.outputs.isolates }}
+      aot: ${{ steps.areas.outputs.aot }}
+      templates: ${{ steps.areas.outputs.templates }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # The checkout is a merge or squash commit, so its first parent is the base.
+      - id: areas
+        env:
+          ALL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          echo "$files"
+          changed() { if [[ "$ALL" == true ]] || grep -qE "$1" <<<"$files"; then echo true; else echo false; fi; }
+          capi='^(crates/sk-capi/|crates/sk-app/(Cargo\.toml|src/embed)|dotnet/|scripts/([a-z]+-)?(capi|dotnet)'
+          capi+='|packages/test/fixtures/capi|vendor/redjs$|\.github/(workflows/capi\.yml|actions/))'
+          isolates='^(crates/sk-isolate/|crates/sk-app/src/(stdlib/isolator|stdlib/support/workers|isolate_helper|isolate\.prelude\.js)'
+          isolates+='|crates/sk-runtime/src/|packages/test/apps/isolator|vendor/redjs$)'
+          aot='^(tools/sk-aot/|packages/cli/aot/|scripts/aot/|vendor/redjs$'
+          aot+='|\.github/(workflows/sk-aot\.yml|actions/))'
+          {
+            echo "aot=$(changed "$aot")"
+            echo "capi=$(changed "$capi")"
+            echo "isolates=$(changed "$isolates")"
+            echo "templates=$(changed '^(templates$|packages/test/specs/(draw-|[a-z0-9]+-template))')"
+          } >> "$GITHUB_OUTPUT"
+
+  capi:
+    needs: changes
+    if: needs.changes.outputs.capi == 'true'
+    uses: ./.github/workflows/capi.yml
+
   source-realm:
+    needs: changes
+    if: needs.changes.outputs.aot == 'true'
     uses: ./.github/workflows/sk-aot.yml
     with:
       source_realm_test: true
+
+  # The repository's caches hold 10 GB, about one set of compiler archives.
+  old-caches:
+    name: Delete superseded compiler caches
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+    needs: [js, rust, e2e, e2e-windows, source-realm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100&key=sccache-&ref=$GITHUB_REF" --jq '
+            .actions_caches | group_by(.key | sub("-[0-9a-f]{64}-[0-9-]{10}$"; ""))[]
+            | sort_by(.created_at)[:-1][].id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"; done
 
   # The one check the master ruleset and the merge queue require.
   passed:
     name: CI passed
     if: always()
-    needs: [js, packages, rust, capi-windows, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
+    needs:
+      [
+        js,
+        packages,
+        rust,
+        lifetimes,
+        features,
+        renderer,
+        changes,
+        capi,
+        e2e,
+        e2e-windows,
+        e2e-iot,
+        rustfmt,
+        licenses,
+        source-realm,
+      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+      # capi, lifetimes and source-realm are skipped when nothing they test changed.
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
