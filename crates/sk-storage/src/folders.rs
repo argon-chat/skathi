@@ -53,7 +53,6 @@ fn unknown(kind: &str) -> String {
 
 #[cfg(target_os = "windows")]
 fn base_of(kind: &str) -> Result<PathBuf, String> {
-    use sk_windows::raw::GetTempPath2W;
     use sk_windows::raw::{
         FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
         SHGetKnownFolderPath, KF_FLAG_DEFAULT,
@@ -64,14 +63,9 @@ fn base_of(kind: &str) -> Result<PathBuf, String> {
         "LOCALAPPDATA" => FOLDERID_LocalAppData,
         "DOCUMENTS" => FOLDERID_Documents,
         "HOME" => FOLDERID_Profile,
-        "TEMP" => {
-            let mut buf = [0u16; 261];
-            let n = unsafe { GetTempPath2W(buf.len() as u32, buf.as_mut_ptr()) } as usize;
-            if n == 0 || n > buf.len() {
-                return Err("GetTempPath2W did not return a path".into());
-            }
-            return Ok(PathBuf::from(String::from_utf16_lossy(&buf[..n])));
-        }
+        // std looks GetTempPath2W up at run time: Windows 10 has it only since the updates of 2025,
+        // and an import of it keeps the exe from starting without them.
+        "TEMP" => return Ok(std::env::temp_dir()),
         other => return Err(unknown(other)),
     };
     // SAFETY: `id` is one of the constants above; the handle argument is

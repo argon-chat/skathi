@@ -61,7 +61,6 @@ windows_link::link!("user32.dll" "system" fn GetRawInputDeviceList(prawinputdevi
 windows_link::link!("kernel32.dll" "system" fn GetShortPathNameW(lpszlongpath : PCWSTR, lpszshortpath : PWSTR, cchbuffer : u32) -> u32);
 windows_link::link!("kernel32.dll" "system" fn GetSystemDirectoryW(lpbuffer : PWSTR, usize : u32) -> u32);
 windows_link::link!("user32.dll" "system" fn GetSystemMetrics(nindex : SYSTEM_METRICS_INDEX) -> i32);
-windows_link::link!("kernel32.dll" "system" fn GetTempPath2W(bufferlength : u32, buffer : PWSTR) -> u32);
 windows_link::link!("advapi32.dll" "system" fn GetTokenInformation(tokenhandle : HANDLE, tokeninformationclass : TOKEN_INFORMATION_CLASS, tokeninformation : *mut core::ffi::c_void, tokeninformationlength : u32, returnlength : *mut u32) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn GlobalAlloc(uflags : GLOBAL_ALLOC_FLAGS, dwbytes : usize) -> HGLOBAL);
 windows_link::link!("kernel32.dll" "system" fn GlobalFree(hmem : HGLOBAL) -> HGLOBAL);

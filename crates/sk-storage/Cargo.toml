@@ -25,7 +25,7 @@ keyring = ["dep:oo7", "dep:futures-lite"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Known-folder API rather than %APPDATA%: environment variables are forgeable and absent in
-# some service contexts. GetTempPath2W for TEMP; CoTaskMemFree releases SHGetKnownFolderPath's
+# some service contexts. CoTaskMemFree releases SHGetKnownFolderPath's
 # result; DPAPI (CryptProtectData) is the at-rest provider.
 sk-windows = { workspace = true, features = ["raw"] }
 

@@ -121,7 +121,6 @@ GetRawInputDeviceList
 GetShortPathNameW
 GetSystemDirectoryW
 GetSystemMetrics
-GetTempPath2W
 GetTokenInformation
 GlobalAlloc
 GlobalFree
