@@ -584,18 +584,16 @@ jobs:
         working-directory: packages/test
         env:
           SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
-          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: dbus-run-session -- bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} $TEMPLATES
+        run: dbus-run-session -- bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
           SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
-          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} $TEMPLATES
+        run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -651,10 +649,8 @@ jobs:
           SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
           SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/5
-          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5 $TEMPLATES
+        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5 ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: always()
         name: Native inspector screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -761,9 +757,8 @@ jobs:
         env:
           SK_TEST_EDITION: iot
           SK_CI_LEG: Linux arm64, iot
-          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 --skip-once $TEMPLATES
+        run: bun ci.ts --parallel=2 --skip-once ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test
