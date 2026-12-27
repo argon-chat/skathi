@@ -22,14 +22,7 @@ runs:
       uses: ./.github/actions/rust
       with:
         targets: wasm32-unknown-unknown
-    - if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-        key: css-checker-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        cache: css-checker
     - name: Build the CSS checker
       # Git Bash puts its link.exe ahead of MSVC for Cargo's host build scripts.
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}

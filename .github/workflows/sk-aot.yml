@@ -49,6 +49,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
+          cache: sk-aot
       # The aot-nojit workload redirects the JIT and WebAssembly entry points these inventories list; a
       # new engine pin fails here until they are reviewed (bun scripts/aot/no-jit.ts --write).
       - if: runner.os == 'Windows'

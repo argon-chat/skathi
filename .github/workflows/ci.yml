@@ -158,6 +158,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
+          cache: rust
       # A JSC pin bump fails here until the entry points the aot-nojit workload removes (the JIT's,
       # WebAssembly's) are reviewed.
       - if: runner.os == 'Windows'
@@ -401,6 +402,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: x86_64-pc-windows-msvc
+          cache: capi
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -449,6 +451,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
+          cache: e2e
           capi: "true"
       # Software Vulkan renders under a headless Wayland compositor.
       - if: runner.os == 'Linux'
@@ -601,6 +604,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: x86_64-pc-windows-msvc
+          cache: e2e
       - uses: ./.github/actions/css-checker
       - name: Host
         run: cargo build --locked -p sk-app --target x86_64-pc-windows-msvc
@@ -663,6 +667,7 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: aarch64-unknown-linux-gnu
+          cache: iot
       - name: Compositor and runtime packages
         run: |
           sudo -n apt-get update -q

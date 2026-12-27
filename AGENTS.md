@@ -69,6 +69,11 @@ exclusions in `.prettierignore`. Rust is `cargo fmt`'s.
   A piece may be TS when performance calls for it: code that is all promises, timers and callbacks
   into JS, or a call so small that crossing into the host costs more than the work. Keep that piece
   as small as the reason for it, and the rest of the API in Rust.
+- **CI does not grow unless the maintainer asks for it.** No new job, matrix leg, `cargo` build of another
+  feature set, or higher `timeout-minutes` on your own: a new test goes into a step that already runs, and
+  a feature set nobody ships is not built. Benchmarks never run in CI. Cargo steps of one job select the
+  same packages, because another `-p` set compiles gpui and redjs again. Only master saves compiler caches. A PR
+  that touches `.github/` gives the time of its slowest job before and after.
 - **Generated files are not edited by hand.** `crates/sk-app/src/prelude.js` and
   `window.prelude.js` come from the `.ts` beside them (`bun run preludes`).
 - **This is a public SDK.** No product-specific code or policy: an app's own features live in
