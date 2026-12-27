@@ -305,6 +305,7 @@ mod tests {
                     "the worker's heap was collected"
                 );
 
+                context.eval("__levels.length = 0").unwrap();
                 on_pressure(Level::Moderate);
                 // A busy machine may tell of a pressure of its own at any time.
                 assert!(
