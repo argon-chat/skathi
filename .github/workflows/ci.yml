@@ -871,6 +871,24 @@ jobs:
     with:
       source_realm_test: true
 
+  # The repository's caches hold 10 GB, about one set of compiler archives.
+  old-caches:
+    name: Delete superseded compiler caches
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+    needs: [js, rust, e2e, e2e-windows, source-realm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100&key=sccache-&ref=$GITHUB_REF" --jq '
+            .actions_caches | group_by(.key | sub("-[0-9a-f]{64}-[0-9-]{10}$"; ""))[]
+            | sort_by(.created_at)[:-1][].id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"; done
+
   # The one check the master ruleset and the merge queue require.
   passed:
     name: CI passed

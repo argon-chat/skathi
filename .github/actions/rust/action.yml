@@ -47,6 +47,19 @@ runs:
         path: ${{ runner.temp }}/sccache
         key: ${{ steps.first.outputs.key }}
         restore-keys: ${{ steps.first.outputs.prefix }}
+    # An archive holds what one build uses: objects its last build did not read or write go. sccache sets an
+    # object's time on a hit, and tar keeps it.
+    - if: inputs.cache != '' && steps.first.outputs.saves == 'true'
+      name: Drop unused compiler cache objects
+      shell: bash
+      env:
+        CACHE_DIR: ${{ runner.temp }}/sccache
+      run: |
+        mkdir -p "$CACHE_DIR"
+        du -sh "$CACHE_DIR"
+        if [[ -e "$CACHE_DIR/started" ]]; then find "$CACHE_DIR" -type f ! -newer "$CACHE_DIR/started" -delete; fi
+        touch "$CACHE_DIR/started"
+        du -sh "$CACHE_DIR"
     - name: Rust
       shell: bash
       env:
