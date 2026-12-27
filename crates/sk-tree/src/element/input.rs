@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     point, App, KeyDownEvent, Modifiers, MouseButton, Pixels, PlatformInput, Point, SharedString,
@@ -501,7 +501,7 @@ pub(crate) fn wants_motion(id: u32) -> bool {
 pub(super) fn autoscroll(id: u32, elapsed: Duration, window: &mut Window, app: &mut App) {
     let Some((margin, size, pointer)) = with(id, |i| {
         let margin = i.live.autoscroll.filter(|_| i.live.pointer.captured)?;
-        i.live.last_frame = Some(Instant::now());
+        i.live.last_frame = Some(crate::motion_clock::now());
         Some((margin, i.kept.place.size, i.live.pointer.last))
     })
     .flatten() else {

@@ -54,6 +54,7 @@ mod lottie;
 #[path = "absent/lottie.rs"]
 mod lottie;
 mod mask;
+pub mod motion_clock;
 mod native_dom;
 mod observe;
 mod pen;
@@ -979,7 +980,8 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     element::tick(window, cx);
     context_menu::refresh_layout(cx);
     layout_move::after_presented();
-    let settled = tree::advance_animations() | text_roll::tick(std::time::Instant::now());
+    motion_clock::tick();
+    let settled = tree::advance_animations() | text_roll::tick(crate::motion_clock::now());
     // `|` not `||`: every part must run each tick.
     let anim = render::dispatch_anim_events(window, cx) | settled;
     let scripted = tree::take_script_dirty();

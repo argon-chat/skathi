@@ -478,6 +478,7 @@ export const COMMANDS: CommandSpec[] = [
       height: { type: "number", description: "and height" },
       dpr: { type: "number", description: "render the window at this device pixel ratio, 0.25 to 5; 0 goes back to the display's" },
       cpu: { type: "number", description: "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6" },
+      frame: { type: "number", description: "move CSS animations and transitions on by this many ms in every frame, however long it takes: up to 1000; 0 follows the clock" },
       feature: { type: "string", description: "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes" },
       value: { type: "string", description: "its keyword, or system" },
       reset: { type: "boolean", description: "undo every emulation" },

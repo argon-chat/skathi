@@ -540,7 +540,7 @@ fn anchored_value(
         _ => return None,
     };
     if field.is_size_bound() && !pseudo {
-        let now = std::time::Instant::now();
+        let now = crate::motion_clock::now();
         let running = tree::animation_overlay(id, &cs.base, now);
         if running.is_some_and(|style| field.of(&style).is_some()) {
             return None;
@@ -621,16 +621,16 @@ fn computed_with(
                 | "overflow-x"
                 | "overflow-y"
         ))
-    .then(|| tree::animation_overlay(id, &cs.base, std::time::Instant::now()))
+    .then(|| tree::animation_overlay(id, &cs.base, crate::motion_clock::now()))
     .flatten();
     let current_color = || {
         if pseudo {
             cs.base
                 .text
                 .color
-                .unwrap_or_else(|| current_color_in(t, id, None, std::time::Instant::now()))
+                .unwrap_or_else(|| current_color_in(t, id, None, crate::motion_clock::now()))
         } else {
-            current_color_in(t, id, overlay.as_ref(), std::time::Instant::now())
+            current_color_in(t, id, overlay.as_ref(), crate::motion_clock::now())
         }
     };
     let read = |key: &str| computed_with(t, id, key, cs, pseudo);

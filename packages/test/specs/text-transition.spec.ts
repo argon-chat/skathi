@@ -20,10 +20,15 @@ interface Frame {
   restyle?: { nodes: number };
 }
 
-async function trace(action: () => Promise<unknown>, ms: number): Promise<Frame[]> {
+/** The frames that drew, out of `count` after `change`. */
+async function trace(change: string, count: number): Promise<Frame[]> {
   await app.send("trace", { op: "start" });
-  await action();
-  await Bun.sleep(ms);
+  await app.evalAsync(`new Promise((done) => {
+    ${change};
+    let left = ${count};
+    const step = () => (left-- > 0 ? requestAnimationFrame(step) : done(0));
+    step();
+  })`);
   const { frames }: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
   return frames.filter((frame) => (frame.draw?.n ?? 0) > 0);
 }
@@ -31,8 +36,7 @@ async function trace(action: () => Promise<unknown>, ms: number): Promise<Frame[
 /** Waits until nothing on the page moves. */
 async function still() {
   const deadline = Date.now() + 10_000;
-  while ((await trace(async () => {}, 150)).length > 0)
-    if (Date.now() > deadline) throw new Error("the page keeps drawing");
+  while ((await trace("0", 10)).length > 0) if (Date.now() > deadline) throw new Error("the page keeps drawing");
 }
 
 /** Ends the transition of an element that stands half-way. */
@@ -142,22 +146,25 @@ test("a roll draws without styling or building more than the changed line", asyn
   await app.eval(`(${el("cell-0")}.animate([{ opacity: 1 }, { opacity: 0.5 }], 600), 0)`);
   await Bun.sleep(650);
   await still();
+  // However slow the machine, the roll takes ten frames.
+  await app.send("emulate", { frame: 40 });
   let built: number[] = [];
   // A Wayland compositor that activates another window has this one drawn whole once: roll again then.
   for (const text of ["701", "702", "703"]) {
-    const frames = await trace(() => write("cell-700", text), 500);
-    expect(frames.length).toBeGreaterThan(4);
+    const frames = await trace(`${el("cell-700")}.textContent = "${text}"`, 15);
+    expect(frames.length).toBeGreaterThan(8);
     expect(frames.filter((frame) => frame.restyle?.nodes).length).toBeLessThanOrEqual(1);
     built = frames.map((frame) => frame.build?.elements ?? 0);
     await still();
     if (Math.max(...built) < 400) break;
   }
+  await app.send("emulate", { frame: 0 });
   // Of 1500 spans, those near the changed one.
   expect(Math.max(...built), built.join(" ")).toBeLessThan(400);
 });
 
 test("a counter that changes in every frame shows its last value soon after", async () => {
-  await app.eval(`new Promise((done) => {
+  await app.evalAsync(`new Promise((done) => {
     let value = 0;
     const step = () => {
       ${el("counter")}.textContent = String(++value);

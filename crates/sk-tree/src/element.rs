@@ -655,7 +655,7 @@ fn make(
     let mut kept = Kept::new(id, tag);
     kept.place = place;
     kept.light = light;
-    tree::read_tree(|t| kept.follow(t, Instant::now()));
+    tree::read_tree(|t| kept.follow(t, crate::motion_clock::now()));
     let mut live = Live {
         serial: SERIAL.fetch_add(1, Ordering::Relaxed),
         window: windows::key(window),
@@ -727,7 +727,7 @@ fn follow(
                 resized,
                 !old.visible,
                 names,
-                i.kept.follow(t, Instant::now()),
+                i.kept.follow(t, crate::motion_clock::now()),
             )
         })
     });
@@ -807,7 +807,7 @@ pub(crate) fn tick(window: &mut Window, app: &mut App) {
     }
     let here = windows::key(window);
     let primary = windows::is_primary(here);
-    let now = Instant::now();
+    let now = crate::motion_clock::now();
     let woken = std::mem::take(&mut *WOKEN.lock().unwrap_or_else(PoisonError::into_inner));
     let elsewhere = INSTANCES.with_borrow_mut(|all| {
         let mut elsewhere = false;

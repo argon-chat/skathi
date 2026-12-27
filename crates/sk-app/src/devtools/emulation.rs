@@ -15,6 +15,7 @@ static CPU: AtomicU32 = AtomicU32::new(100);
 #[derive(Clone, Copy, PartialEq)]
 enum Held {
     Cpu,
+    Frame,
     Media(&'static str),
     Size,
     Ratio,
@@ -26,6 +27,8 @@ struct State {
     holds: Vec<(Held, Hold)>,
     /// The window and its content size before the first emulated one.
     resized: Option<(u64, gpui::Size<gpui::Pixels>)>,
+    /// How far each frame moves the animations on, in ms.
+    frame: Option<f64>,
     /// The size asked for; the window takes it a frame or more later.
     size: Option<(f32, f32)>,
     /// The window drawn at another device pixel ratio.
@@ -84,6 +87,12 @@ pub(super) fn command(
     if args.cpu.is_some_and(|cpu| !(1. ..=20.).contains(&cpu)) {
         return Err("cpu takes a slowdown factor from 1 to 20".into());
     }
+    if args
+        .frame
+        .is_some_and(|frame| !(0. ..=1000.).contains(&frame))
+    {
+        return Err("frame takes 0 to 1000 ms".into());
+    }
     let resize = match (args.width, args.height) {
         (Some(w), Some(h)) if w == 0. && h == 0. => Some(None),
         (Some(w), Some(h)) => {
@@ -105,6 +114,11 @@ pub(super) fn command(
     if let Some(cpu) = args.cpu {
         CPU.store((cpu * 100.).round() as u32, Ordering::Relaxed);
         hold(Held::Cpu, (cpu != 1.).then_some(connection));
+    }
+    if let Some(frame) = args.frame {
+        let frame = (frame != 0.).then_some(frame);
+        step_frames(frame);
+        hold(Held::Frame, frame.map(|_| connection));
     }
     if let Some(feature) = args.feature.as_deref() {
         let value = args.value.as_deref().unwrap_or("system");
@@ -146,6 +160,11 @@ pub(super) fn command(
         hold(Held::Ratio, dpr.map(|_| connection));
     }
     Ok(snapshot(host))
+}
+
+fn step_frames(ms: Option<f64>) {
+    STATE.with_borrow_mut(|s| s.frame = ms);
+    sk_tree::motion_clock::set_step(ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.)));
 }
 
 fn restore_size(host: &mut super::Host<'_>) {
@@ -274,6 +293,7 @@ fn snapshot(host: &mut super::Host<'_>) -> Emulation {
         dpr: (DPR_SUPPORTED && dpr > 0.).then_some(dpr),
         display_dpr,
         cpu: cpu_factor(),
+        frame: STATE.with_borrow(|s| s.frame),
         media: crate::media_preferences::overrides()
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
@@ -295,6 +315,7 @@ fn release(host: &mut super::Host<'_>, of: impl Fn(&Hold) -> bool) {
     for held in held {
         match held {
             Held::Cpu => CPU.store(100, Ordering::Relaxed),
+            Held::Frame => step_frames(None),
             Held::Media(feature) => {
                 let _ = crate::media_preferences::command(feature, "system");
             }
