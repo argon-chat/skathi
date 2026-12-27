@@ -1,0 +1,19 @@
+name: Save the compiler cache
+description: The archive the rust action chose, with only the objects this job used. Does nothing in a job that does not save.
+
+runs:
+  using: composite
+  steps:
+    # The caches hold 10 GB. With the objects of earlier builds in them the archives pass it, and GitHub
+    # deletes some. sccache sets an object's time on a hit.
+    - if: env.SCCACHE_SAVE_KEY != ''
+      shell: bash
+      run: |
+        du -sh "$SCCACHE_DIR"
+        find "$SCCACHE_DIR" -type f ! -newer "$SCCACHE_DIR/started" -delete
+        du -sh "$SCCACHE_DIR"
+    - if: env.SCCACHE_SAVE_KEY != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: ${{ env.SCCACHE_SAVE_KEY }}

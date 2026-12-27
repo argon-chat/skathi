@@ -47,3 +47,6 @@ runs:
           target/css-check-inputs.json
         key: ${{ steps.key.outputs.key }}
         enableCrossOsArchive: true
+    # A job that built its host first has that archive to save, later.
+    - if: startsWith(env.SCCACHE_SAVE_KEY, 'sccache-css-checker-')
+      uses: ./.github/actions/save-compiler-cache

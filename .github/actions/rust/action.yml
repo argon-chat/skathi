@@ -21,7 +21,7 @@ runs:
       shell: bash
       env:
         PREFIX: sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
-        INPUTS: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/redjs/redjs/pins.txt') }}
+        INPUTS: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/redjs/redjs/pins.txt', '.github/actions/rust/action.yml') }}
         SAVES: ${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/master' }}
       run: |
         {
@@ -35,31 +35,23 @@ runs:
         version: v0.20.1
     # One archive, not sccache's GitHub backend: that uploads each object as an entry, and a repository may
     # upload only 200 a minute. Pull requests only read, or their entries push master's out of the 10 GB.
-    - if: inputs.cache != '' && steps.first.outputs.saves == 'true'
-      uses: actions/cache@v4
-      with:
-        path: ${{ runner.temp }}/sccache
-        key: ${{ steps.first.outputs.key }}
-        restore-keys: ${{ steps.first.outputs.prefix }}
-    - if: inputs.cache != '' && steps.first.outputs.saves == 'false'
+    - id: archive
+      if: inputs.cache != '' && steps.first.outcome == 'success'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
         key: ${{ steps.first.outputs.key }}
         restore-keys: ${{ steps.first.outputs.prefix }}
-    # An archive holds what one build uses: objects its last build did not read or write go. sccache sets an
-    # object's time on a hit, and tar keeps it.
-    - if: inputs.cache != '' && steps.first.outputs.saves == 'true'
-      name: Drop unused compiler cache objects
+    # .github/actions/save-compiler-cache saves under this key when the job is done.
+    - if: inputs.cache != '' && steps.first.outputs.saves == 'true' && steps.archive.outputs.cache-hit != 'true'
       shell: bash
       env:
         CACHE_DIR: ${{ runner.temp }}/sccache
+        KEY: ${{ steps.first.outputs.key }}
       run: |
         mkdir -p "$CACHE_DIR"
-        du -sh "$CACHE_DIR"
-        if [[ -e "$CACHE_DIR/started" ]]; then find "$CACHE_DIR" -type f ! -newer "$CACHE_DIR/started" -delete; fi
         touch "$CACHE_DIR/started"
-        du -sh "$CACHE_DIR"
+        echo "SCCACHE_SAVE_KEY=$KEY" >> "$GITHUB_ENV"
     - name: Rust
       shell: bash
       env:
