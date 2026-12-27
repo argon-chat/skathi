@@ -621,7 +621,8 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5]
     runs-on: windows-2025
-    timeout-minutes: 40
+    # Half of it is for a build without the compiler cache.
+    timeout-minutes: 50
     permissions:
       contents: read
       issues: write

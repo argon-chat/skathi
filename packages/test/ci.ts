@@ -1,7 +1,7 @@
 // The specs as CI runs them: `bun ci.ts [--skip-once] [--only-once] [--skip-templates] [--parallel=2]
 // [bun test options…]`.
 // ONCE specs cannot differ by OS, GPU or window system, so one leg runs them and the others pass
-// --skip-once. TEMPLATES specs run when the gallery's pin changed. timings.json balances --shard.
+// --skip-once. TEMPLATES specs run when the gallery's pin changed. timings/ balances --shard.
 
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -130,7 +130,15 @@ const selected = specs
   .filter((name) => !skipTemplates || !TEMPLATES.includes(name))
   .sort();
 
-const defaults = ["test", "--timeout", "30000", "--max-concurrency", "4", "--timings", "timings.json"];
+const defaults = [
+  "test",
+  "--timeout",
+  "30000",
+  "--max-concurrency",
+  "4",
+  "--timings",
+  `timings/${process.platform}.json`,
+];
 const summary = process.env.GITHUB_STEP_SUMMARY;
 const failed: string[] = [];
 const flaky: { spec: string; tests: string[]; log: string[] }[] = [];
