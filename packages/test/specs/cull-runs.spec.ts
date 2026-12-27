@@ -82,12 +82,15 @@ test.each(["culled", "replayed from the cache"])(
         line(el("span", "display:inline-flex", el("img", "width:9px;height:9px"), el("div", "display:grid", el("b", "", "a")))),
       );
     })()`);
-      await Bun.sleep(400);
       const boxes = (): Promise<string[]> =>
         app.eval(`[...document.querySelectorAll("#root *")].map((e) => {
         const { x, y, width, height } = e.getBoundingClientRect();
         return [e.textContent.slice(0, 12), x, y, width, height].join(" ");
       })`);
+      // Four glyphs of the 10px web font are 40px wide; the fallback before it is not.
+      for (const until = Date.now() + 10_000; Date.now() < until; await Bun.sleep(50))
+        if ((await boxes()).some((box) => /^list 0 \S+ 40 /.test(box))) break;
+      await Bun.sleep(400);
       // The first frame of a page has nothing to put in place of a box.
       const before = await boxes();
       for (const change of [
