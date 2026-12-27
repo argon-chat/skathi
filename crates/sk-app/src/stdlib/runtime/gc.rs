@@ -284,9 +284,9 @@ mod tests {
                 context
                     .eval(&format!(
                         "globalThis.__held = Array.from({{ length: 300000 }}, (_, i) => ({{ i }})); \
-                         globalThis.__got = []; \
+                         globalThis.__got = []; globalThis.__levels = []; \
                          globalThis.__w = new Worker('data:text/javascript,' + encodeURIComponent({body:?})); \
-                         __w.onmessage = (e) => __got.push(e.data); 0"
+                         __w.onmessage = ({{ data }}) => data.pressure ? __levels.push(data.pressure) : __got.push(data); 0"
                     ))
                     .unwrap();
                 assert!(pump_until(rt, "__got.length === 1"), "the worker reported");
@@ -306,15 +306,11 @@ mod tests {
                 );
 
                 on_pressure(Level::Moderate);
+                // A busy machine may tell of a pressure of its own at any time.
                 assert!(
-                    pump_until(rt, "__got.length === 2"),
+                    pump_until(rt, "__levels.includes('moderate')"),
                     "the worker heard the pressure"
                 );
-                let level = context
-                    .eval("__got[1].pressure")
-                    .and_then(|v| context.read_string(v))
-                    .unwrap();
-                assert_eq!(level, "moderate");
                 context.eval("__w.terminate(); 0").unwrap();
             })
         });
