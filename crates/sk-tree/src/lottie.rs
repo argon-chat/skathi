@@ -131,8 +131,7 @@ struct Queue {
     ready: Condvar,
 }
 
-/// One thread: ThorVG serialises its calls on its engine lock anyway
-/// (`sk_lottie::backend::thorvg`), so a second one would only wait.
+/// One thread: ThorVG's calls are serialised by an engine lock, so a second one would only wait.
 fn queue() -> &'static Queue {
     static QUEUE: OnceLock<Queue> = OnceLock::new();
     QUEUE.get_or_init(|| {

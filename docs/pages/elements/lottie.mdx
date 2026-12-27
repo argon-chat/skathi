@@ -221,7 +221,7 @@ ThorVG reads images and fonts from the animation's embedded data. All expression
 
 If the expressions exceed the budget during loading, the load fails. During playback, a timeout stops the animation. The last displayed frame stays visible. If no frame has appeared yet, the element stays blank. In either case, listen for `@error` in Vue or `onerror` in Svelte and read `event.detail.message`. Other animations keep playing.
 
-Each `<lottie>` loads and parses its own copy of the animation. File reads, parsing and drawing run on one dedicated `sk-lottie` thread; in-memory sources (`data:`, `blob:`, packaged files) are copied on the UI thread first. The renderer is ThorVG, with a pure-Rust fallback. ThorVG draws what it understands, including expressions, and skips the rest. Two Bodymovin idioms ThorVG does not draw are rewritten before parsing, and the rewrite is reported as an advisory.
+Each `<lottie>` loads and parses its own copy of the animation. File reads, parsing and drawing run on one dedicated `sk-lottie` thread; in-memory sources (`data:`, `blob:`, packaged files) are copied on the UI thread first. The renderer is ThorVG. It draws what it understands, including expressions, and skips the rest.
 
 The playhead lives on the UI thread. Each frame, it advances by the real time elapsed, times the animation's frame rate, times `speed`, and it is never snapped to whole frames. A pause longer than 250 ms counts as 250 ms. The element then asks the worker for that frame at the box's size in device pixels; one request per element is in flight, and a newer one replaces an older one.
 

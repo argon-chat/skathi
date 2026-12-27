@@ -1,7 +1,7 @@
 //! The persistent playback state behind one `<lottie>` node: the prepared animation, the transport
 //! and the rendered-frame cache. Free of `Window` so transport and events are testable without one.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +9,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use serde_json::Value;
 
-use crate::backend::{self, Backend, Rasteriser};
-use crate::normalize::{self, Normalization};
+use crate::thorvg::{self, ThorVg};
 use crate::transport::Transport;
 
 #[derive(Debug)]
@@ -149,7 +148,7 @@ struct CachedFrame {
 }
 
 pub struct LottieState {
-    renderer: Rasteriser,
+    renderer: ThorVg,
     advisories: Vec<String>,
     transport: Transport,
 
@@ -161,19 +160,14 @@ pub struct LottieState {
 
 impl LottieState {
     /// Parses `bytes` (plain Lottie JSON or a gzipped `.tgs`, sniffed by the `1f 8b` magic) and
-    /// prepares it for rendering. What [`crate::normalize`] cannot fix comes back as [`LottieError::Unsupported`].
+    /// prepares it for rendering.
     pub fn load(bytes: &[u8]) -> Result<Self, LottieError> {
-        Self::load_with(Backend::preferred(), bytes)
-    }
-
-    /// [`Self::load`] with the rasteriser named; a backend that was not compiled in is an error, not a silent downgrade.
-    pub fn load_with(backend: Backend, bytes: &[u8]) -> Result<Self, LottieError> {
         let Prepared {
             renderer,
             meta,
             advisories,
             ..
-        } = prepare(backend, bytes)?;
+        } = prepare(bytes)?;
 
         Ok(Self {
             renderer,
@@ -193,17 +187,13 @@ impl LottieState {
         &self.transport
     }
 
-    pub fn backend(&self) -> Backend {
-        self.renderer.backend()
-    }
-
     pub fn advisories(&self) -> &[String] {
         &self.advisories
     }
 
     /// A terminal rendering failure that stopped playback.
     pub fn error(&self) -> Option<&LottieError> {
-        self.renderer.error()
+        self.renderer.error.as_ref()
     }
 
     pub fn play(&mut self) {
@@ -313,7 +303,7 @@ impl LottieState {
         let intrinsic = (meta.width.max(1), meta.height.max(1));
         let raster_scale =
             (width_px as f32 / intrinsic.0 as f32).min(height_px as f32 / intrinsic.1 as f32);
-        let (raster_width, raster_height) = backend::raster_size(intrinsic, raster_scale);
+        let (raster_width, raster_height) = thorvg::raster_size(intrinsic, raster_scale);
         let raster = self
             .renderer
             .render(frame, raster_scale, raster_width, raster_height);
@@ -361,7 +351,7 @@ impl LottieState {
 }
 
 /// The raster [`LottieState::render_frame`] draws for a box of `size` logical px on a `scale`
-/// display, sized as both backends size it; a host that draws elsewhere asks this for the same pixels.
+/// display; a host that draws elsewhere asks this for the same pixels.
 pub fn raster_size_for(meta: &LottieMeta, size: (f32, f32), scale: f32) -> Option<(u32, u32)> {
     let width_px = (size.0 * scale).round().max(0.0) as u32;
     let height_px = (size.1 * scale).round().max(0.0) as u32;
@@ -371,18 +361,18 @@ pub fn raster_size_for(meta: &LottieMeta, size: (f32, f32), scale: f32) -> Optio
     let intrinsic = (meta.width.max(1), meta.height.max(1));
     let raster_scale =
         (width_px as f32 / intrinsic.0 as f32).min(height_px as f32 / intrinsic.1 as f32);
-    Some(backend::raster_size(intrinsic, raster_scale))
+    Some(thorvg::raster_size(intrinsic, raster_scale))
 }
 
 /// A loaded document, before any transport: what [`LottieState`] and [`crate::Animation`] are built from.
 pub(crate) struct Prepared {
-    pub renderer: Rasteriser,
+    pub renderer: ThorVg,
     pub meta: LottieMeta,
     pub advisories: Vec<String>,
     pub json_bytes: usize,
 }
 
-pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, LottieError> {
+pub(crate) fn prepare(bytes: &[u8]) -> Result<Prepared, LottieError> {
     let json = if bytes.starts_with(&[0x1f, 0x8b]) {
         use std::io::Read as _;
         let mut text = String::new();
@@ -398,12 +388,12 @@ pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, Lottie
     let json_bytes = json.len();
     drop(json);
     let telegram_sticker = document.get("tgs").is_some();
-    let normalization = normalize::normalize(&mut document);
-    let mut advisories = advisories_for(normalization);
-    prepare_assets(&mut document, backend, &mut advisories)?;
+    fit_thorvg(&mut document);
+    let mut advisories = Vec::new();
+    prepare_assets(&mut document, &mut advisories)?;
 
     let meta = read_meta(&document, telegram_sticker)?;
-    let renderer = Rasteriser::load(backend, document, &meta)?;
+    let renderer = ThorVg::load(document, &meta)?;
     Ok(Prepared {
         renderer,
         meta,
@@ -412,30 +402,45 @@ pub(crate) fn prepare(backend: Backend, bytes: &[u8]) -> Result<Prepared, Lottie
     })
 }
 
-fn prepare_assets(
-    document: &mut Value,
-    backend: Backend,
-    advisories: &mut Vec<String>,
-) -> Result<(), LottieError> {
-    let mut skipped = HashSet::new();
+/// Rewrites what ThorVG reads differently: it compares member names as C strings, and takes a last
+/// keyframe without a value (`{"t": 42}`) after a hold for zero, where Bodymovin means the held value.
+fn fit_thorvg(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|name, _| !name.contains('\0'));
+            if let Some(Value::Array(keyframes)) = map.get_mut("k") {
+                fill_keyframe_values(keyframes);
+            }
+            map.values_mut().for_each(fit_thorvg);
+        }
+        Value::Array(items) => items.iter_mut().for_each(fit_thorvg),
+        _ => {}
+    }
+}
+
+fn fill_keyframe_values(keyframes: &mut [Value]) {
+    let mut end: Option<Value> = None;
+    for keyframe in keyframes.iter_mut().filter_map(Value::as_object_mut) {
+        if !keyframe.contains_key("t") {
+            return;
+        }
+        if let Some(value) = end.take().filter(|_| !keyframe.contains_key("s")) {
+            keyframe.insert("s".to_owned(), value);
+        }
+        end = keyframe.get("e").or_else(|| keyframe.get("s")).cloned();
+    }
+}
+
+fn prepare_assets(document: &mut Value, advisories: &mut Vec<String>) -> Result<(), LottieError> {
     let mut formats = BTreeSet::new();
     if let Some(assets) = document.get_mut("assets").and_then(Value::as_array_mut) {
-        for asset in assets.iter_mut() {
-            if let Some(id) = prepare_asset(asset, backend, true, &mut formats)? {
-                skipped.insert(id.to_owned());
-            }
-        }
-        // Rasterlottie rejects image layers with a missing source. Null layers retain parenting and timing.
-        if backend == Backend::Rasterlottie && !skipped.is_empty() {
-            for precomp in assets {
-                skip_image_layers(precomp, &skipped);
-            }
-            skip_image_layers(document, &skipped);
+        for asset in assets {
+            prepare_asset(asset, true, &mut formats)?;
         }
     }
     if let Some(slots) = document.get_mut("slots").and_then(Value::as_object_mut) {
         for asset in slots.values_mut().filter_map(|slot| slot.get_mut("p")) {
-            prepare_asset(asset, backend, false, &mut formats)?;
+            prepare_asset(asset, false, &mut formats)?;
         }
     }
     if let Some(fonts) = document
@@ -457,21 +462,6 @@ fn prepare_assets(
     Ok(())
 }
 
-fn skip_image_layers(composition: &mut Value, skipped: &HashSet<String>) {
-    if let Some(layers) = composition.get_mut("layers").and_then(Value::as_array_mut) {
-        for layer in layers {
-            if layer["ty"].as_i64() == Some(2)
-                && layer["refId"]
-                    .as_str()
-                    .is_some_and(|id| skipped.contains(id))
-            {
-                layer["ty"] = Value::from(3);
-                layer.as_object_mut().unwrap().remove("refId");
-            }
-        }
-    }
-}
-
 fn external_asset() -> LottieError {
     LottieError::Unsupported(vec![
         "The animation references an external asset. Embed its images, fonts and audio as data: URLs."
@@ -479,15 +469,13 @@ fn external_asset() -> LottieError {
     ])
 }
 
-/// Returns the id of an image whose source was omitted.
-fn prepare_asset<'a>(
-    asset: &'a mut Value,
-    backend: Backend,
+fn prepare_asset(
+    asset: &mut Value,
     allow_audio: bool,
     formats: &mut BTreeSet<String>,
-) -> Result<Option<&'a str>, LottieError> {
+) -> Result<(), LottieError> {
     let Some(source) = asset.get("p") else {
-        return Ok(None);
+        return Ok(());
     };
     let source = source.as_str().ok_or_else(external_asset)?;
     let (scheme, data) = source.split_once(':').ok_or_else(external_asset)?;
@@ -501,11 +489,11 @@ fn prepare_asset<'a>(
             .all(|key| asset.get(key).is_none_or(|size| size.as_f64() == Some(0.0)))
     {
         asset["e"] = Value::from(1);
-        return Ok(None);
+        return Ok(());
     }
 
     let mime = data.split([';', ',']).next().unwrap_or_default();
-    if supported_image(source, mime, backend) {
+    if supported_image(source, mime) {
         // ThorVG interprets even a data URL as a filename if the embedded flag is absent.
         asset["e"] = Value::from(1);
     } else {
@@ -521,19 +509,18 @@ fn prepare_asset<'a>(
         };
         formats.insert(format.to_owned());
         asset.as_object_mut().unwrap().remove("p");
-        return Ok(asset["id"].as_str());
     }
-    Ok(None)
+    Ok(())
 }
 
-fn supported_image(source: &str, mime: &str, backend: Backend) -> bool {
+fn supported_image(source: &str, mime: &str) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use image::ImageFormat;
 
     let Some((header, data)) = source.split_once(',') else {
         return false;
     };
-    if !header.starts_with("data:")
+    if !source.starts_with("data:image/")
         || !header
             .split(';')
             .skip(1)
@@ -541,16 +528,10 @@ fn supported_image(source: &str, mime: &str, backend: Backend) -> bool {
     {
         return false;
     }
-    let data = match backend {
-        Backend::ThorVg => {
-            if !matches!(mime, "image/png" | "image/jpeg" | "image/jpg")
-                || !source.starts_with("data:image/")
-            {
-                return false;
-            }
-            data
-        }
-        Backend::Rasterlottie => data.trim(),
+    let declared = match mime {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        _ => return false,
     };
 
     // ThorVG probes other document loaders if the specified image decoder fails.
@@ -561,26 +542,11 @@ fn supported_image(source: &str, mime: &str, backend: Backend) -> bool {
     if STANDARD.decode_slice(prefix, &mut signature).is_err() {
         return false;
     }
-    let declared = if mime.eq_ignore_ascii_case("image/jpg") {
-        Some(ImageFormat::Jpeg)
-    } else {
-        ImageFormat::from_mime_type(mime.to_ascii_lowercase())
-    };
-    matches!(
-        declared,
-        Some(
-            ImageFormat::Png
-                | ImageFormat::Jpeg
-                | ImageFormat::Gif
-                | ImageFormat::Bmp
-                | ImageFormat::WebP
-        )
-    ) && image::guess_format(&signature).ok() == declared
+    image::guess_format(&signature).ok() == Some(declared)
 }
 
-/// Reads [`LottieMeta`] straight out of the Bodymovin document, not from a backend: the engines
-/// disagree on the timeline (ThorVG's frame count is 0-based and its duration already divided by
-/// the frame rate) and `meta()` must not depend on which is compiled in.
+/// Reads [`LottieMeta`] straight out of the Bodymovin document: ThorVG's frame count is 0-based and
+/// its duration already divided by the frame rate.
 fn read_meta(document: &Value, telegram_sticker: bool) -> Result<LottieMeta, LottieError> {
     fn number(document: &Value, key: &str) -> Result<f32, LottieError> {
         document
@@ -620,21 +586,15 @@ fn read_meta(document: &Value, telegram_sticker: bool) -> Result<LottieMeta, Lot
     })
 }
 
-fn advisories_for(normalization: Normalization) -> Vec<String> {
-    let mut advisories = Vec::new();
-    // Worded without naming a backend: `rasterlottie` needs the pass, ThorVG reads both idioms natively.
-    if normalization.terminator_keyframes > 0 {
-        advisories.push(format!(
-            "filled {} Bodymovin terminator keyframe(s) ({{\"t\": n}} with no \"s\") \
-             with the value the previous keyframe implies",
-            normalization.terminator_keyframes
-        ));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn nul_suffixed_asset_keys_are_removed_before_native_parsing() {
+        let mut document = json!({"assets":[{"p\0ignored":"photo.png", "id":"photo"}]});
+        fit_thorvg(&mut document);
+        assert_eq!(document, json!({"assets":[{"id":"photo"}]}));
     }
-    if normalization.solid_layers > 0 {
-        advisories.push(format!(
-            "rewrote {} solid layer(s) into the equivalent filled rectangles",
-            normalization.solid_layers
-        ));
-    }
-    advisories
 }

@@ -113,10 +113,7 @@ impl Engine for LottieEngine {
                 if let Some(error) = self.animation.error() {
                     return error.to_string();
                 }
-                format!(
-                    "the {} renderer could not draw frame {frame}",
-                    self.animation.backend()
-                )
+                format!("could not draw frame {frame}")
             })
     }
 

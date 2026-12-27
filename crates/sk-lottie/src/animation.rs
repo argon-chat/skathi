@@ -6,11 +6,11 @@
 //! * Filled: the whole animation is stretched to a target of its aspect ratio.
 //! * `Send`: loaded on one worker, drawn on another; ThorVG's calls are serialised by its engine lock.
 
-use crate::backend::{Backend, Rasteriser};
 use crate::state::{prepare, LottieError, LottieMeta, Prepared};
+use crate::thorvg::ThorVg;
 
 pub struct Animation {
-    renderer: Rasteriser,
+    renderer: ThorVg,
     meta: LottieMeta,
     advisories: Vec<String>,
     frame_count: u32,
@@ -19,16 +19,12 @@ pub struct Animation {
 
 impl Animation {
     pub fn load(bytes: &[u8]) -> Result<Self, LottieError> {
-        Self::load_with(Backend::preferred(), bytes)
-    }
-
-    pub fn load_with(backend: Backend, bytes: &[u8]) -> Result<Self, LottieError> {
         let Prepared {
             renderer,
             meta,
             advisories,
             json_bytes,
-        } = prepare(backend, bytes)?;
+        } = prepare(bytes)?;
         let frame_count = whole_frames(meta.total_frames);
         Ok(Self {
             renderer,
@@ -43,17 +39,13 @@ impl Animation {
         &self.meta
     }
 
-    pub fn backend(&self) -> Backend {
-        self.renderer.backend()
-    }
-
     pub fn advisories(&self) -> &[String] {
         &self.advisories
     }
 
     /// A terminal rendering failure. Subsequent frames return `None`.
     pub fn error(&self) -> Option<&LottieError> {
-        self.renderer.error()
+        self.renderer.error.as_ref()
     }
 
     /// Whole frames in one loop, at least 1: the source frames from `in_point` up to `out_point`.
@@ -65,21 +57,17 @@ impl Animation {
     /// BGRA, rows packed, borrowed until the next call. `None` on zero size or failure. See [`Self::error`].
     pub fn render(&mut self, n: u32, width: u32, height: u32) -> Option<&[u8]> {
         let frame = self.meta.in_point + (n % self.frame_count) as f32;
-        let intrinsic = (self.meta.width.max(1), self.meta.height.max(1));
-        self.renderer
-            .render_straight(frame, intrinsic, width, height)
+        self.renderer.render_straight(frame, width, height)
     }
 
     /// Draws absolute, fractional source `frame` filling `width × height`, as [`Self::render`].
     pub fn render_at(&mut self, frame: f32, width: u32, height: u32) -> Option<&[u8]> {
-        let intrinsic = (self.meta.width.max(1), self.meta.height.max(1));
-        self.renderer
-            .render_straight(frame, intrinsic, width, height)
+        self.renderer.render_straight(frame, width, height)
     }
 
     /// An estimate of the bytes held, for the engine's budget: three times the document's JSON plus the raster buffer.
     pub fn estimated_bytes(&self) -> usize {
-        self.json_bytes * 3 + self.renderer.buffer_bytes()
+        self.json_bytes * 3 + self.renderer.target_bytes()
     }
 }
 
@@ -103,14 +91,5 @@ mod tests {
         assert_eq!(whole_frames(60.5), 61, "frame 60 starts before op");
         assert_eq!(whole_frames(0.0), 1);
         assert_eq!(whole_frames(f32::NAN), 1);
-    }
-
-    #[test]
-    fn unpremultiply_restores_straight_colour() {
-        use crate::backend::unpremultiply;
-        assert_eq!(unpremultiply([0, 0, 0, 0]), [0, 0, 0, 0]);
-        assert_eq!(unpremultiply([10, 20, 30, 255]), [10, 20, 30, 255]);
-        assert_eq!(unpremultiply([64, 32, 0, 128]), [128, 64, 0, 128]);
-        assert_eq!(unpremultiply([200, 0, 0, 100]), [255, 0, 0, 100], "clamped");
     }
 }

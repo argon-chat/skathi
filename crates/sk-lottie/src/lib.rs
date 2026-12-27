@@ -14,29 +14,17 @@
 //! let element = lottie(&mut state, &options, window, cx);
 //! ```
 //!
-//! Rasterisation happens behind [`Backend`]; the `.tgs` gunzip, the [`normalize`] pass,
-//! [`LottieMeta`], the transport and the events are shared above it.
-//!
-//! * [`Backend::ThorVg`]: ThorVG (C++, built from source) behind the `thorvg` feature, on by default;
-//!   wider format coverage and faster, with no cmake or system libraries.
-//! * [`Backend::Rasterlottie`]: pure Rust on `tiny-skia`, always compiled in; the fallback for
-//!   `bell.json`, whose Fill effect ThorVG drops.
-//!
-//! `SK_LOTTIE_BACKEND=thorvg|rasterlottie` overrides the choice at run time. `rasterlottie` rejects
-//! unaltered After Effects exports, so [`normalize`] rewrites two Bodymovin idioms first. Prop
-//! names, transport semantics and event names mirror lottie-web.
+//! ThorVG (C++, `sk-thorvg-sys`) rasterises. Prop names, transport semantics and event names mirror
+//! lottie-web.
 
 pub mod animation;
-pub mod backend;
 pub mod element;
-pub mod normalize;
 pub mod state;
+mod thorvg;
 pub mod transport;
 
 pub use animation::Animation;
-pub use backend::Backend;
 pub use element::{lottie, LottieFit, LottieOptions};
-pub use normalize::Normalization;
 pub use state::{
     raster_size_for, Advance, Direction, LoopMode, LottieError, LottieEvent, LottieMeta,
     LottieState, PlayMode,

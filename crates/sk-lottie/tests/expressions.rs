@@ -1,10 +1,8 @@
-#![cfg(feature = "thorvg")]
-
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 
-use sk_lottie::{Animation, Backend, LottieError, LottieState};
+use sk_lottie::{Animation, LottieError, LottieState};
 
 fn document(code: &str) -> Vec<u8> {
     let mut doc: serde_json::Value =
@@ -59,12 +57,12 @@ fn a_runaway_expression_only_stops_its_own_animation() {
     let (done, wait) = mpsc::channel();
     std::thread::spawn(move || {
         let good = document("var $bm_rt = 20 + 60 * Math.sin(time);");
-        let mut other = Animation::load_with(Backend::ThorVg, &good).unwrap();
+        let mut other = Animation::load(&good).unwrap();
         let dim = alpha(&mut other, 0);
         let nested = format!("{}{}", "(function(){".repeat(5000), "})".repeat(5000));
         // This rejects during parsing, before the VM runs. Loading also decodes the 70 KB document.
         assert!(matches!(
-            Animation::load_with(Backend::ThorVg, &document(&nested)),
+            Animation::load(&document(&nested)),
             Err(LottieError::ExpressionTimeout)
         ));
         assert_eq!(alpha(&mut other, 0), dim);
@@ -106,7 +104,7 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             let start = thread_cpu();
             assert!(
                 matches!(
-                    Animation::load_with(Backend::ThorVg, &runaway),
+                    Animation::load(&runaway),
                     Err(LottieError::ExpressionTimeout)
                 ),
                 "{code}"
@@ -132,13 +130,12 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             "s":{"a":0,"k":[0,0]}, "e":{"a":0,"k":[100,0]},
             "g":{"p":2, "k":{"a":0,"k":[0,1,0,0,1,0,0,1]}, "x":"var $bm_rt = thisProperty;"}
         });
-        let mut fill =
-            Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&gradient).unwrap()).unwrap();
+        let mut fill = Animation::load(&serde_json::to_vec(&gradient).unwrap()).unwrap();
         assert!(alpha(&mut fill, 0) > 0);
         assert!(alpha(&mut fill, 1) > 0);
 
         let cheap = document("for (var i=0;i<1000;i++) {} var $bm_rt=50;");
-        let mut single = Animation::load_with(Backend::ThorVg, &cheap).unwrap();
+        let mut single = Animation::load(&cheap).unwrap();
         assert_eq!(alpha(&mut single, 1), 127);
         let mut many: serde_json::Value = serde_json::from_slice(&cheap).unwrap();
         let layer = many["layers"][0].clone();
@@ -151,7 +148,7 @@ fn a_runaway_expression_only_stops_its_own_animation() {
             .collect::<Vec<_>>()
             .into();
         assert!(matches!(
-            Animation::load_with(Backend::ThorVg, &serde_json::to_vec(&many).unwrap()),
+            Animation::load(&serde_json::to_vec(&many).unwrap()),
             Err(LottieError::ExpressionTimeout)
         ));
         assert_eq!(alpha(&mut single, 2), 127);
@@ -159,19 +156,19 @@ fn a_runaway_expression_only_stops_its_own_animation() {
         let dense = document(
             "var a=new Array(65535).fill(50);a.push(50,50);var $bm_rt=a.indexOf(50)==0?50:0;a=null;",
         );
-        let mut array = Animation::load_with(Backend::ThorVg, &dense).unwrap();
+        let mut array = Animation::load(&dense).unwrap();
         assert_eq!(alpha(&mut array, 0), 127);
         assert_eq!(alpha(&mut array, 1), 127);
 
         let later = document("if (time >= 0.5) { for (;;) {} } var $bm_rt = 50;");
-        let mut bad = Animation::load_with(Backend::ThorVg, &later).unwrap();
+        let mut bad = Animation::load(&later).unwrap();
         assert!(alpha(&mut bad, 0) > dim);
         assert!(bad.render_at(60.0, 100, 50).is_none());
         assert!(matches!(bad.error(), Some(LottieError::ExpressionTimeout)));
         assert!(bad.render(0, 100, 50).is_none());
         assert!(alpha(&mut other, 60) > dim);
 
-        let mut state = LottieState::load_with(Backend::ThorVg, &later).unwrap();
+        let mut state = LottieState::load(&later).unwrap();
         state.seek_frame(60.0);
         assert!(state.render_frame((100.0, 50.0), 1.0).is_none());
         assert!(matches!(
@@ -216,7 +213,7 @@ fn a_preempted_expression_keeps_rendering() {
 
     let data =
         document("var n = 0; for (var i = 0; i < 500; ++i) n += i; var $bm_rt = n > 0 ? 50 : 0;");
-    let mut animation = Animation::load_with(Backend::ThorVg, &data).unwrap();
+    let mut animation = Animation::load(&data).unwrap();
     let first = alpha(&mut animation, 0);
     assert!(first > 0);
     let start = std::sync::Barrier::new(5);
@@ -259,10 +256,9 @@ fn a_preempted_expression_keeps_rendering() {
         // SAFETY: the mask contains one CPU available to the calling thread.
         assert_ne!(unsafe { SetThreadAffinityMask(GetCurrentThread(), cpu) }, 0);
     };
-    let mut anim = Animation::load_with(
-        Backend::ThorVg,
-        &document("var n=0; for(var i=0;i<4000;i++) n+=i; var $bm_rt=n>0?50:0;"),
-    )
+    let mut anim = Animation::load(&document(
+        "var n=0; for(var i=0;i<4000;i++) n+=i; var $bm_rt=n>0?50:0;",
+    ))
     .unwrap();
     let first = alpha(&mut anim, 0);
     assert!(first > 0);

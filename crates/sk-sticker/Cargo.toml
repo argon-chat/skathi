@@ -14,7 +14,7 @@ default = ["video"]
 video = ["dep:sk-vpx-sys", "dep:sk-yuv"]
 
 [dependencies]
-# Lottie stickers draw through `sk_lottie::Animation` (ThorVG by default):
+# Lottie stickers draw through `sk_lottie::Animation` (ThorVG):
 # whole frames, straight alpha, on the worker thread.
 sk-lottie.workspace = true
 # The loop cache's frames (`src/cache.rs`): LZ4 block format, safe Rust only (measured 2.3–4.2× on

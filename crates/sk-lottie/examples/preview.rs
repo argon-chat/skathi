@@ -54,10 +54,9 @@ impl Render for Preview {
             self.frame_ms * 0.9 + elapsed * 0.1
         };
 
-        let backend = self.state.backend();
         let meta = self.state.meta();
         let readout = format!(
-            "{}  |  {backend}  |  frame {:>7.2} / {:.0}  |  loop {}  |  {:.2} ms/frame  |  {}x{} @ {:.0}%",
+            "{}  |  frame {:>7.2} / {:.0}  |  loop {}  |  {:.2} ms/frame  |  {}x{} @ {:.0}%",
             self.name,
             self.state.frame(),
             meta.total_frames,
@@ -123,8 +122,7 @@ fn open_fixture(name: &str) -> LottieState {
     let state = LottieState::load(&bytes).unwrap_or_else(|error| panic!("load {name}: {error}"));
     let meta = state.meta();
     println!(
-        "{name} [{}]: {}x{} @ {} fps, {} frames ({:.2}s){}",
-        state.backend(),
+        "{name}: {}x{} @ {} fps, {} frames ({:.2}s){}",
         meta.width,
         meta.height,
         meta.frame_rate,
