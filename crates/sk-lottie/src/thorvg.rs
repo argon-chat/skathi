@@ -1,5 +1,5 @@
-//! The ThorVG backend: the C++ engine behind `sk-thorvg-sys`. Unlike `rasterlottie` it has
-//! no support-profile check: it renders what it understands and skips the rest.
+//! The rasteriser: ThorVG, the C++ engine behind `sk-thorvg-sys`. It renders what it understands
+//! and skips the rest.
 //!
 //! # Safety
 //!
@@ -24,7 +24,6 @@ use std::ptr;
 use serde_json::Value;
 use sk_thorvg_sys as tvg;
 
-use super::Raster;
 use crate::state::{LottieError, LottieMeta};
 
 /// ThorVG's mimetype for Bodymovin JSON. `"lottie"` is not accepted (`_convert()` matches `"lot"`
@@ -57,8 +56,22 @@ fn ok(result: tvg::Tvg_Result) -> Option<()> {
     result.ok().ok()
 }
 
+pub(crate) struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// The raster dimensions of an animation of `(width, height)` at `scale`.
+pub(crate) fn raster_size(intrinsic: (u32, u32), scale: f32) -> (u32, u32) {
+    let width = ((intrinsic.0 as f32) * scale).ceil().max(1.0) as u32;
+    let height = ((intrinsic.1 as f32) * scale).ceil().max(1.0) as u32;
+    (width, height)
+}
+
 pub(crate) struct ThorVg {
-    pub(super) error: Option<LottieError>,
+    /// A terminal rendering failure: nothing is drawn after it.
+    pub(crate) error: Option<LottieError>,
     animation: tvg::Tvg_Animation,
     picture: tvg::Tvg_Paint,
     canvas: tvg::Tvg_Canvas,
@@ -77,7 +90,7 @@ impl ThorVg {
         // Held for all of `load`: `tvg_picture_load_data` registers the loader in a process-global registry.
         let _engine = engine()?;
 
-        // ThorVG's loader parses text, so the document goes back to JSON here, carrying `crate::normalize`'s rewrites.
+        // ThorVG's loader parses text, so the document goes back to JSON here.
         let json = serde_json::to_string(&document).map_err(LottieError::Json)?;
 
         unsafe {
@@ -147,8 +160,7 @@ impl ThorVg {
 
     /// `<lottie>`'s raster: uniform `scale` from the authored size into a `width × height` canvas, premultiplied BGRA.
     pub fn render(&mut self, frame: f32, scale: f32, width: u32, height: u32) -> Option<Raster> {
-        // Uniform scale from the authored size, as `rasterlottie` does; the canvas is the ceil, so a
-        // fractional scale letterboxes by at most a pixel.
+        // The canvas is the ceil, so a fractional scale letterboxes by at most a pixel.
         let size = (
             self.intrinsic.0 as f32 * scale,
             self.intrinsic.1 as f32 * scale,

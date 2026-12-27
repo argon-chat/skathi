@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use sk_lottie::{Backend, Direction, LoopMode, LottieError, LottieEvent, LottieState, PlayMode};
+use sk_lottie::{Direction, LoopMode, LottieError, LottieEvent, LottieState, PlayMode};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -202,9 +202,8 @@ fn opaque_centroid_x(bytes: &[u8], width: usize) -> f32 {
 
 #[test]
 fn the_terminator_keyframe_animates_to_the_right_place() {
-    // The `normalize` regression: this fixture's last keyframe is a bare `{"t": 30}`, as in a real
-    // Bodymovin export. Without the pass it does not load; with a wrong one it sits still. So assert
-    // the motion: a 16px square slides from x=16 to x=48 on a 64px canvas.
+    // This fixture's last keyframe is a bare `{"t": 30}`, as in a real Bodymovin export: a 16px
+    // square slides from x=16 to x=48 on a 64px canvas.
     let mut state = load("terminator-keyframe.json");
     let start = opaque_centroid_x(&raster(&mut state, 0.0), 128);
     let middle = opaque_centroid_x(&raster(&mut state, 15.0), 128);
@@ -549,72 +548,8 @@ fn rendering_retires_superseded_rasters_for_the_atlas() {
     assert_eq!(state.take_all_images().len(), 2);
 }
 
-/// Guards the two-backend claim against being vacuous: the harness runs this binary with
-/// `SK_LOTTIE_BACKEND=thorvg`, and `Backend::preferred` falls back silently if the feature is off,
-/// so fail here.
-#[test]
-fn the_backend_under_test_is_the_one_the_environment_asked_for() {
-    let requested = std::env::var("SK_LOTTIE_BACKEND");
-    let active = load("star.json").backend();
-    match requested.as_deref() {
-        Ok("thorvg") => {
-            assert!(
-                Backend::ThorVg.is_available(),
-                "SK_LOTTIE_BACKEND=thorvg, but the crate was built without --features thorvg",
-            );
-            assert_eq!(active, Backend::ThorVg);
-        }
-        Ok("rasterlottie") => assert_eq!(active, Backend::Rasterlottie),
-        _ => assert_eq!(active, Backend::COMPILED_DEFAULT),
-    }
-}
-
-/// The seam's contract: swapping the engine changes the pixels and nothing else (metadata and raster geometry match exactly).
-#[cfg(feature = "thorvg")]
-#[test]
-fn both_backends_agree_on_everything_except_the_pixels() {
-    for name in ALL {
-        let raw = bytes(name);
-        let mut raster = LottieState::load_with(Backend::Rasterlottie, &raw)
-            .unwrap_or_else(|error| panic!("{name} on rasterlottie: {error}"));
-        let mut thorvg = LottieState::load_with(Backend::ThorVg, &raw)
-            .unwrap_or_else(|error| panic!("{name} on thorvg: {error}"));
-
-        assert_eq!(raster.backend(), Backend::Rasterlottie);
-        assert_eq!(thorvg.backend(), Backend::ThorVg);
-        assert_eq!(raster.meta(), thorvg.meta(), "{name}: metadata differs");
-        assert_eq!(
-            raster.advisories(),
-            thorvg.advisories(),
-            "{name}: advisories differ",
-        );
-
-        for frame in [0.0, raster.meta().total_frames * 0.5] {
-            let a = {
-                raster.seek_frame(frame);
-                raster.render_frame((128.0, 128.0), 1.0).expect("raster")
-            };
-            let b = {
-                thorvg.seek_frame(frame);
-                thorvg.render_frame((128.0, 128.0), 1.0).expect("thorvg")
-            };
-            assert_eq!(
-                (a.size(0).width.0, a.size(0).height.0),
-                (b.size(0).width.0, b.size(0).height.0),
-                "{name} @ {frame}: raster dimensions differ",
-            );
-            assert!(
-                opaque_pixels(b.as_bytes(0).unwrap()) > 0,
-                "{name} @ {frame}: thorvg drew nothing where rasterlottie drew \
-                 {} opaque pixels",
-                opaque_pixels(a.as_bytes(0).unwrap()),
-            );
-        }
-    }
-}
-
 /// Loads and renders from eight threads at once: a regression test for ThorVG 1.1.0's unsynchronised
-/// process-global state. Each `LottieState` is built inside its thread because the ThorVG variant is `!Send`.
+/// process-global state.
 #[test]
 fn concurrent_loads_and_renders_do_not_corrupt_the_engine() {
     let payloads: Vec<Vec<u8>> = ALL.iter().map(|name| bytes(name)).collect();

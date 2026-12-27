@@ -54,7 +54,7 @@ fn preserve_missing(tokens: &mut TokenList) -> Option<()> {
     Some(())
 }
 
-use lightningcss_parser::{Parser, ParserInput, Token};
+use cssparser::{Parser, ParserInput, Token};
 
 #[derive(Clone, Copy)]
 pub(super) struct Method {
@@ -231,8 +231,8 @@ pub(super) fn apply(
             Token::Comma => methods.push(None),
             Token::Function(f) if f.eq_ignore_ascii_case("mesh-gradient") => {
                 let open = parser.position();
-                let block: Result<(), lightningcss_parser::ParseError<'_, ()>> = parser
-                    .parse_nested_block(|p| {
+                let block: Result<(), cssparser::ParseError<'_, ()>> =
+                    parser.parse_nested_block(|p| {
                         while p.next().is_ok() {}
                         Ok(())
                     });
@@ -255,8 +255,8 @@ pub(super) fn apply(
             }
             Token::Function(f) if f.to_ascii_lowercase().ends_with("-gradient") => {
                 let open = parser.position();
-                let result: Result<_, lightningcss_parser::ParseError<'_, ()>> = parser
-                    .parse_nested_block(|p| {
+                let result: Result<_, cssparser::ParseError<'_, ()>> =
+                    parser.parse_nested_block(|p| {
                         let mut comma = None;
                         while let Ok(t) = p.next() {
                             if matches!(t, Token::Comma) {

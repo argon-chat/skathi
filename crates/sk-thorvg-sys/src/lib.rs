@@ -1,5 +1,5 @@
 //! Raw FFI declarations for the [ThorVG] C API, with no safe wrapper: the only consumer is
-//! `sk-lottie`'s ThorVG backend, which owns the lifetimes.
+//! `sk-lottie`, which owns the lifetimes.
 //!
 //! `src/bindings.rs` is checked in and `build.rs` never runs `bindgen`; regenerate it with
 //! `tools/regen-bindings` after moving the `thorvg/` submodule (see `build.rs`).

@@ -39,7 +39,6 @@ usvg = { version = "0.49.0", default-features = false }
 svgtypes = "0.16.1"
 # Pinned to the version sk-css uses.
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
-futures = "0.3"
 log = "0.4"
 serde = "1"
 # The details of a registered element's events, on their way to the program that encodes them.

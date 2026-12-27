@@ -61,7 +61,7 @@ impl Registration {
 }
 
 pub(crate) fn independent(raw: &str) -> bool {
-    use lightningcss_parser::{Parser, ParserInput, Token};
+    use cssparser::{Parser, ParserInput, Token};
     fn check(input: &mut Parser) -> bool {
         while let Ok(token) = input.next() {
             match token {
@@ -106,7 +106,7 @@ pub(crate) fn independent(raw: &str) -> bool {
                 | Token::ParenthesisBlock
                 | Token::SquareBracketBlock
                 | Token::CurlyBracketBlock => {
-                    let result: Result<_, lightningcss_parser::ParseError<'_, ()>> =
+                    let result: Result<_, cssparser::ParseError<'_, ()>> =
                         input.parse_nested_block(|inner| Ok(check(inner)));
                     if !matches!(result, Ok(true)) {
                         return false;
@@ -124,8 +124,8 @@ pub(crate) fn compute(syntax: &SyntaxString, raw: &str) -> Option<String> {
     if *syntax == SyntaxString::Universal {
         return Some(raw.to_string());
     }
-    let mut input = lightningcss_parser::ParserInput::new(raw.trim());
-    let value = lightningcss_parser::Parser::new(&mut input)
+    let mut input = cssparser::ParserInput::new(raw.trim());
+    let value = cssparser::Parser::new(&mut input)
         .parse_entirely(|p| syntax.parse_value(p))
         .ok()?;
     serialize(&value)
@@ -189,8 +189,8 @@ impl Value {
         let Some(reg) = vars.registration(name) else {
             return Some(Self::Discrete(raw.to_owned()));
         };
-        let mut input = lightningcss_parser::ParserInput::new(raw.trim());
-        let component = lightningcss_parser::Parser::new(&mut input)
+        let mut input = cssparser::ParserInput::new(raw.trim());
+        let component = cssparser::Parser::new(&mut input)
             .parse_entirely(|p| reg.syntax.parse_value(p))
             .ok()?;
         Self::component(&component).or_else(|| Some(Self::Discrete(raw.to_owned())))
