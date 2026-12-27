@@ -22,7 +22,7 @@ runs:
       env:
         PREFIX: sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
         INPUTS: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/redjs/redjs/pins.txt') }}
-        SAVES: ${{ inputs.save-cache == 'true' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}
+        SAVES: ${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/master' }}
       run: |
         {
           echo "prefix=$PREFIX"

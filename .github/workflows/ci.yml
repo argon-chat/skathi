@@ -854,7 +854,7 @@ jobs:
           changed() { if [[ "$ALL" == true ]] || grep -qE "$1" <<<"$files"; then echo true; else echo false; fi; }
           capi='^(crates/sk-capi/|crates/sk-app/(Cargo\.toml|src/embed)|dotnet/|scripts/([a-z]+-)?(capi|dotnet)'
           capi+='|packages/test/fixtures/capi|vendor/redjs$|\.github/(workflows/capi\.yml|actions/))'
-          isolates='^(crates/sk-isolate/|crates/sk-app/src/(stdlib/isolator|stdlib/support/workers|isolate_helper)'
+          isolates='^(crates/sk-isolate/|crates/sk-app/src/(stdlib/isolator|stdlib/support/workers|isolate_helper|isolate\.prelude\.js)'
           isolates+='|crates/sk-runtime/src/|packages/test/apps/isolator|vendor/redjs$)'
           aot='^(tools/sk-aot/|packages/cli/aot/|scripts/aot/|vendor/redjs$'
           aot+='|\.github/(workflows/sk-aot\.yml|actions/))'

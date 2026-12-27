@@ -43,8 +43,9 @@ Run `bun run version <v>` from the root, then `cargo fmt --check` in `tools/sk-a
 Remove `draft: true` and set the date on the release post, if any. Clear `unreleased: true`
 and replace `since: "Unreleased"` for shipped entries in `docs/src/data`. Commit as `chore(release): <v>`.
 
-Then start CI by hand on that commit (`gh workflow run ci.yml -R argon-chat/skathi --ref master`) and tag
-when it is green: only a manual run drives every gallery template whatever changed.
+Land it on master, then start CI by hand (`gh workflow run ci.yml -R argon-chat/skathi --ref master`): only a
+manual run drives every gallery template whatever changed. Tag when it is green and its `headSha` is the release
+commit.
 
 ## 4. Tag
 
