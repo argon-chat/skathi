@@ -35,6 +35,49 @@ struct Registry {
     index: HashMap<String, usize>,
 }
 
+impl Registry {
+    /// Whether the finding or its node is new.
+    fn report(
+        &mut self,
+        kind: Kind,
+        key: &str,
+        message: impl FnOnce() -> String,
+        node: Option<u32>,
+    ) -> bool {
+        match self.index.get(key) {
+            Some(&i) => {
+                let issue = &mut self.list[i];
+                match node {
+                    Some(id) if issue.nodes.len() < MAX_NODES => issue.nodes.insert(id),
+                    Some(_) => false,
+                    None => {
+                        issue.unattached = issue.unattached.saturating_add(1);
+                        false
+                    }
+                }
+            }
+            None if self.list.len() >= MAX_ISSUES => false,
+            None => {
+                let message = message();
+                let kind = if kind != Kind::Css && message.contains(" is deprecated") {
+                    Kind::Deprecation
+                } else {
+                    kind
+                };
+                self.index.insert(key.to_owned(), self.list.len());
+                self.list.push(Issue {
+                    kind,
+                    key: key.to_owned(),
+                    message,
+                    nodes: node.into_iter().collect(),
+                    unattached: u32::from(node.is_none()),
+                });
+                true
+            }
+        }
+    }
+}
+
 pub fn enable() {
     ON.store(true, Ordering::Relaxed);
 }
@@ -53,39 +96,10 @@ pub fn report(kind: Kind, key: &str, message: impl FnOnce() -> String, node: Opt
         return;
     }
     let mut slot = ISSUES.lock().unwrap_or_else(|e| e.into_inner());
-    let registry = slot.get_or_insert_with(Registry::default);
-    let fresh = match registry.index.get(key) {
-        Some(&i) => {
-            let issue = &mut registry.list[i];
-            match node {
-                Some(id) if issue.nodes.len() < MAX_NODES => issue.nodes.insert(id),
-                Some(_) => false,
-                None => {
-                    issue.unattached = issue.unattached.saturating_add(1);
-                    false
-                }
-            }
-        }
-        None if registry.list.len() >= MAX_ISSUES => false,
-        None => {
-            let message = message();
-            let kind = if kind != Kind::Css && message.contains(" is deprecated") {
-                Kind::Deprecation
-            } else {
-                kind
-            };
-            registry.index.insert(key.to_owned(), registry.list.len());
-            registry.list.push(Issue {
-                kind,
-                key: key.to_owned(),
-                message,
-                nodes: node.into_iter().collect(),
-                unattached: u32::from(node.is_none()),
-            });
-            true
-        }
-    };
-    if fresh {
+    if slot
+        .get_or_insert_with(Registry::default)
+        .report(kind, key, message, node)
+    {
         REVISION.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -105,32 +119,17 @@ mod tests {
 
     #[test]
     fn one_finding_collects_its_nodes_once_each() {
-        enable();
-        let before = revision();
-        for node in [7, 7, 9, 7] {
-            report(
-                Kind::Compat,
-                "issues-test-key",
-                || "probe".into(),
-                Some(node),
-            );
-        }
-        report(Kind::Compat, "issues-test-key", || unreachable!(), None);
-        let issue = snapshot()
-            .into_iter()
-            .find(|i| i.key == "issues-test-key")
-            .unwrap();
-        assert_eq!(issue.nodes.into_iter().collect::<Vec<_>>(), [7, 9]);
-        assert_eq!(issue.unattached, 1);
-        assert_eq!(revision() - before, 2);
-        report(
-            Kind::Compat,
-            "issues-test-old",
-            || "appHost.on is deprecated: use x".into(),
-            None,
-        );
-        assert!(snapshot()
-            .iter()
-            .any(|i| i.key == "issues-test-old" && i.kind == Kind::Deprecation));
+        let mut registry = Registry::default();
+        let fresh = [7, 7, 9, 7]
+            .map(|node| registry.report(Kind::Compat, "key", || "probe".into(), Some(node)));
+        assert_eq!(fresh, [true, false, true, false]);
+        assert!(!registry.report(Kind::Compat, "key", || unreachable!(), None));
+        assert_eq!(registry.list.len(), 1);
+        assert_eq!(registry.list[0].nodes, BTreeSet::from([7, 9]));
+        assert_eq!(registry.list[0].unattached, 1);
+
+        let message = || "appHost.on is deprecated: use x".into();
+        assert!(registry.report(Kind::Compat, "old", message, None));
+        assert_eq!(registry.list[1].kind, Kind::Deprecation);
     }
 }
