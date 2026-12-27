@@ -9,8 +9,6 @@ mod pinch;
 mod platform;
 #[cfg(feature = "wayland")]
 mod power;
-#[cfg_attr(not(feature = "notifications"), allow(dead_code))]
-mod system_notifications;
 #[cfg(feature = "wayland")]
 mod text_system;
 #[cfg(feature = "wayland")]
@@ -19,28 +17,6 @@ mod wayland;
 #[cfg(feature = "wayland")]
 #[cfg_attr(not(feature = "xdg-portal"), allow(dead_code))]
 mod xdg_desktop_portal;
-
-/// Stands in for `accesskit_unix` without the `accessibility` feature: windows keep the same
-/// calls, and nothing is exposed over AT-SPI.
-#[cfg(all(not(feature = "accessibility"), feature = "wayland"))]
-pub(crate) mod accesskit_unix {
-    pub(crate) struct Adapter;
-
-    impl Adapter {
-        pub(crate) fn new(
-            _activation_handler: impl accesskit::ActivationHandler,
-            _action_handler: impl accesskit::ActionHandler,
-            _deactivation_handler: impl accesskit::DeactivationHandler,
-        ) -> Self {
-            Self
-        }
-
-        pub(crate) fn update_if_active(&mut self, _update: impl FnOnce() -> accesskit::TreeUpdate) {
-        }
-
-        pub(crate) fn update_window_focus_state(&mut self, _is_focused: bool) {}
-    }
-}
 
 pub use dispatcher::*;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};

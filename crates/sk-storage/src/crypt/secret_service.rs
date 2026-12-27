@@ -336,7 +336,7 @@ mod tests {
                 Error::InputOutput(std::io::Error::from(kind).into()),
                 Error::Connection(
                     std::io::Error::from(kind).into(),
-                    "unix:path=/missing/bus".parse().unwrap(),
+                    Box::new("unix:path=/missing/bus".parse().unwrap()),
                 ),
             ] {
                 assert_eq!(absent(&DbusError::ZBus(error)), expected);
@@ -349,7 +349,6 @@ mod tests {
             assert!(absent(&error.into()));
         }
         let reply = oo7::zbus::Message::method_call("/", "OpenSession")
-            .unwrap()
             .build(&())
             .unwrap();
         let error = Error::MethodError(

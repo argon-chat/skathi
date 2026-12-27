@@ -19,7 +19,7 @@ path = "src/gpui_platform.rs"
 doctest = false
 
 [features]
-default = ["windows-manifest", "accessibility", "xdg-portal", "keyring", "notifications"]
+default = ["windows-manifest", "xdg-portal"]
 windows-manifest = ["gpui/windows-manifest"]
 font-kit = ["gpui_platform_macos/font-kit"]
 inspector = ["gpui/inspector"]
@@ -37,10 +37,7 @@ screen-capture = [
 ]
 runtime_shaders = ["gpui_platform_macos/runtime_shaders", "gpui_platform_ios/runtime_shaders"]
 wayland = ["gpui_platform_linux/wayland"]
-accessibility = ["gpui_platform_linux/accessibility"]
 xdg-portal = ["gpui_platform_linux/xdg-portal"]
-keyring = ["gpui_platform_linux/keyring"]
-notifications = ["gpui_platform_linux/notifications"]
 
 [dependencies]
 anyhow = { workspace = true }

@@ -12,9 +12,7 @@ use futures::{
     StreamExt,
 };
 use zbus::{
-    message::Type,
-    zvariant::{OwnedValue, Value},
-    Connection, MatchRule, Message, MessageStream,
+    fdo, message::Type, Connection, MatchRule, Message, MessageStream, OwnedVariant, Variant,
 };
 
 use super::{activate, open_with_token, Capabilities, Error, Notice, Submission};
@@ -25,7 +23,7 @@ const NOTIFICATION: &str = "org.freedesktop.portal.Notification";
 const DAEMON: &str = "org.freedesktop.Notifications";
 const DAEMON_PATH: &str = "/org/freedesktop/Notifications";
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(10);
-type Dict<'a> = HashMap<&'a str, Value<'a>>;
+type Dict<'a> = HashMap<&'a str, Variant<'a>>;
 
 async fn with_timeout<T>(future: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     match select(
@@ -328,10 +326,10 @@ impl Backend {
         let mut hints = Dict::new();
         let identity = desktop_id();
         if let Some(id) = &identity {
-            hints.insert("desktop-entry", Value::from(id.as_str()));
+            hints.insert("desktop-entry", Variant::from(id.as_str()));
         }
         if n.silent {
-            hints.insert("suppress-sound", Value::from(true));
+            hints.insert("suppress-sound", Variant::from(true));
         }
         let body_omitted = n.body.is_some() && !s.service.supports("body");
         let body = if body_omitted {
@@ -454,12 +452,12 @@ fn close_direct(bus: &Connection, s: &Session, native_id: &str) -> Result<bool, 
         if cards.by_number.contains_key(&number) {
             // The FDO protocol uses an empty error reply for an already expired ID.
             if let Err(e) = result {
-                let absent = matches!(&e, zbus::Error::MethodError(name, None, msg)
-                            if msg.header().sender().is_some_and(|sender| sender.as_str() == s.owner)
-                              && msg.body().is_empty() && matches!(name.as_str(),
-                                  "org.freedesktop.DBus.Error.Failed" | "org.freedesktop.DBus.Error.InvalidArgs"));
-                let daemon_gone = matches!(&e, zbus::Error::MethodError(name, _, _)
-                            if matches!(name.as_str(), "org.freedesktop.DBus.Error.NameHasNoOwner" | "org.freedesktop.DBus.Error.ServiceUnknown"));
+                let absent = matches!(standard(&e),
+                    Some(fdo::Error::Failed(text) | fdo::Error::InvalidArgs(text)) if text.is_empty());
+                let daemon_gone = matches!(
+                    standard(&e),
+                    Some(fdo::Error::NameHasNoOwner(_) | fdo::Error::ServiceUnknown(_))
+                );
                 if !absent && !daemon_gone {
                     return Err(bus_error(e));
                 }
@@ -523,7 +521,7 @@ async fn discover(bus: &Connection) -> zbus::Result<Option<(String, Service)>> {
         .await;
     match probe {
         Ok(msg) => {
-            let version = u32::try_from(msg.body().deserialize::<OwnedValue>()?)?;
+            let version = u32::try_from(msg.body().deserialize::<OwnedVariant>()?)?;
             let owner = msg
                 .header()
                 .sender()
@@ -551,11 +549,25 @@ async fn discover(bus: &Connection) -> zbus::Result<Option<(String, Service)>> {
     }
 }
 
+/// An error reply with a standard `org.freedesktop.DBus.Error` name; its text is empty when the reply has none.
+fn standard(error: &zbus::Error) -> Option<&fdo::Error> {
+    match error {
+        zbus::Error::FDO(error) => Some(error),
+        _ => None,
+    }
+}
+
 fn confirmed_rejection(error: &zbus::Error) -> bool {
-    matches!(error, zbus::Error::MethodError(name, _, _) if matches!(name.as_str(),
-        "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.portal.Error.NotAllowed" |
-        "org.freedesktop.DBus.Error.InvalidArgs" | "org.freedesktop.portal.Error.InvalidArgument" |
-        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"))
+    matches!(
+        standard(error),
+        Some(
+            fdo::Error::AccessDenied(_)
+                | fdo::Error::InvalidArgs(_)
+                | fdo::Error::ServiceUnknown(_)
+                | fdo::Error::NameHasNoOwner(_)
+        )
+    ) || matches!(error, zbus::Error::MethodError(name, _, _) if matches!(name.as_str(),
+        "org.freedesktop.portal.Error.NotAllowed" | "org.freedesktop.portal.Error.InvalidArgument"))
 }
 
 async fn discover_direct(bus: &Connection) -> zbus::Result<Option<(String, Service)>> {
@@ -583,16 +595,26 @@ async fn discover_direct(bus: &Connection) -> zbus::Result<Option<(String, Servi
 }
 
 fn missing(error: &zbus::Error) -> bool {
-    matches!(error, zbus::Error::MethodError(name, Some(reason), _) if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs" && reason.contains("No such interface") && reason.contains(NOTIFICATION))
-        || matches!(error, zbus::Error::MethodError(name, _, _) if matches!(name.as_str(),
-        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner" |
-        "org.freedesktop.DBus.Error.UnknownInterface" | "org.freedesktop.DBus.Error.UnknownObject" |
-        "org.freedesktop.DBus.Error.UnknownProperty" | "org.freedesktop.DBus.Error.UnknownMethod"))
+    match standard(error) {
+        Some(fdo::Error::InvalidArgs(reason)) => {
+            reason.contains("No such interface") && reason.contains(NOTIFICATION)
+        }
+        Some(
+            fdo::Error::ServiceUnknown(_)
+            | fdo::Error::NameHasNoOwner(_)
+            | fdo::Error::UnknownInterface(_)
+            | fdo::Error::UnknownObject(_)
+            | fdo::Error::UnknownProperty(_)
+            | fdo::Error::UnknownMethod(_),
+        ) => true,
+        _ => false,
+    }
 }
 
 fn bus_error(error: zbus::Error) -> Error {
-    if matches!(&error, zbus::Error::MethodError(name, _, _) if matches!(name.as_str(),
-        "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.portal.Error.NotAllowed"))
+    if matches!(standard(&error), Some(fdo::Error::AccessDenied(_)))
+        || matches!(&error, zbus::Error::MethodError(name, _, _)
+            if name.as_str() == "org.freedesktop.portal.Error.NotAllowed")
     {
         Error::denied(error.to_string())
     } else {
@@ -606,7 +628,7 @@ fn escape_markup(body: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn portal_icon(png: &[u8], service: &Service) -> Result<Value<'static>, Error> {
+fn portal_icon(png: &[u8], service: &Service) -> Result<Variant<'static>, Error> {
     use image::{imageops, DynamicImage, ImageFormat, RgbaImage};
 
     // Some notification portals still enforce a 128px square. Keep the image's aspect ratio.
@@ -627,10 +649,13 @@ fn portal_icon(png: &[u8], service: &Service) -> Result<Value<'static>, Error> {
         .map_err(|e| Error::operation(e.to_string()))?;
     if matches!(service, Service::Portal { version: 2.., .. }) {
         let fd = sealed_icon(encoded.get_ref()).map_err(|e| Error::operation(e.to_string()))?;
-        let fd = zbus::zvariant::Fd::from(fd);
-        Ok(Value::from(("file-descriptor", Value::from(fd))))
+        let fd = zbus::Fd::from(fd);
+        Ok(Variant::from(("file-descriptor", Variant::from(fd))))
     } else {
-        Ok(Value::from(("bytes", Value::from(encoded.into_inner()))))
+        Ok(Variant::from((
+            "bytes",
+            Variant::from(encoded.into_inner()),
+        )))
     }
 }
 
@@ -672,7 +697,7 @@ async fn portal_supports_reply(bus: &Connection, owner: &str) -> zbus::Result<bo
         Err(e) => return Err(e),
     };
     let mut options =
-        HashMap::<String, OwnedValue>::try_from(msg.body().deserialize::<OwnedValue>()?)?;
+        HashMap::<String, OwnedVariant>::try_from(msg.body().deserialize::<OwnedVariant>()?)?;
     let mut has = |key: &str, value: &str| {
         options
             .remove(key)
@@ -684,17 +709,17 @@ async fn portal_supports_reply(bus: &Connection, owner: &str) -> zbus::Result<bo
 
 fn portal_fields<'a>(n: &'a Notice, service: &Service) -> (Dict<'a>, Vec<String>) {
     let mut fields = Dict::from([
-        ("title", Value::from(n.title.as_str())),
-        ("default-action", Value::from("sk-open")),
-        ("default-action-target", Value::from(n.id.as_str())),
+        ("title", Variant::from(n.title.as_str())),
+        ("default-action", Variant::from("sk-open")),
+        ("default-action-target", Variant::from(n.id.as_str())),
     ]);
     if let Some(body) = &n.body {
-        fields.insert("body", Value::from(body.as_str()));
+        fields.insert("body", Variant::from(body.as_str()));
     }
     if service.silent() {
         fields.insert(
             "sound",
-            Value::from(if n.silent { "silent" } else { "default" }),
+            Variant::from(if n.silent { "silent" } else { "default" }),
         );
     }
     let mut actions = Vec::new();
@@ -714,19 +739,19 @@ fn portal_fields<'a>(n: &'a Notice, service: &Service) -> (Dict<'a>, Vec<String>
             "sk-button-2"
         };
         let mut button = Dict::from([
-            ("action", Value::from(name)),
-            ("label", Value::from(a.label.as_str())),
-            ("target", Value::from((n.id.as_str(), a.id.as_str()))),
+            ("action", Variant::from(name)),
+            ("label", Variant::from(a.label.as_str())),
+            ("target", Variant::from((n.id.as_str(), a.id.as_str()))),
         ]);
         if a.reply {
-            fields.insert("category", Value::from("im.received"));
-            button.insert("purpose", Value::from("im.reply-with-text"));
+            fields.insert("category", Variant::from("im.received"));
+            button.insert("purpose", Variant::from("im.reply-with-text"));
         }
         buttons.push(button);
         actions.push(a.id.clone());
     }
     if !buttons.is_empty() {
-        fields.insert("buttons", Value::from(buttons));
+        fields.insert("buttons", Variant::from(buttons));
     }
     (fields, actions)
 }
@@ -744,10 +769,10 @@ async fn listen(
     };
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(owner)?
-        .path(path)?
-        .interface(interface)?
-        .build();
+        .sender(owner)
+        .path(path)
+        .interface(interface)
+        .build()?;
     let mut stream = MessageStream::for_match_rule(rule, bus, None).await?;
     let (abort, registration) = AbortHandle::new_pair();
     let task = async move {
@@ -759,9 +784,9 @@ async fn listen(
             }
         }
     };
-    bus.executor()
-        .spawn(Abortable::new(task, registration), "notification-signals")
-        .detach();
+    std::thread::Builder::new()
+        .name("notification-signals".into())
+        .spawn(move || block_on(Abortable::new(task, registration)))?;
     Ok(abort)
 }
 
@@ -775,7 +800,7 @@ fn portal_signal(msg: &Message) {
     }
     let Ok((native_id, name, parameters)) = msg
         .body()
-        .deserialize::<(String, String, Vec<OwnedValue>)>()
+        .deserialize::<(String, String, Vec<OwnedVariant>)>()
     else {
         return;
     };
@@ -791,7 +816,7 @@ fn portal_signal(msg: &Message) {
                 }
                 let token = parameters
                     .next()
-                    .and_then(|p| HashMap::<String, OwnedValue>::try_from(p).ok())
+                    .and_then(|p| HashMap::<String, OwnedVariant>::try_from(p).ok())
                     .and_then(|mut p| p.remove("activation-token"))
                     .and_then(|v| String::try_from(v).ok());
                 open_with_token(id, token);
@@ -831,11 +856,9 @@ mod tests {
         remember_portal_result(&mut backend.portal_ids, "uncertain", &timeout);
 
         let call = Message::method_call(PORTAL_PATH, "AddNotification")
-            .unwrap()
             .build(&())
             .unwrap();
         let reply = Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
-            .unwrap()
             .build(&("Not allowed",))
             .unwrap();
         remember_portal_result(&mut backend.portal_ids, "denied", &Err(reply.into()));
@@ -852,7 +875,6 @@ mod tests {
             ..Default::default()
         };
         let closed = Message::signal(DAEMON_PATH, DAEMON, "NotificationClosed")
-            .unwrap()
             .build(&(42_u32, 2_u32))
             .unwrap();
         cards.signal(closed);
@@ -887,18 +909,18 @@ mod tests {
                 },
             )
             .unwrap();
-            let Value::Structure(structure) = icon else {
+            let Variant::Structure(structure) = icon else {
                 panic!("expected (sv)")
             };
-            let [Value::Str(kind), Value::Value(data)] = structure.fields() else {
+            let [Variant::Str(kind), Variant::Variant(data)] = structure.fields() else {
                 panic!("expected (sv)")
             };
             let decoded = match (kind.as_str(), data.as_ref()) {
-                ("bytes", Value::Array(bytes)) if version == 1 => {
+                ("bytes", Variant::Array(bytes)) if version == 1 => {
                     let bytes = Vec::<u8>::try_from(bytes.try_clone().unwrap()).unwrap();
                     image::load_from_memory(&bytes).unwrap()
                 }
-                ("file-descriptor", Value::Fd(fd)) if version == 2 => {
+                ("file-descriptor", Variant::Fd(fd)) if version == 2 => {
                     use std::os::fd::AsFd;
                     let file = File::from(fd.as_fd().try_clone_to_owned().unwrap());
                     // SAFETY: F_GET_SEALS takes a valid fd and no third argument.

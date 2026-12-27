@@ -52,7 +52,7 @@ The engine is the same: the renderer, CSS, text layout, the JS engine and your c
 | Gamepads (`navigator.getGamepads`, `skathi:gamepad`)                             | yes            | no                                   |
 | `<iframe>` (the system webview)                                                  | Windows, macOS | no                                   |
 | Screen Wake Lock, power profile                                                  | yes            | no                                   |
-| Linux: the Secret Service, desktop portals, AT-SPI                               | yes            | no; Wayland only                     |
+| Linux: the Secret Service, desktop portals                                       | yes            | no; Wayland only                     |
 | Devtools                                                                         | yes            | yes                                  |
 
 > **Warning:** P-256 is not recommended. Its security is under review upstream, and no details have been published. P-256 keys still work, and the host logs this advice the first time an app uses one. Use P-384, Ed25519 or ML-DSA for signatures, and X25519 or ML-KEM for key agreement.

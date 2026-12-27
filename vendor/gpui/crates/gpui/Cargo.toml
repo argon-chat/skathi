@@ -158,7 +158,7 @@ env_logger = { workspace = true }
 futures-concurrency = { workspace = true }
 postage = { workspace = true, features = ["blocking"] }
 web-time = { workspace = true }
-gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "accessibility", "xdg-portal", "keyring", "notifications"] }
+gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "xdg-portal"] }
 rand = { workspace = true, default-features = true }
 rayon = { workspace = true }
 
