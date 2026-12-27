@@ -1,0 +1,32 @@
+name: Headless Wayland
+description: Software Vulkan, the runtime packages of a host and a headless sway that runs until the job ends.
+
+runs:
+  using: composite
+  steps:
+    - name: Compositor and runtime packages
+      shell: bash
+      run: |
+        sudo -n apt-get update -q
+        sudo -n apt-get install -y -q --no-install-recommends dbus-daemon sway mesa-vulkan-drivers libvulkan1 \
+          vulkan-tools libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
+          gstreamer1.0-plugins-good gstreamer1.0-libav
+    # Windows float, so they keep the size a spec asks for.
+    - name: Wayland compositor
+      shell: bash
+      run: |
+        export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+        mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+        printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
+          'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
+        WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+          setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
+        socket=
+        for _ in $(seq 100); do
+          socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
+          [ -n "$socket" ] && break
+          sleep 0.1
+        done
+        [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
+        echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+        echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"

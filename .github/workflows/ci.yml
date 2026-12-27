@@ -384,38 +384,6 @@ jobs:
           cargo test --locked -p skathi-gpui-macos --test pause --target ${{ matrix.target }}
           cargo test --locked -p skathi-gpui-macos --test panel_swap --target ${{ matrix.target }}
 
-  # Its own job: the c_api builds would otherwise add twenty minutes to Rust (Windows x64).
-  capi-windows:
-    name: C and .NET hosts (Windows x64)
-    runs-on: windows-2025
-    timeout-minutes: 120
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - uses: ./.github/actions/native
-        with:
-          target: x86_64-pc-windows-msvc
-          cache: capi
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-      - name: C and .NET hosts with the shared Skathi engine and NuGet packages
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: |
-          cargo test --locked -p sk-app --lib --features c_api --target x86_64-pc-windows-msvc embed::module::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p sk-capi --lib --features c_api --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun scripts/test-capi.ts
-
   e2e:
     name: E2E (${{ matrix.name }})
     strategy:
@@ -452,15 +420,14 @@ jobs:
         with:
           target: ${{ matrix.target }}
           cache: e2e
-          capi: "true"
       # Software Vulkan renders under a headless Wayland compositor.
       - if: runner.os == 'Linux'
-        name: Display and runtime packages
+        uses: ./.github/actions/wayland
+      - if: runner.os == 'Linux'
+        name: Let the specs drive sway
         run: |
-          sudo -n apt-get update -q
-          sudo -n apt-get install -y -q --no-install-recommends dbus-daemon sway mesa-vulkan-drivers libvulkan1 \
-            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-libav
+          echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
+          echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
       # The hosted VM boots at 1024x768, smaller than several spec windows.
       - if: runner.os == 'macOS'
         name: Display
@@ -478,26 +445,6 @@ jobs:
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: The iot host
         run: cargo build --locked -p sk-iot-host --target ${{ matrix.target }}
-      - if: runner.os == 'Linux'
-        name: Wayland compositor
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
-            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
-          socket=
-          for _ in $(seq 100); do
-            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
-            [ -n "$socket" ] && break
-            sleep 0.1
-          done
-          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
-          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
-          echo "SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -type s -name 'sway-ipc.*.sock' -print -quit)" >> "$GITHUB_ENV"
-          echo "SK_TEST_SWAY=1" >> "$GITHUB_ENV"
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         name: Draw renderer scenes on lavapipe
         run: >-
@@ -536,19 +483,6 @@ jobs:
       - if: runner.os == 'Linux'
         name: Isolate helper startup and host exit
         run: dbus-run-session -- cargo test --locked -p sk-app --test isolate_host --target ${{ matrix.target }}
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-      - if: runner.os == 'Linux'
-        name: C and packaged .NET hosts with the shared library
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: dbus-run-session -- bun scripts/test-capi.ts
-      - if: runner.os == 'macOS'
-        name: C and packaged .NET hosts on the AppKit main thread
-        env:
-          SK_TEST_DOTNET_PACKAGE: "1"
-        run: bun scripts/test-capi.ts
       - if: runner.os == 'Linux'
         name: Specs
         working-directory: packages/test
@@ -668,12 +602,7 @@ jobs:
         with:
           target: aarch64-unknown-linux-gnu
           cache: iot
-      - name: Compositor and runtime packages
-        run: |
-          sudo -n apt-get update -q
-          sudo -n apt-get install -y -q --no-install-recommends sway mesa-vulkan-drivers libvulkan1 vulkan-tools \
-            libegl1 libgl1-mesa-dri libxkbcommon0 fonts-dejavu-core gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-libav
+      - uses: ./.github/actions/wayland
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vulkan-profiles
@@ -717,25 +646,6 @@ jobs:
       # Otherwise layer-picture compiles dev dependencies alongside timing-sensitive specs.
       - name: Prebuild the surface example for layer-picture
         run: cargo build --locked -p sk-app --target aarch64-unknown-linux-gnu --example surface
-      # Headless sway, no X server: the iot host speaks only Wayland. Windows float, so they keep the size
-      # a spec asks for. It runs until the job ends.
-      - name: Wayland compositor
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-          printf '%s\n' 'xwayland disable' 'output HEADLESS-1 resolution 1920x1080' \
-            'for_window [app_id=".*"] floating enable' > "$RUNNER_TEMP/sway.conf"
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-            setsid sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 < /dev/null &
-          socket=
-          for _ in $(seq 100); do
-            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
-            [ -n "$socket" ] && break
-            sleep 0.1
-          done
-          [ -n "$socket" ] || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
-          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          echo "WAYLAND_DISPLAY=$socket" >> "$GITHUB_ENV"
       - name: Draw renderer scenes on Vulkan 1.1
         run: >-
           cargo test --locked
@@ -820,6 +730,34 @@ jobs:
       - name: Nothing outside iot/ depends on it
         run: bun scripts/check-iot-deps.ts
 
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      capi: ${{ steps.areas.outputs.capi }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # The checkout is a merge or squash commit, so its first parent is the base.
+      - id: areas
+        env:
+          ALL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          echo "$files"
+          changed() { if [[ "$ALL" == true ]] || grep -qE "$1" <<<"$files"; then echo true; else echo false; fi; }
+          capi='^(crates/sk-capi/|crates/sk-app/(Cargo\.toml|src/embed)|dotnet/|scripts/([a-z]+-)?(capi|dotnet)'
+          capi+='|packages/test/fixtures/capi|vendor/redjs$|\.github/(workflows/capi\.yml|actions/))'
+          echo "capi=$(changed "$capi")" >> "$GITHUB_OUTPUT"
+
+  capi:
+    needs: changes
+    if: needs.changes.outputs.capi == 'true'
+    uses: ./.github/workflows/capi.yml
+
   source-realm:
     uses: ./.github/workflows/sk-aot.yml
     with:
@@ -829,9 +767,10 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [js, packages, rust, capi-windows, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
+    needs: [js, packages, rust, changes, capi, e2e, e2e-windows, e2e-iot, rustfmt, licenses, source-realm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+      # Only capi may be skipped, and only when nothing it tests changed.
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1

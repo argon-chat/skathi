@@ -11,6 +11,9 @@ inputs:
   cache:
     description: Name of the compiler cache archive; without one the cache lasts for the job only
     default: ""
+  save-cache:
+    description: "false in a job that borrows another job's archive"
+    default: "true"
 
 runs:
   using: composite
@@ -36,6 +39,7 @@ runs:
       with:
         targets: ${{ inputs.target }}
         cache: ${{ inputs.cache }}
+        save-cache: ${{ inputs.save-cache }}
 
     # A hosted Ubuntu image has ~14 GB free; the toolchains nothing here uses take ~25 GB more.
     - if: runner.os == 'Linux' && runner.environment == 'github-hosted'

@@ -1,0 +1,70 @@
+name: C API
+
+# CI calls this when a change touches the C API or the .NET packages, a release always before it publishes.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The ref to test (default: the caller's)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  hosts:
+    name: C and .NET hosts (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      SK_TEST_DOTNET_PACKAGE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: ./.github/actions/native
+        with:
+          target: ${{ matrix.target }}
+          capi: ${{ runner.os == 'Linux' }}
+          cache: e2e
+          save-cache: "false"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/wayland
+      - if: runner.os == 'Windows'
+        name: C API unit tests
+        run: |
+          cargo test --locked -p sk-app --lib --features c_api --target ${{ matrix.target }} embed::module::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p sk-capi --lib --features c_api --target ${{ matrix.target }}
+      - if: runner.os != 'Linux'
+        name: C and packaged .NET hosts with the shared engine
+        run: bun scripts/test-capi.ts
+      - if: runner.os == 'Linux'
+        name: C and packaged .NET hosts with the shared library
+        run: dbus-run-session -- bun scripts/test-capi.ts
