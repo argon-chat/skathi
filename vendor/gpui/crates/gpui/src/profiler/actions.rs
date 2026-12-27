@@ -11,7 +11,7 @@ use crate::action::Action;
 pub struct ActionStatistics {
     runtime_to_beat: Duration,
 
-    longest_runtimes: heapless::Vec<ActionTiming, 5>,
+    longest_runtimes: arrayvec::ArrayVec<ActionTiming, 5>,
     running: Option<(&'static str, Instant)>,
 }
 
@@ -59,7 +59,7 @@ impl ActionStatistics {
             // This keeps more calls on the fast path by only tracking
             // problematic polls
             runtime_to_beat: Duration::from_micros(100),
-            longest_runtimes: heapless::Vec::new(),
+            longest_runtimes: arrayvec::ArrayVec::new_const(),
             running: None,
         }
     }
@@ -114,9 +114,7 @@ impl ActionStatistics {
             {
                 *to_replace = timing;
             } else {
-                self.longest_runtimes
-                    .push(timing)
-                    .expect("just checked it is not full");
+                self.longest_runtimes.push(timing);
             };
 
             self.runtime_to_beat = self

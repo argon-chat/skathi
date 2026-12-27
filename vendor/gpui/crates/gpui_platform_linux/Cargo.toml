@@ -36,7 +36,7 @@ wayland = [
     "wayland-protocols",
     "wayland-protocols-plasma",
     "wayland-protocols-wlr",
-    "filedescriptor",
+    "rustix",
     "xkbcommon/wayland",
     "open",
     "gpui/wayland",
@@ -61,7 +61,7 @@ uuid = { workspace = true }
 raw-window-handle = { workspace = true }
 ashpd = { workspace = true, optional = true }
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"], optional = true }
-filedescriptor = { version = "0.8.2", optional = true }
+rustix = { version = "1", features = ["event"], optional = true }
 open = { version = "5.2.0", optional = true }
 xkbcommon = { workspace = true, optional = true }
 scap = { workspace = true, optional = true }

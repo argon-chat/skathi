@@ -28,7 +28,8 @@ workspace = true
 
 [features]
 default = ["font-kit", "wayland", "windows-manifest"]
-test-support = ["wayland", "proptest", "dep:futures-concurrency", "dep:postage"]
+test-support = ["wayland", "dep:futures-concurrency", "dep:rand"]
+proptest = ["test-support", "dep:proptest"]
 inspector = ["gpui_macros/inspector"]
 schemars = ["dep:schemars", "gpui_macros/schemars"]
 leak-detection = []
@@ -63,6 +64,7 @@ pin-project-lite = "0.2"
 tiny-skia-path = "0.12"
 accesskit = { workspace = true }
 anyhow = { workspace = true }
+arrayvec = { workspace = true }
 async-task = { workspace = true }
 backtrace = { workspace = true }
 bitflags = { workspace = true }
@@ -77,10 +79,9 @@ inventory = { workspace = true }
 itertools = { workspace = true }
 log = { workspace = true, features = ["serde"] }
 parking_lot = { workspace = true }
-postage = { workspace = true, features = ["blocking"], optional = true }
 proptest = { workspace = true, optional = true }
 profiling = { workspace = true }
-rand = { workspace = true, features = ["small_rng", "thread_rng"] }
+rand = { workspace = true, optional = true }
 raw-window-handle = { workspace = true }
 resvg = { workspace = true }
 usvg = { workspace = true }
@@ -98,7 +99,6 @@ spin = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 web-time = { workspace = true }
-heapless = { workspace = true }
 jiff = { workspace = true }
 flume = { workspace = true }
 rustc-hash = { workspace = true }
@@ -156,7 +156,6 @@ lyon_extra = "1.1.0"
 backtrace = { workspace = true }
 env_logger = { workspace = true }
 futures-concurrency = { workspace = true }
-postage = { workspace = true, features = ["blocking"] }
 web-time = { workspace = true }
 gpui_platform = { package = "skathi-gpui-platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "xdg-portal"] }
 rand = { workspace = true, default-features = true }

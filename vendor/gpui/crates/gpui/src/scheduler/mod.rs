@@ -1,12 +1,18 @@
 mod clock;
 mod executor;
+#[cfg(any(test, feature = "test-support"))]
 mod test_scheduler;
 #[cfg(test)]
 mod tests;
 
 pub use clock::*;
 pub use executor::*;
+#[cfg(any(test, feature = "test-support"))]
 pub use test_scheduler::*;
+
+/// There is none in a build without `test-support`.
+#[cfg(not(any(test, feature = "test-support")))]
+pub enum TestScheduler {}
 
 static TEST_SCHEDULER_CREATED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

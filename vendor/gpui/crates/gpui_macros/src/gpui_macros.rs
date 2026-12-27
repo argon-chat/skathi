@@ -229,6 +229,8 @@ pub fn test(args: TokenStream, function: TokenStream) -> TokenStream {
 ///
 /// All other arguments are forwarded to the underlying proptest macro.
 ///
+/// Outside gpui's own tests it needs gpui's `proptest` feature.
+///
 /// Note: much of the following is copied from the proptest docs, specifically the
 /// [`#[proptest::property_test]`] macro docs.
 ///

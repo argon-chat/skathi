@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
+    hash::{BuildHasher as _, RandomState},
     os::windows::ffi::{OsStrExt as _, OsStringExt as _},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -221,11 +222,7 @@ impl WindowsPlatform {
         };
 
         let (main_sender, main_receiver) = PriorityQueueReceiver::new();
-        let validation_number = if usize::BITS == 64 {
-            rand::random::<u64>() as usize
-        } else {
-            rand::random::<u32>() as usize
-        };
+        let validation_number = RandomState::new().hash_one(0) as usize;
         let raw_window_handles = Arc::new(RwLock::new(SmallVec::new()));
 
         register_platform_window_class();
