@@ -47,9 +47,9 @@ bun audit
 cargo deny --manifest-path tools/sk-aot/Cargo.toml check advisories
 ```
 
-`bun audit fix` and `cargo update -p <crate>` take what the declared ranges allow. A critical or high one
-that is left in a package we ship (`bun audit --prod` leaves out the dev dependencies) goes to the
-maintainer before the tag.
+`bun audit fix` and `cargo update --manifest-path tools/sk-aot/Cargo.toml -p <crate>` take what the
+declared ranges allow. A critical or high one that is left in a package we ship (`bun audit --prod` leaves
+out the dev dependencies) goes to the maintainer before the tag.
 
 Run `bun run version <v>` from the root, then `cargo fmt --check` in `tools/sk-aot`.
 Remove `draft: true` and set the date on the release post, if any. Clear `unreleased: true`
