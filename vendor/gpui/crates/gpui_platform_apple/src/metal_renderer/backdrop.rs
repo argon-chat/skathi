@@ -2621,7 +2621,10 @@ pub(super) mod tests {
         );
 
         for _ in 0..SCRATCH_RELEASE_FRAMES {
-            renderer.render_scene(&Scene::default(), frame_size())?;
+            // A window's renderer refuses a frame when its queue is full.
+            renderer
+                .render_scene(&Scene::default(), frame_size())?
+                .waitUntilCompleted();
         }
         assert_eq!(held_levels(&renderer)?, None);
         assert!(
