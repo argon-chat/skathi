@@ -725,7 +725,6 @@ pub const FEATURES: &[(&str, bool)] = &[
     ("network", cfg!(feature = "network")),
     ("badge", cfg!(feature = "badge")),
     ("power", cfg!(feature = "power")),
-    ("accessibility", cfg!(feature = "accessibility")),
     ("xdg-portal", cfg!(feature = "xdg-portal")),
     ("keyring", cfg!(feature = "keyring")),
 ];

@@ -17,12 +17,9 @@ use std::{io::Read as _, os::fd::AsRawFd};
 use anyhow::ensure;
 use anyhow::{Context as _, anyhow};
 #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
-use ashpd::{
-    desktop::{
-        Request,
-        inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
-    },
-    enumflags2::BitFlags,
+use ashpd::desktop::{
+    Request,
+    inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
 };
 use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
 use futures::channel::oneshot;
@@ -53,8 +50,6 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 #[cfg(feature = "wayland")]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
-#[cfg(feature = "keyring")]
-pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 
 #[cfg(all(feature = "xdg-portal", feature = "wayland"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
@@ -127,7 +122,6 @@ pub(crate) struct LinuxCommon {
     pub(crate) signal: LoopSignal,
     pub(crate) menus: Vec<OwnedMenu>,
     app_name: Option<String>,
-    system_notifications: crate::linux::system_notifications::SystemNotificationState,
     #[cfg_attr(not(all(target_os = "linux", feature = "wayland")), allow(dead_code))]
     power_sender: Sender<SystemPowerEvent>,
     power_listener_started: bool,
@@ -175,8 +169,6 @@ impl LinuxCommon {
             signal,
             menus: Vec::new(),
             app_name: None,
-            system_notifications: crate::linux::system_notifications::SystemNotificationState::new(
-            ),
             power_sender,
             power_listener_started: false,
             power_mode: PowerMode::Unknown,
@@ -1014,29 +1006,6 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.app_name = Some(name.to_string()));
     }
 
-    fn show_system_notification(&self, notification: gpui::SystemNotification) {
-        self.with_common(|common| {
-            common
-                .system_notifications
-                .show(common.app_name.as_deref(), notification)
-        });
-    }
-
-    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
-        self.with_common(|common| common.system_notifications.dismiss(tag));
-        Task::ready(())
-    }
-
-    fn on_system_notification_response(
-        &self,
-        callback: Box<dyn FnMut(gpui::SystemNotificationResponse)>,
-    ) {
-        self.with_common(|common| {
-            let executor = common.foreground_executor.clone();
-            common.system_notifications.on_response(&executor, callback)
-        });
-    }
-
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
         self.with_common(|common| {
             common.callbacks.app_menu_action = Some(callback);
@@ -1097,88 +1066,16 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.auto_hide_scrollbars)
     }
 
-    #[cfg(not(feature = "keyring"))]
     fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
         Task::ready(Err(anyhow!("credentials storage is not available")))
     }
 
-    #[cfg(not(feature = "keyring"))]
     fn read_credentials(&self, _url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         Task::ready(Err(anyhow!("credentials storage is not available")))
     }
 
-    #[cfg(not(feature = "keyring"))]
     fn delete_credentials(&self, _url: &str) -> Task<Result<()>> {
         Task::ready(Err(anyhow!("credentials storage is not available")))
-    }
-
-    #[cfg(feature = "keyring")]
-    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
-        let url = url.to_string();
-        let username = username.to_string();
-        let password = password.to_vec();
-        self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-            keyring
-                .create_item(
-                    KEYRING_LABEL,
-                    &vec![("url", &url), ("username", &username)],
-                    password,
-                    true,
-                )
-                .await?;
-            Ok(())
-        })
-    }
-
-    #[cfg(feature = "keyring")]
-    fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        let url = url.to_string();
-        self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-
-            let items = keyring.search_items(&vec![("url", &url)]).await?;
-
-            for item in items.into_iter() {
-                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
-                    let attributes = item.attributes().await?;
-                    let username = attributes
-                        .get("username")
-                        .context("Cannot find username in stored credentials")?;
-                    item.unlock().await?;
-                    let secret = item.secret().await?;
-
-                    // we lose the zeroizing capabilities at this boundary,
-                    // a current limitation GPUI's credentials api
-                    return Ok(Some((username.to_string(), secret.to_vec())));
-                } else {
-                    continue;
-                }
-            }
-            Ok(None)
-        })
-    }
-
-    #[cfg(feature = "keyring")]
-    fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
-        let url = url.to_string();
-        self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-
-            let items = keyring.search_items(&vec![("url", &url)]).await?;
-
-            for item in items.into_iter() {
-                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
-                    item.delete().await?;
-                    return Ok(());
-                }
-            }
-
-            Ok(())
-        })
     }
 
     fn window_appearance(&self) -> WindowAppearance {
@@ -1892,7 +1789,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
     let request = proxy
         .inhibit(
             None,
-            BitFlags::from(InhibitFlags::Suspend),
+            InhibitFlags::SUSPEND,
             InhibitOptions::default().set_reason(reason.as_str()),
         )
         .await

@@ -33,7 +33,7 @@ runs:
       uses: ./.github/actions/rust
       with:
         targets: wasm32-unknown-unknown
-        cache: ${{ runner.os == 'Linux' && 'css-checker' || '' }}
+        cache: ${{ runner.os == 'Linux' && (inputs.release == 'true' && 'css-checker-release' || 'css-checker-dev') || '' }}
     - name: Build the CSS checker
       # Git Bash puts its link.exe ahead of MSVC for Cargo's host build scripts.
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}

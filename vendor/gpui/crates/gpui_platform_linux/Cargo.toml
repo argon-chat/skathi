@@ -22,12 +22,9 @@ path = "src/gpui_platform_linux.rs"
 doctest = false
 
 [features]
-default = ["wayland", "accessibility", "xdg-portal", "keyring", "notifications"]
+default = ["wayland", "xdg-portal"]
 test-support = ["gpui/test-support"]
-accessibility = ["dep:accesskit_unix"]
 xdg-portal = ["dep:ashpd"]
-keyring = ["dep:oo7"]
-notifications = ["dep:notify-rust"]
 wayland = [
     "gpui_renderer_wgpu",
     "ashpd?/wayland",
@@ -49,8 +46,6 @@ screen-capture = ["gpui/screen-capture", "scap"]
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 calloop = "0.14.3"
-accesskit = { workspace = true }
-accesskit_unix = { workspace = true, optional = true }
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
 futures = { workspace = true }
@@ -64,11 +59,9 @@ smol = { workspace = true }
 tempfile = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
-oo7 = { workspace = true, optional = true, features = ["async-std", "native_crypto"] }
-notify-rust = { workspace = true, optional = true }
 raw-window-handle = { workspace = true }
 ashpd = { workspace = true, optional = true }
-zbus = { version = "5.13", default-features = false, features = ["async-io"], optional = true }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"], optional = true }
 filedescriptor = { version = "0.8.2", optional = true }
 open = { version = "5.2.0", optional = true }
 xkbcommon = { workspace = true, optional = true }
@@ -83,3 +76,4 @@ wayland-protocols-wlr = { version = "0.3.9", features = ["client"], optional = t
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+zbus = { version = "6.9", default-features = false, features = ["bus-impl", "service"] }

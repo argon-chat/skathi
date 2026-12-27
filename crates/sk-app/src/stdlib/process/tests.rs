@@ -123,6 +123,13 @@ fn me() -> PathBuf {
     crate::permissions::canonical(&std::env::current_exe().unwrap()).unwrap()
 }
 
+/// A link where it can be: writing copies of a binary this large stalls every other test on the disk.
+fn copy_me(to: &std::path::Path) {
+    if cfg!(windows) || std::fs::hard_link(me(), to).is_err() {
+        std::fs::copy(me(), to).unwrap();
+    }
+}
+
 fn entry(name: &str, path: &str, args: ProcessArgs) -> ProcessEntry {
     ProcessEntry {
         name: name.into(),
@@ -271,7 +278,7 @@ fn a_program_is_an_entry_name_or_an_absolute_path_the_list_resolves_to() {
 
     let elsewhere = temp_dir("elsewhere");
     let copy = elsewhere.join(name);
-    std::fs::copy(&me, &copy).unwrap();
+    copy_me(&copy);
     assert!(matches!(
         resolve::resolve(&p, copy.to_str().unwrap(), &[], None),
         Err(Refusal::NotAllowed(_))
@@ -284,7 +291,7 @@ fn a_short_name_matches_the_entry_of_the_long_one() {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let dir = temp_dir("short");
     let long = dir.join("a program with a long name.exe");
-    std::fs::copy(me(), &long).unwrap();
+    copy_me(&long);
     let wide: Vec<u16> = long.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = [0u16; 1024];
     // SAFETY: a NUL-terminated path and a buffer as long as said.
@@ -310,7 +317,7 @@ fn a_short_name_matches_the_entry_of_the_long_one() {
 fn a_link_is_matched_by_what_it_points_to() {
     let dir = temp_dir("link");
     let real = dir.join("real");
-    std::fs::copy(me(), &real).unwrap();
+    copy_me(&real);
     let link = dir.join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let p = allow(
@@ -331,11 +338,7 @@ fn a_link_is_matched_by_what_it_points_to() {
 #[test]
 fn an_entry_cannot_leave_the_app_or_search_the_current_folder() {
     let dir = temp_dir("leave");
-    std::fs::copy(
-        me(),
-        dir.join(if cfg!(windows) { "tool.exe" } else { "tool" }),
-    )
-    .unwrap();
+    copy_me(&dir.join(if cfg!(windows) { "tool.exe" } else { "tool" }));
     let app = dir.join("app");
     std::fs::create_dir_all(&app).unwrap();
     for path in [

@@ -64,17 +64,22 @@ test(
       await Bun.sleep(16);
     }
     await set({ scale: "1.48" });
-    const moving = await shot();
-    await set({ rest: "1" });
-    let resting = await shot();
     // The letters are made anew over some frames, a little different from those of the last step. Each
     // frame makes some of them until all are done, so half a second without a change is the end.
-    await until("the text to rest", async () => {
-      const last = resting;
-      await Bun.sleep(500);
-      resting = await shot();
-      return changedRegion(moving, resting, 0) && !changedRegion(last, resting, 0);
-    });
+    const settled = (from?: Awaited<ReturnType<typeof shot>>) => {
+      let last = from;
+      return until("the text to settle", async () => {
+        const now = await shot();
+        const same = last && !changedRegion(last, now, 0) && (!from || changedRegion(from, now, 0));
+        last = now;
+        if (same) return now;
+        await Bun.sleep(500);
+        return null;
+      });
+    };
+    const moving = await settled();
+    await set({ rest: "1" });
+    const resting = await settled(moving);
     expect((await edges(moving)) / (await edges(resting))).toBeGreaterThan(0.95);
   },
   T,
