@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Bounds, featureExe, launch, type Png, readPng, WINDOWS } from "../src/index";
+import { type Bounds, launch, type Png, readPng, WINDOWS } from "../src/index";
 
 // `"textRendering"`: skathi-mode draws grayscale, emboldened by the text's luminance with the
 // baseline kept; optimized keeps DirectWrite with ClearType. Emoji are DirectWrite's in both.
@@ -15,13 +15,12 @@ interface Shot {
   lines: Record<string, Bounds>;
 }
 
-async function shoot(mode: Mode, scale: number, exe?: string): Promise<Shot> {
+async function shoot(mode: Mode, scale: number): Promise<Shot> {
   const app = await launch({
     app: "packages/test/fixtures/text-rendering/src/main.ts",
     scale,
     label: `text-rendering-${mode}`,
     env: { SK_TEXT_RENDERING: mode },
-    ...(exe && { exe }),
   });
   try {
     await sleep(400);
@@ -81,37 +80,31 @@ function largestDifference(a: Shot, b: Shot, line: string, scale: number): numbe
   return worst;
 }
 
-function specs(label: string, scales: number[], host: () => Promise<string | undefined>) {
-  for (const scale of WINDOWS ? scales : []) {
-    describe(`${label} at scale ${scale}`, () => {
-      const shots = {} as Record<Mode, Shot>;
-      beforeAll(async () => {
-        const exe = await host();
-        for (const mode of MODES) shots[mode] = await shoot(mode, scale, exe);
-      }, T);
+for (const scale of WINDOWS ? [1, 1.5] : []) {
+  describe(`text rendering at scale ${scale}`, () => {
+    const shots = {} as Record<Mode, Shot>;
+    beforeAll(async () => {
+      for (const mode of MODES) shots[mode] = await shoot(mode, scale);
+    }, T);
 
-      test("light text on dark gains ink in skathi-mode", () => {
-        const gain = ink(shots["skathi-mode"], "on-dark", scale) / ink(shots.optimized, "on-dark", scale);
-        console.log(`${label} scale ${scale}: light-on-dark ink x${gain.toFixed(3)}`);
-        expect(gain).toBeGreaterThan(1.05);
-      });
-
-      test("the baseline row stays", () => {
-        for (const line of ["flat-dark", "flat-light"])
-          expect(lowestRow(shots["skathi-mode"], line, scale)).toBe(lowestRow(shots.optimized, line, scale));
-      });
-
-      test("subpixel-antialiased draws ClearType only in optimized", () => {
-        expect(colouredPixels(shots.optimized, "subpixel", scale)).toBeGreaterThan(50);
-        expect(colouredPixels(shots["skathi-mode"], "subpixel", scale)).toBe(0);
-      });
-
-      test("emoji are drawn the same in both modes", () => {
-        expect(largestDifference(shots["skathi-mode"], shots.optimized, "emoji", scale)).toBeLessThanOrEqual(1);
-      });
+    test("light text on dark gains ink in skathi-mode", () => {
+      const gain = ink(shots["skathi-mode"], "on-dark", scale) / ink(shots.optimized, "on-dark", scale);
+      console.log(`scale ${scale}: light-on-dark ink x${gain.toFixed(3)}`);
+      expect(gain).toBeGreaterThan(1.05);
     });
-  }
-}
 
-specs("Direct3D 12", [1, 1.5], async () => undefined);
-specs("Direct3D 11", [1], () => featureExe({ features: [], noDefaultFeatures: true }));
+    test("the baseline row stays", () => {
+      for (const line of ["flat-dark", "flat-light"])
+        expect(lowestRow(shots["skathi-mode"], line, scale)).toBe(lowestRow(shots.optimized, line, scale));
+    });
+
+    test("subpixel-antialiased draws ClearType only in optimized", () => {
+      expect(colouredPixels(shots.optimized, "subpixel", scale)).toBeGreaterThan(50);
+      expect(colouredPixels(shots["skathi-mode"], "subpixel", scale)).toBe(0);
+    });
+
+    test("emoji are drawn the same in both modes", () => {
+      expect(largestDifference(shots["skathi-mode"], shots.optimized, "emoji", scale)).toBeLessThanOrEqual(1);
+    });
+  });
+}

@@ -188,10 +188,11 @@ jobs:
           sparse-checkout: WebCryptoAPI
           persist-credentials: false
           path: .wpt
+      # The algorithms Skathi IoT adds; redjs's own run in its CI.
       - name: Web Crypto platform tests
         env:
           SK_WEBCRYPTO_WPT: ${{ github.workspace }}/.wpt/WebCryptoAPI
-        run: cargo test --locked --workspace --exclude "skathi-gpui*" --test webcrypto --test wpt --target ${{ matrix.target }} -- --ignored
+        run: cargo test --locked --workspace --exclude "skathi-gpui*" --test wpt --target ${{ matrix.target }} -- --ignored
       # redjs's CI has no Windows job. Besides rjs_/redjs_, a COFF archive defines only the
       # compiler's COMDAT constants (__real@, __xmm@, __ymm@, ??_C@ string literals).
       - if: runner.os == 'Windows'
@@ -832,6 +833,7 @@ jobs:
     outputs:
       capi: ${{ steps.areas.outputs.capi }}
       isolates: ${{ steps.areas.outputs.isolates }}
+      aot: ${{ steps.areas.outputs.aot }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -849,7 +851,10 @@ jobs:
           capi+='|packages/test/fixtures/capi|vendor/redjs$|\.github/(workflows/capi\.yml|actions/))'
           isolates='^(crates/sk-isolate/|crates/sk-app/src/(stdlib/isolator|stdlib/support/workers|isolate_helper)'
           isolates+='|crates/sk-runtime/src/|packages/test/apps/isolator|vendor/redjs$)'
+          aot='^(tools/sk-aot/|packages/cli/aot/|scripts/aot/|vendor/redjs$'
+          aot+='|\.github/(workflows/sk-aot\.yml|actions/))'
           {
+            echo "aot=$(changed "$aot")"
             echo "capi=$(changed "$capi")"
             echo "isolates=$(changed "$isolates")"
           } >> "$GITHUB_OUTPUT"
@@ -860,6 +865,8 @@ jobs:
     uses: ./.github/workflows/capi.yml
 
   source-realm:
+    needs: changes
+    if: needs.changes.outputs.aot == 'true'
     uses: ./.github/workflows/sk-aot.yml
     with:
       source_realm_test: true
@@ -888,6 +895,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # capi and lifetimes are skipped when nothing they test changed.
+      # capi, lifetimes and source-realm are skipped when nothing they test changed.
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1

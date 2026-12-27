@@ -213,7 +213,7 @@
     "specs/text-caret.spec.ts": 5009,
     "specs/text-jitter.spec.ts": 78608,
     "specs/text-motion.spec.ts": 59968,
-    "specs/text-rendering.spec.ts": 310401,
+    "specs/text-rendering.spec.ts": 4000,
     "specs/text-settle.spec.ts": 21147,
     "specs/text-shadow.spec.ts": 3177,
     "specs/text-transition-lines.spec.ts": 20455,

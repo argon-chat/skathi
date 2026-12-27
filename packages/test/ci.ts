@@ -34,7 +34,6 @@ const SERIAL = new Set([
   "startup-errors",
   "surface",
   "svelte-window",
-  "text-rendering",
   // System clipboard, foreground windows and host process lifetime.
   "backdrop",
   "beforeinput",
