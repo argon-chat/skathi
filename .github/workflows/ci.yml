@@ -125,7 +125,8 @@ jobs:
         run: bun scripts/smoke-packages.ts
 
   # Every cargo step selects the same packages: another selection compiles gpui and redjs again. Only this
-  # job and e2e save compiler archives, one per platform each, which is what the 10 GB of caches hold.
+  # job, e2e and the Windows renderer save compiler archives, which is what the 10 GB of caches hold. sccache
+  # hashes every CARGO_* variable: a job that borrows an archive sets the ones of the job that saved it.
   rust:
     name: Rust (${{ matrix.name }})
     strategy:
@@ -151,7 +152,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Debug info is most of a test build's disk; a hosted runner has little.
       CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -215,6 +215,7 @@ jobs:
         run: |
           set -o pipefail
           target/${{ matrix.target }}/debug/examples/css-catalog | bun scripts/check-css-reference.ts
+      - uses: ./.github/actions/save-compiler-cache
 
   lifetimes:
     name: Isolate lifetimes (${{ matrix.name }})
@@ -240,7 +241,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Debug info is most of a test build's disk; a hosted runner has little.
       CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -280,7 +280,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Debug info is most of a test build's disk; a hosted runner has little.
       CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -336,7 +335,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Debug info is most of a test build's disk; a hosted runner has little.
       CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -345,8 +343,9 @@ jobs:
       - uses: ./.github/actions/native
         with:
           target: ${{ matrix.target }}
-          cache: rust
-          save-cache: "false"
+          # On Windows most of it is compiled with features no other job has.
+          cache: ${{ runner.os == 'Windows' && 'renderer' || 'rust' }}
+          save-cache: ${{ runner.os == 'Windows' }}
       - if: runner.os == 'Linux'
         name: CJK fonts
         run: |
@@ -512,6 +511,7 @@ jobs:
           SK_FINAL_COLOR_TEST_DIR="$RUNNER_TEMP/final-color" cargo test --locked \
             -p skathi-gpui -p skathi-gpui-wgpu --lib --target ${{ matrix.target }} \
             wgpu_renderer::final_color::tests -- --include-ignored --nocapture
+      - uses: ./.github/actions/save-compiler-cache
 
   e2e:
     name: E2E (${{ matrix.leg.name }}, ${{ matrix.shard }}/2)
@@ -594,6 +594,8 @@ jobs:
           SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
           GH_TOKEN: ${{ github.token }}
         run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
+      - if: matrix.shard == 1
+        uses: ./.github/actions/save-compiler-cache
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -651,6 +653,8 @@ jobs:
           SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/5
           GH_TOKEN: ${{ github.token }}
         run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5 ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
+      - if: matrix.shard == 1
+        uses: ./.github/actions/save-compiler-cache
       - if: always()
         name: Native inspector screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -881,7 +885,7 @@ jobs:
   old-caches:
     name: Delete superseded compiler caches
     if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-    needs: [js, rust, e2e, e2e-windows, source-realm]
+    needs: [js, packages, rust, renderer, e2e, e2e-windows, source-realm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

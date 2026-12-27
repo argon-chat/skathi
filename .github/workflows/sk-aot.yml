@@ -138,6 +138,7 @@ jobs:
           Pop-Location
           cargo test --manifest-path vendor/redjs/redjs/Cargo.toml --target $env:SK_AOT_TARGET --features native-aot --test source_realm -- --ignored
 
+      - uses: ./.github/actions/save-compiler-cache
       - if: ${{ !inputs.source_realm_test }}
         name: Package
         shell: bash
