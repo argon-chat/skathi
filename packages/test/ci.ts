@@ -1,6 +1,7 @@
-// The specs as CI runs them: `bun ci.ts [--skip-once] [--only-once] [--parallel=2] [bun test options…]`.
+// The specs as CI runs them: `bun ci.ts [--skip-once] [--only-once] [--skip-templates] [--parallel=2]
+// [bun test options…]`.
 // ONCE specs cannot differ by OS, GPU or window system, so one leg runs them and the others pass
-// --skip-once. timings.json balances --shard.
+// --skip-once. TEMPLATES specs run when the gallery's pin changed. timings.json balances --shard.
 
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -17,6 +18,20 @@ export const ONCE = [
   "iframe",
   "perf-advice",
   "resize-observer",
+];
+
+/** They drive the gallery apps in `templates/`. */
+const TEMPLATES = [
+  "chip8-template",
+  "draw-export",
+  "draw-journal",
+  "draw-template",
+  "fluidsim-template",
+  "git-template",
+  "player-template",
+  "rv32-template",
+  "sequencer-template",
+  "weather-template",
 ];
 
 const SERIAL = new Set([
@@ -90,6 +105,7 @@ if (process.platform === "darwin") {
 const args = process.argv.slice(2);
 const skipOnce = args.includes("--skip-once");
 const onlyOnce = args.includes("--only-once");
+const skipTemplates = args.includes("--skip-templates");
 const rest: string[] = [];
 let parallel: string | undefined;
 for (let i = 0; i < args.length; i++) {
@@ -97,13 +113,13 @@ for (let i = 0; i < args.length; i++) {
   if (arg === "--parallel") {
     parallel = /^\d+$/.test(args[i + 1] ?? "") ? `--parallel=${args[++i]}` : "--parallel=2";
   } else if (arg.startsWith("--parallel=")) parallel = arg;
-  else if (arg !== "--skip-once" && arg !== "--only-once") rest.push(arg);
+  else if (!["--skip-once", "--only-once", "--skip-templates"].includes(arg)) rest.push(arg);
 }
 
 const specs = readdirSync(join(import.meta.dir, "specs"))
   .filter((f) => f.endsWith(".spec.ts"))
   .map((f) => f.slice(0, -".spec.ts".length));
-const unknown = [...ONCE, ...SERIAL].filter((name) => !specs.includes(name));
+const unknown = [...ONCE, ...TEMPLATES, ...SERIAL].filter((name) => !specs.includes(name));
 if (unknown.length) {
   console.error(`ci.ts names specs that do not exist: ${unknown.join(", ")}`);
   process.exit(1);
@@ -111,6 +127,7 @@ if (unknown.length) {
 
 const selected = specs
   .filter((name) => (skipOnce ? !ONCE.includes(name) : onlyOnce ? ONCE.includes(name) : true))
+  .filter((name) => !skipTemplates || !TEMPLATES.includes(name))
   .sort();
 
 const defaults = ["test", "--timeout", "30000", "--max-concurrency", "4", "--timings", "timings.json"];

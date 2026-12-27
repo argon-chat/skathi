@@ -515,6 +515,7 @@ jobs:
 
   e2e:
     name: E2E (${{ matrix.leg.name }}, ${{ matrix.shard }}/2)
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -583,16 +584,18 @@ jobs:
         working-directory: packages/test
         env:
           SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
+          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: dbus-run-session -- bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }}
+        run: dbus-run-session -- bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} $TEMPLATES
       - if: runner.os != 'Linux'
         name: Specs
         working-directory: packages/test
         env:
           RUST_BACKTRACE: "1"
           SK_CI_LEG: ${{ matrix.leg.name }}, shard ${{ matrix.shard }}/2
+          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }}
+        run: bun ci.ts --parallel=2 --shard=${{ matrix.shard }}/2 ${{ matrix.leg.specs }} $TEMPLATES
       - if: failure() && runner.os == 'macOS'
         name: Collect native test host crash reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -612,6 +615,7 @@ jobs:
 
   e2e-windows:
     name: E2E (Windows x64, ${{ matrix.shard }}/5)
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -646,8 +650,10 @@ jobs:
           SK_LOG: gpui_platform_windows::directx12::renderer=info
           SK_TEST_WER_DIR: ${{ runner.environment == 'github-hosted' && format('{0}\packages\test\.sk-test\crashdumps', github.workspace) || '' }}
           SK_CI_LEG: Windows x64, shard ${{ matrix.shard }}/5
+          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5
+        shell: bash
+        run: bun ci.ts --skip-once --shard=${{ matrix.shard }}/5 $TEMPLATES
       - if: always()
         name: Native inspector screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -677,6 +683,7 @@ jobs:
   # as through the Khronos Profiles layer.
   e2e-iot:
     name: E2E (Linux arm64, iot, Vulkan 1.1)
+    needs: changes
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     permissions:
@@ -753,8 +760,9 @@ jobs:
         env:
           SK_TEST_EDITION: iot
           SK_CI_LEG: Linux arm64, iot
+          TEMPLATES: ${{ needs.changes.outputs.templates != 'true' && '--skip-templates' || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: bun ci.ts --parallel=2 --skip-once
+        run: bun ci.ts --parallel=2 --skip-once $TEMPLATES
       - if: ${{ !cancelled() && steps.iot_specs.outcome != 'skipped' }}
         name: The desktop host finds no WebGPU adapter on this GPU
         working-directory: packages/test
@@ -834,6 +842,7 @@ jobs:
       capi: ${{ steps.areas.outputs.capi }}
       isolates: ${{ steps.areas.outputs.isolates }}
       aot: ${{ steps.areas.outputs.aot }}
+      templates: ${{ steps.areas.outputs.templates }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -857,6 +866,7 @@ jobs:
             echo "aot=$(changed "$aot")"
             echo "capi=$(changed "$capi")"
             echo "isolates=$(changed "$isolates")"
+            echo "templates=$(changed '^(templates$|packages/test/specs/(draw-|[a-z0-9]+-template))')"
           } >> "$GITHUB_OUTPUT"
 
   capi:
