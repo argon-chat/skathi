@@ -181,13 +181,12 @@ impl RawFinalColor {
         mut read: impl FnMut(&str) -> Result<Option<Arc<[u8]>>, String>,
     ) -> anyhow::Result<FinalColorShaders> {
         use crate::RenderShaderVariant::{Dxbc, Dxil};
-        use sha2::{Digest, Sha256};
         let mut file = |name: &str| -> anyhow::Result<Arc<[u8]>> {
             let data = read(name)
                 .map_err(anyhow::Error::msg)?
                 .with_context(|| format!("missing {name}"))?;
             anyhow::ensure!(
-                self.hashes.remove(name) == Some(format!("{:x}", Sha256::digest(&data))),
+                self.hashes.remove(name) == Some(sha256_hex(&data)),
                 "{name} does not match effects.json"
             );
             Ok(data)
@@ -298,7 +297,6 @@ impl AppEffects {
         host: Option<crate::RenderShaderVariant>,
         mut read: impl FnMut(&str) -> Result<Option<Arc<[u8]>>, String>,
     ) -> Result<Self, String> {
-        use sha2::{Digest, Sha256};
         let raw: RawManifest = serde_json::from_str(&manifest)
             .map_err(|e| format!("{origin}: effects.json is not readable ({e})"))?;
         if raw.schema != APP_EFFECTS_SCHEMA {
@@ -350,7 +348,7 @@ impl AppEffects {
                     return Ok(AppEffectSource::Missing(file));
                 };
                 if host.is_some() || raw.hashes.contains_key(format) {
-                    let actual = format!("{:x}", Sha256::digest(&data));
+                    let actual = sha256_hex(&data);
                     if raw.hashes.get(format) != Some(&actual) {
                         return Err(format!(
                             "{origin}: {file} does not match effects.json. Rebuild the app with `sk build`."
@@ -959,6 +957,17 @@ fn advisory(generation: u64, message: String) {
     seen.1.push(message);
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    Sha256::digest(data)
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,11 +1036,9 @@ mod tests {
     #[test]
     fn final_color_validates_the_target_stages_and_hashes_without_css_effects() {
         use crate::RenderShaderVariant::{Dxil, Storage};
-        use sha2::{Digest, Sha256};
         let wgsl = b"@vertex fn final_color_vertex() {} @fragment fn final_color_fragment() {}";
         let load = |variant, text: &[u8], bytes: &[u8], extra: bool| {
-            let mut hashes =
-                serde_json::json!({"render.wgsl":format!("{:x}", Sha256::digest(text))});
+            let mut hashes = serde_json::json!({"render.wgsl":sha256_hex(text)});
             if extra {
                 hashes["quad_fragment"] = "unused".into();
             }
@@ -1082,7 +1089,6 @@ mod tests {
     #[test]
     fn development_and_payload_load_the_same_fragment_bytes_and_reject_stale_files() {
         use crate::{RenderShaderSet, RenderShaderVariant::*};
-        use sha2::{Digest, Sha256};
         let set = RenderShaderSet::parse(sk_render_shaders::D3D12).unwrap();
         let metal = RenderShaderSet::parse(sk_render_shaders::MACOS).unwrap();
         let target = match crate::RenderShaderVariant::native() {
@@ -1120,7 +1126,7 @@ mod tests {
         let mut payload = vec![];
         for (format, file, bytes) in files {
             effect[format] = file.into();
-            effect["generatedSha256"][format] = format!("{:x}", Sha256::digest(bytes)).into();
+            effect["generatedSha256"][format] = sha256_hex(bytes).into();
             payload.push((file, bytes));
             std::fs::write(dir.join(file), bytes).unwrap();
         }

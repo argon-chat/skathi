@@ -47,7 +47,6 @@ screen-capture = ["gpui/screen-capture", "scap"]
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 calloop = "0.14.3"
 anyhow = { workspace = true }
-bytemuck = { workspace = true }
 futures = { workspace = true }
 gpui.workspace = true
 gpui_renderer_wgpu = { workspace = true, optional = true, features = ["font-kit"] }

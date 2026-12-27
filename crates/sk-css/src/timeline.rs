@@ -6,10 +6,10 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use cssparser::{ParseError as CssParseError, Parser, ParserInput, Token};
 use lightningcss::error::ParserError;
 use lightningcss::traits::Parse as _;
 use lightningcss::values::length::{LengthPercentage, LengthPercentageOrAuto};
-use lightningcss_parser::{ParseError as CssParseError, Parser, ParserInput, Token};
 
 use crate::snap::ScrollInset;
 

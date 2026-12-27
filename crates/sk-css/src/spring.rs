@@ -113,14 +113,12 @@ impl Spring {
 
 /// `spring()`, `spring(<bounce>)` or `spring(<mass> <stiffness> <damping>)`.
 pub(crate) fn parse<'i>(
-    input: &mut lightningcss_parser::Parser<'i, '_>,
+    input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<Spring, crate::transition::ParseError<'i>> {
     let location = input.current_source_location();
     let function = input.expect_function()?.clone();
     if !function.eq_ignore_ascii_case("spring") {
-        return Err(
-            location.new_unexpected_token_error(lightningcss_parser::Token::Function(function))
-        );
+        return Err(location.new_unexpected_token_error(cssparser::Token::Function(function)));
     }
     input.parse_nested_block(|input| {
         let shape = if input.is_exhausted() {
@@ -161,8 +159,8 @@ pub(crate) fn explain(p: &lightningcss::properties::Property, diagnostics: &mut 
 
 /// An `animation` list with each `spring()` written as `linear`, and the springs by entry.
 pub(crate) fn take_from_list(value: &str) -> Option<(String, Vec<Option<Spring>>)> {
-    let mut input = lightningcss_parser::ParserInput::new(value);
-    let entries = lightningcss_parser::Parser::new(&mut input)
+    let mut input = cssparser::ParserInput::new(value);
+    let entries = cssparser::Parser::new(&mut input)
         .parse_comma_separated(|input| {
             let (mut text, mut found) = (String::new(), None);
             while !input.is_exhausted() {
@@ -180,8 +178,7 @@ pub(crate) fn take_from_list(value: &str) -> Option<(String, Vec<Option<Spring>>
                 let start = input.position();
                 let nested = matches!(
                     input.next_including_whitespace()?,
-                    lightningcss_parser::Token::Function(_)
-                        | lightningcss_parser::Token::ParenthesisBlock
+                    cssparser::Token::Function(_) | cssparser::Token::ParenthesisBlock
                 );
                 if nested {
                     input.parse_nested_block(|inner| {

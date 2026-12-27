@@ -599,8 +599,8 @@ impl Collector {
             let Some(value) = crate::mapper::value_text(p) else {
                 return false;
             };
-            let mut input = lightningcss_parser::ParserInput::new(&value);
-            let mut parser = lightningcss_parser::Parser::new(&mut input);
+            let mut input = cssparser::ParserInput::new(&value);
+            let mut parser = cssparser::Parser::new(&mut input);
             let Ok(entries) = parser.parse_comma_separated(parse_shorthand_entry) else {
                 return false;
             };
@@ -633,8 +633,8 @@ impl Collector {
             let Some(value) = crate::mapper::value_text(p) else {
                 return false;
             };
-            let mut input = lightningcss_parser::ParserInput::new(&value);
-            let mut parser = lightningcss_parser::Parser::new(&mut input);
+            let mut input = cssparser::ParserInput::new(&value);
+            let mut parser = cssparser::Parser::new(&mut input);
             let Ok(behaviors) = parser.parse_comma_separated(parse_behavior) else {
                 return false;
             };
@@ -785,12 +785,9 @@ enum Expansion {
     Props(Vec<TransitionProperty>),
 }
 
-pub(crate) type ParseError<'i> =
-    lightningcss_parser::ParseError<'i, lightningcss::error::ParserError<'i>>;
+pub(crate) type ParseError<'i> = cssparser::ParseError<'i, lightningcss::error::ParserError<'i>>;
 
-fn parse_behavior<'i>(
-    input: &mut lightningcss_parser::Parser<'i, '_>,
-) -> Result<bool, ParseError<'i>> {
+fn parse_behavior<'i>(input: &mut cssparser::Parser<'i, '_>) -> Result<bool, ParseError<'i>> {
     let location = input.current_source_location();
     let ident = input.expect_ident_cloned()?;
     if ident.eq_ignore_ascii_case("normal") {
@@ -798,7 +795,7 @@ fn parse_behavior<'i>(
     } else if ident.eq_ignore_ascii_case("allow-discrete") {
         Ok(true)
     } else {
-        Err(location.new_unexpected_token_error(lightningcss_parser::Token::Ident(ident)))
+        Err(location.new_unexpected_token_error(cssparser::Token::Ident(ident)))
     }
 }
 
@@ -808,7 +805,7 @@ enum TimingFunction {
 }
 
 impl TimingFunction {
-    fn parse<'i>(input: &mut lightningcss_parser::Parser<'i, '_>) -> Result<Self, ParseError<'i>> {
+    fn parse<'i>(input: &mut cssparser::Parser<'i, '_>) -> Result<Self, ParseError<'i>> {
         if let Ok(spring) = input.try_parse(spring::parse) {
             return Ok(Self::Spring(spring));
         }
@@ -851,8 +848,8 @@ pub(crate) fn parse_layout_transition(
     if value.trim().eq_ignore_ascii_case("none") {
         return Some(None);
     }
-    let mut input = lightningcss_parser::ParserInput::new(value);
-    let mut input = lightningcss_parser::Parser::new(&mut input);
+    let mut input = cssparser::ParserInput::new(value);
+    let mut input = cssparser::Parser::new(&mut input);
     parse_timing(&mut input, "layout-transition", true, diagnostics).map(Some)
 }
 
@@ -871,8 +868,8 @@ pub(crate) fn parse_text_transition(
     if value.trim().eq_ignore_ascii_case("none") {
         return Some(None);
     }
-    let mut input = lightningcss_parser::ParserInput::new(value);
-    let mut input = lightningcss_parser::Parser::new(&mut input);
+    let mut input = cssparser::ParserInput::new(value);
+    let mut input = cssparser::Parser::new(&mut input);
     input.expect_ident_matching("numeric").ok()?;
     let timing = parse_timing(&mut input, "text-transition", false, diagnostics)?;
     TEXT_TRANSITION.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -880,7 +877,7 @@ pub(crate) fn parse_text_transition(
 }
 
 fn parse_timing(
-    input: &mut lightningcss_parser::Parser<'_, '_>,
+    input: &mut cssparser::Parser<'_, '_>,
     what: &str,
     delays: bool,
     diagnostics: &mut Vec<String>,
@@ -916,15 +913,15 @@ fn parse_timing(
 /// A `*-timing-function` list with a `spring()` in it.
 pub(crate) fn parse_easings(p: &Property, diagnostics: &mut Vec<String>) -> Option<Vec<Easing>> {
     let value = crate::mapper::value_text(p)?;
-    let mut input = lightningcss_parser::ParserInput::new(&value);
-    let list = lightningcss_parser::Parser::new(&mut input)
+    let mut input = cssparser::ParserInput::new(&value);
+    let list = cssparser::Parser::new(&mut input)
         .parse_comma_separated(TimingFunction::parse)
         .ok()?;
     Some(list.iter().map(|e| e.resolve(diagnostics)).collect())
 }
 
 fn parse_shorthand_entry<'i>(
-    input: &mut lightningcss_parser::Parser<'i, '_>,
+    input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<(PropertyId<'i>, Time, Time, TimingFunction, bool), ParseError<'i>> {
     let (mut property, mut duration, mut delay, mut easing, mut behavior) =
         (None, None, None, None, None);

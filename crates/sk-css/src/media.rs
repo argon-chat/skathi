@@ -324,8 +324,8 @@ pub(crate) fn repair_lists<'a>(
     css: &'a str,
     diagnostics: &mut Vec<String>,
 ) -> std::borrow::Cow<'a, str> {
+    use cssparser::{Parser, ParserInput, Token};
     use lightningcss::stylesheet::ParserOptions;
-    use lightningcss_parser::{Parser, ParserInput, Token};
     fn walk(input: &mut Parser, invalid: &mut Vec<std::ops::Range<usize>>) {
         let mut start = None;
         let mut members = Vec::new();
@@ -344,8 +344,8 @@ pub(crate) fn repair_lists<'a>(
                 Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock
                     if start.is_some() =>
                 {
-                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
-                        .parse_nested_block(|nested| {
+                    let _: Result<_, cssparser::ParseError<'_, ()>> =
+                        input.parse_nested_block(|nested| {
                             while nested.next_including_whitespace_and_comments().is_ok() {}
                             Ok(())
                         });
@@ -368,8 +368,8 @@ pub(crate) fn repair_lists<'a>(
                             }
                         }
                     }
-                    let _: Result<_, lightningcss_parser::ParseError<'_, ()>> = input
-                        .parse_nested_block(|nested| {
+                    let _: Result<_, cssparser::ParseError<'_, ()>> =
+                        input.parse_nested_block(|nested| {
                             walk(nested, invalid);
                             Ok(())
                         });
