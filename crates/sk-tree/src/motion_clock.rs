@@ -5,29 +5,46 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static STEPPED: Cell<Option<(Duration, Instant)>> = const { Cell::new(None) };
-    /// Where stepping ended: motions rest there until the clock is past it, and never go back.
-    static REACHED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When stepping ended and the motion time it had reached, from which motions go on.
+    static RESUMED: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
 }
 
 pub(crate) fn now() -> Instant {
     if let Some((_, stepped)) = STEPPED.get() {
         return stepped;
     }
-    let now = Instant::now();
-    match REACHED.get() {
-        Some(reached) if reached > now => reached,
-        _ => now,
+    match RESUMED.get() {
+        Some((at, reached)) => reached + at.elapsed(),
+        None => Instant::now(),
     }
 }
 
-/// Moves on by `step` in every frame, whatever time passes; `None` follows the clock again.
+/// Moves on by `step` in every frame, whatever time passes; `None` goes on from there in real time.
 pub fn set_step(step: Option<Duration>) {
     let now = now();
-    REACHED.set(Some(now));
+    RESUMED.set(Some((Instant::now(), now)));
     STEPPED.set(step.map(|step| (step, now)));
 }
 
 /// A frame begins: called once for every run of the `requestAnimationFrame` callbacks, and for no other pump.
 pub fn tick() {
     STEPPED.set(STEPPED.get().map(|(step, at)| (step, at + step)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motions_go_on_at_once_when_stepping_ends() {
+        let before = now();
+        set_step(Some(Duration::from_secs(60)));
+        tick();
+        let stepped = now();
+        assert!(stepped >= before + Duration::from_secs(60));
+        set_step(None);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(now() > stepped);
+        assert!(now() < stepped + Duration::from_secs(60));
+    }
 }

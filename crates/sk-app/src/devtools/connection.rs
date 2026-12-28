@@ -69,6 +69,11 @@ struct Queue {
 }
 
 impl Queue {
+    /// Whether a reply is owed that is neither open-ended nor held back by one before it.
+    fn stalled(&self) -> bool {
+        let open = if self.eof { 0 } else { self.open_ended.len() };
+        self.ready.is_empty() && self.outstanding > open + self.waiting.len()
+    }
     fn reply(&mut self, tag: &Tag, mut text: String) {
         self.open_ended.retain(|open| open != tag);
         match tag {
@@ -127,8 +132,7 @@ impl Output {
             } else {
                 let (next, timeout) = self.changed.wait_timeout(q, REPLY_TIMEOUT).unwrap();
                 q = next;
-                let open = if q.eof { 0 } else { q.open_ended.len() };
-                if timeout.timed_out() && q.outstanding > open && q.ready.is_empty() {
+                if timeout.timed_out() && q.stalled() {
                     break;
                 }
                 continue;
@@ -248,6 +252,20 @@ mod tests {
                 "second"
             ]
         );
+    }
+
+    #[test]
+    fn an_open_ended_reply_does_not_stall_what_waits_behind_it() {
+        let mut q = Queue {
+            outstanding: 2,
+            open_ended: vec![Tag::Ordered(0)],
+            ..Default::default()
+        };
+        assert!(q.stalled(), "the second is owed");
+        q.reply(&Tag::Ordered(1), "second".into());
+        assert!(!q.stalled());
+        q.eof = true;
+        assert!(q.stalled(), "nobody waits for the first");
     }
 
     #[test]
