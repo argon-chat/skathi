@@ -3628,7 +3628,15 @@ fn ensure_timeline_origin(animator: &mut sk_css::Animator) {
         .checked_sub(std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
         .unwrap_or(now);
     TIMELINE_ORIGIN.with(|o| o.set(Some(origin)));
-    animator.set_timeline_origin(origin);
+    animator.set_timeline_origin(crate::motion_clock::of(origin));
+}
+
+/// Script animations run on the document timeline, which JS reads off the real clock: its zero moves
+/// with the motion clock.
+pub(crate) fn keep_script_time() {
+    if let Some(origin) = TIMELINE_ORIGIN.get() {
+        ANIMATOR.with_borrow_mut(|a| a.set_timeline_origin(crate::motion_clock::of(origin)));
+    }
 }
 
 fn script_touched(node: Option<u32>) {

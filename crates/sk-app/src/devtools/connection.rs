@@ -69,10 +69,17 @@ struct Queue {
 }
 
 impl Queue {
-    /// Whether a reply is owed that is neither open-ended nor held back by one before it.
+    /// Whether a reply is owed that is neither open-ended nor held back by one before it. A full queue
+    /// owes them all, as nothing more is read until one comes.
     fn stalled(&self) -> bool {
-        let open = if self.eof { 0 } else { self.open_ended.len() };
-        self.ready.is_empty() && self.outstanding > open + self.waiting.len()
+        let patient = match self.eof || self.full() {
+            true => 0,
+            false => self.open_ended.len() + self.waiting.len(),
+        };
+        self.ready.is_empty() && self.outstanding > patient
+    }
+    fn full(&self) -> bool {
+        self.outstanding >= 128
     }
     fn reply(&mut self, tag: &Tag, mut text: String) {
         self.open_ended.retain(|open| open != tag);
@@ -179,9 +186,7 @@ pub(super) fn serve(socket: TcpStream) {
             {
                 let mut q = output
                     .changed
-                    .wait_while(output.queue.lock().unwrap(), |q| {
-                        !q.failed && q.outstanding >= 128
-                    })
+                    .wait_while(output.queue.lock().unwrap(), |q| !q.failed && q.full())
                     .unwrap();
                 if q.failed {
                     break;
@@ -266,6 +271,17 @@ mod tests {
         assert!(!q.stalled());
         q.eof = true;
         assert!(q.stalled(), "nobody waits for the first");
+    }
+
+    #[test]
+    fn a_queue_full_of_open_ended_replies_stalls() {
+        let mut q = Queue::default();
+        while !q.full() {
+            assert!(!q.stalled());
+            q.open_ended.push(Tag::Id(q.outstanding.to_string()));
+            q.outstanding += 1;
+        }
+        assert!(q.stalled());
     }
 
     #[test]

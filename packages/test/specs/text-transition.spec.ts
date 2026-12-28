@@ -158,7 +158,10 @@ test("a roll draws without styling or building more than the changed line", asyn
     const frames = await trace(`${el("cell-700")}.textContent = "${text}"`, 15);
     expect(frames.length).toBeGreaterThan(8);
     expect(frames.filter((frame) => frame.restyle?.nodes).length).toBeLessThanOrEqual(1);
-    const roll = frames.map((frame) => frame.build?.elements ?? 0);
+    // From the frame of the change on: one drawn before it would set the rolls against each other.
+    const changed = frames.findIndex((frame) => frame.restyle?.nodes);
+    expect(changed).toBeGreaterThanOrEqual(0);
+    const roll = frames.slice(changed).map((frame) => frame.build?.elements ?? 0);
     built = built?.slice(0, roll.length).map((elements, i) => Math.min(elements, roll[i]!)) ?? roll;
     await still();
     if (Math.max(...built) < 400) break;

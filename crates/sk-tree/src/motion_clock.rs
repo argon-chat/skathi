@@ -24,11 +24,20 @@ pub fn set_step(step: Option<Duration>) {
     let now = now();
     RESUMED.set(Some((Instant::now(), now)));
     STEPPED.set(step.map(|step| (step, now)));
+    crate::tree::keep_script_time();
+}
+
+/// The motion time of `at`, a moment in the past.
+pub(crate) fn of(at: Instant) -> Instant {
+    now().checked_sub(at.elapsed()).unwrap_or(at)
 }
 
 /// A frame begins: called once for every run of the `requestAnimationFrame` callbacks, and for no other pump.
 pub fn tick() {
-    STEPPED.set(STEPPED.get().map(|(step, at)| (step, at + step)));
+    if let Some((step, at)) = STEPPED.get() {
+        STEPPED.set(Some((step, at + step)));
+        crate::tree::keep_script_time();
+    }
 }
 
 #[cfg(test)]

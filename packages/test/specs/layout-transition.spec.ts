@@ -403,3 +403,21 @@ test("the declaration reads back and prefers-reduced-motion turns it off in CSS"
   expect(ys[0]).not.toBe(samples[0]!["row-a"]!.y);
   await app.expectNoErrors();
 });
+
+test("a script animation keeps to the clock of the page while frames are stepped and after", async () => {
+  await stage(app, [["fades", "width:20px;height:20px"]]);
+  const opacity = async () => {
+    await app.eval(`(document.getElementById("fades").animate([{ opacity: 0 }, { opacity: 1 }], 60_000), 0)`);
+    await film(app, "0", ["fades"], STEP * 5);
+    return Number(await app.eval(`getComputedStyle(document.getElementById("fades")).opacity`));
+  };
+  await app.send("emulate", { frame: 1000 });
+  await film(app, "0", ["fades"], STEP * 40);
+  try {
+    expect(await opacity()).toBeLessThan(0.3);
+    await app.send("emulate", { frame: 0 });
+    expect(await opacity()).toBeLessThan(0.3);
+  } finally {
+    await app.send("emulate", { frame: STEP });
+  }
+});
