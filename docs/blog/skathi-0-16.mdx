@@ -1,0 +1,293 @@
+---
+title: Skathi 0.16
+metaTitle: "Skathi 0.16"
+description: Elements that your Rust program paints itself, with real inputs on top. Shader edits that land in a blink, apps that start on older Windows 10, the debugger in embedded apps, and CSS that is closer to a browser.
+date: 2026-12-28
+tags: [release, embedding, css, shaders, windows, devtools, performance]
+release:
+  version: "0.16.0"
+  platforms: Windows, macOS and Linux
+  install:
+    - label: New app
+      command: bun create skathi my-app
+    - label: Existing app
+      command: bun add @skathi-native/runtime@^0.16.0 && bun add -d @skathi-native/cli@^0.16.0
+    - label: Rust program
+      command: cargo add skathi@0.16.0
+    - label: .NET program
+      command: dotnet add package Skathi.Hosting --version 0.16.0
+---
+
+import Aside from "../src/components/blog/Aside.astro";
+import BarChart from "../src/components/blog/BarChart.astro";
+import Feature from "../src/components/blog/Feature.astro";
+import FeatureGrid from "../src/components/blog/FeatureGrid.astro";
+import Point from "../src/components/blog/Point.astro";
+import Points from "../src/components/blog/Points.astro";
+import Shot from "../src/components/Shot.astro";
+import graphShot from "../src/assets/blog-0-16/node-graph.png";
+
+Some pictures are too big for a page. A node graph with five thousand boxes, a timeline, a map. In 0.16 your Rust program can paint them itself, and the page uses the result as a tag.
+
+The rest of this release is about things that should simply work: shaders that rebuild before you look up, apps that start on older Windows 10, and a long list of CSS corners.
+
+<Aside kind="warning" title="Do your users have Windows 10?">
+
+An app built with 0.15 or earlier does not start on a Windows 10 without the updates of 2025. Windows shows a message about `GetTempPath2W` instead. Build it again with 0.16 and it starts. [More on that below](#windows-10-is-welcome-again).
+
+</Aside>
+
+<FeatureGrid label="What is new in 0.16">
+  <Feature icon="wand" title="Elements of your own" href="#paint-it-yourself" tone="pink">
+    A tag that your Rust code paints: thousands of boxes, one smooth zoom.
+  </Feature>
+  <Feature icon="gauge" title="Faster shaders" href="#shaders-in-a-blink" tone="yellow">
+    Save an effect and see it in about 0.6 seconds instead of 6.
+  </Feature>
+  <Feature icon="monitor" title="Windows 10 from 1809" href="#windows-10-is-welcome-again" tone="blue">
+    Apps start and play video there, and the requirements are written down.
+  </Feature>
+  <Feature icon="search" title="Debug embedded apps" href="#stop-the-embedded-app-too" tone="lilac">
+    Breakpoints in an app that lives inside your own program.
+  </Feature>
+  <Feature icon="sparkle" title="Numbers in a sentence" href="#numbers-in-a-sentence" tone="pink">
+    They roll, and the words around them make room.
+  </Feature>
+  <Feature icon="layers" title="Closer to a browser" href="#css-with-fewer-surprises" tone="blue">
+    Gradient borders, line clamps, inline boxes and scroll-driven animations.
+  </Feature>
+</FeatureGrid>
+
+## Paint it yourself
+
+Say your program has a node graph. As elements of the page, every node is something to style, lay out and paint, and one flick of the wheel moves them all.
+
+So give the app a tag, and paint what is in it:
+
+```rust
+let builder = skathi::Builder::new()
+    .element("node-graph", |cx| Box::new(NodeGraph::new(cx)))
+    .event::<Vec<u32>>("node-graph", "select");
+```
+
+```vue
+<node-graph class="graph" :count="5000" @select="chosen = $event.detail" />
+```
+
+<Shot
+  src={graphShot}
+  alt="A node graph with dozens of nodes and wires between them. The title of one node is a text field with its text selected."
+  caption="The program paints the graph. The title being edited is a real input of the page."
+/>
+
+The picture stays on the GPU. A pan or a zoom shows the same picture in another place, and none of your painting code runs.
+
+In our sample, a graph of 5,000 nodes and 8,000 wires pans in 0.33 ms of the UI thread per frame, at 2560×1440 on a GeForce RTX 5070.
+
+### CSS still does the looks
+
+You say where a box goes. The stylesheet says what it looks like:
+
+```rust
+canvas.element("node", Rect::new(0., 0., 200., 116.), |c| {
+    c.element("head", Rect::new(1., 1., 198., 28.), |c| c.text("Multiply"));
+});
+```
+
+```css
+.node {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.node:hover {
+  box-shadow: 0 4px 16px #0006;
+}
+```
+
+Variables, themes and states work as you'd expect. A designer can change the node without a Rust build.
+
+### Real inputs on top
+
+Some things you don't want to paint. A text field has a caret, a selection and an input method. So name a rectangle in your picture, and put a real `<input>` on it:
+
+```rust
+c.anchor("--title", Rect::new(1., 1., 198., 28.));
+```
+
+```css
+.rename {
+  position: absolute;
+  position-anchor: --title;
+  position-area: center;
+  position-scale: anchor;
+}
+```
+
+The field follows its node through every pan and zoom, in the same frame, while you type. [`position-scale: anchor`](/css/position-scale/) lets it grow with the picture.
+
+### And the rest of the kit
+
+- **Images** you can fill from any thread and update piece by piece.
+- **Sharp text** in the middle of a zoom, if you ask for it.
+- **Input first.** Your element hears the pointer, the wheel and the keys before the page does.
+- **Events with types.** `sk types` tells Vue, Svelte and your editor about the tag.
+
+[The guide](/embedding/native-elements/) builds the whole node graph, piece by piece. It works on Windows, macOS and Linux. The API is new and may still change in a minor release.
+
+## Shaders in a blink
+
+Change a colour in an effect, save, wait. That wait was long: six seconds in our showcase app, because every save compiled its fourteen effects again.
+
+<BarChart
+  title="From saving a file to the new version in the app"
+  unit="s"
+  better="lower"
+  groups={[
+    {
+      label: "One of fourteen CSS effects",
+      bars: [
+        { label: "0.15", value: 5.77 },
+        { label: "0.16", value: 0.63, highlight: true },
+      ],
+    },
+    {
+      label: "A WebGPU shader",
+      bars: [
+        { label: "0.15", value: 0.95 },
+        { label: "0.16", value: 0.12, highlight: true },
+      ],
+    },
+  ]}
+  caption="Our showcase app on Windows, the median of four saves."
+/>
+
+The compiler now stays around between saves, and only what changed is compiled again.
+
+Everything else that touches shaders got faster with it. `sk check` on our fluid simulation, with its 42 GPU shaders, takes 23 seconds instead of 89. The shaders of a repeated build take 7 instead of 26.
+
+## Windows 10 is welcome again
+
+Until now, every app asked Windows for one function that Windows 10 only got with an update in 2025. Without that update, the app never started. [risenxxx](https://github.com/risenxxx) found it and sent the fix. Thank you!
+
+That made us check everything else an app needs from Windows before it can start. The answer is now a promise: **Windows 10 version 1809**, the one of LTSC 2019 and Windows Server 2019, or anything newer.
+
+- **Video and audio** play there. Before Windows 10 version 2004, they used to fail.
+- **Passkeys** need version 1903. On an older one you get a `NotSupportedError`, and the app runs on.
+- **It stays that way.** A test now fails as soon as an app asks for a function we haven't checked.
+
+The new [system requirements](/guides/system-requirements/) page has it all for Windows, macOS and Linux, with the CPU and the GPU. If you embed Skathi, it also says what your own build changes.
+
+## Stop the embedded app too
+
+0.15 brought the debugger, but not to apps inside another program. A breakpoint stops a thread, and only your program knows whether that is fine right now. So now it decides:
+
+```rust
+let builder = skathi::Builder::new().allow_debugger(
+    |context| !is_busy(context), // may this pause?
+    |context| eprintln!("{context} runs again"),
+);
+```
+
+Then Sources and `sk ctl debug` work as in any other app, on Windows and macOS. There is a setting for the C API too. [What to watch out for](/embedding/dev-loop/#the-debugger) is in the docs.
+
+The debugger learned a few more things:
+
+- **Workers in packaged apps** show your sources, not the bundle.
+- **Real names.** In a published app, variables have the names you gave them wherever the source map knows.
+- **Breakpoints on elements** are still there after a reload and in the next run.
+- **No source map?** Sources asks for the symbols folder of the build.
+
+## Numbers in a sentence
+
+```html
+<p>You have <b class="count">1,204</b> new <i>messages</i></p>
+```
+
+```css
+.count {
+  font-variant-numeric: tabular-nums;
+  text-transition: numeric 300ms ease-out;
+}
+```
+
+A number like this used to jump. Now its digits roll, and the words after it glide aside when it gets longer.
+
+## CSS with fewer surprises
+
+Most of these are small. Together they mean less time spent wondering why it looks different in a browser.
+
+- **Gradient borders.** [`background-origin`](/css/background-origin/) works, and a gradient starts inside the border, as it should.
+- **Line clamp** ends with an ellipsis by itself.
+- **Centred text** is really centred. The space at the end of a line no longer pushes it aside.
+- **`text-box-trim`** reaches headings with links or icons in them, and blocks inside blocks.
+- **Scroll-driven animations** take `entry` and `exit` in `element.animate()`, and come back when the user turns reduced motion off again.
+- **Grid items** that span columns stay where they are.
+- **A `<video>` without a size** takes its own as soon as it is known, and `video.poster` works from script.
+- **Text ranges.** `Range.getClientRects()` gives you the boxes of the selected letters, line by line.
+- **Shadows keep their colour** when `brightness()` comes before `drop-shadow()` on an SVG.
+
+Long pages got lighter too. Lists whose rows animate as they scroll in skip the rows that are nowhere near. And a chat full of bold words and links takes about a fifth less time to wrap when you resize the window.
+
+## For embedders
+
+<Points label="More for embedders">
+<Point icon="gauge" title="Did we drop a frame?" tag="Windows, macOS" tone="yellow">
+
+[`Handle::on_window_frame`](/embedding/native-frames/#when-a-windows-frames-are-on-screen) says when each frame of a window was on screen, and how many refreshes went by without a new one.
+
+</Point>
+<Point icon="package" title="A lighter first build" tag="Cargo" tone="blue">
+
+The JavaScript engine is a download of 50 to 75 MB. It was 379 MB on Windows, and about 800 MB on Linux and macOS.
+
+</Point>
+<Point icon="plug" title="skathi::serde_json" tag="Rust" tone="lilac">
+
+The `serde_json` that Skathi uses is part of the crate now, so your modules can take and return its `Value` without a dependency of their own.
+
+</Point>
+<Point icon="window" title="Fullscreen after minimize" tag="Windows" tone="pink">
+
+A window that becomes fullscreen while minimized now covers the screen every time it comes back.
+
+</Point>
+</Points>
+
+<Aside kind="warning" title="What 0.16 does not do yet">
+
+- **Elements of your own** come from Rust only, not from C or .NET, and a screen reader does not see what you paint in them.
+- **Debugging on Linux**, and in apps hosted by .NET.
+- **Trimming on Linux and macOS.** `"trim"` works for Windows x64.
+- **Subgrid** is [still open](https://github.com/argon-chat/skathi/issues/577).
+
+</Aside>
+
+## Upgrading
+
+Run the commands at the top of this post, then `bunx sk check`. The prebuilt hosts and the full changelog are in the [GitHub release](https://github.com/argon-chat/skathi/releases/tag/v0.16.0).
+
+One change needs a look at your styles. **`<canvas>`, `<video>` and `<iframe>` are inline by default**, as in a browser. If one of them now has a small gap below it, or something moved up beside it, add this:
+
+```css
+canvas,
+video,
+iframe {
+  display: block;
+}
+```
+
+Tailwind's preflight already does. So does everything in a flex or grid container.
+
+The rest you will probably not notice:
+
+- **Gradients under a border** move by the width of that border. To have the old place back, set `background-origin: border-box`.
+- **A block inside an inline element** splits it, so the background and padding no longer go around the block. Give the outer element `display: block` to keep them there.
+- **Linux apps no longer talk to screen readers.** The library behind it had a known vulnerability and no fix. Windows and macOS are unchanged.
+- **`SK_LOTTIE_BACKEND` is gone.** ThorVG draws every Lottie animation, as it did by default.
+
+## Thank you
+
+That's 0.16. Thanks to everyone who told us what broke, and special thanks to those who sent the fix along with it.
+
+If something looks off, [open an issue](https://github.com/argon-chat/skathi/issues). Happy building!
