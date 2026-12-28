@@ -42,7 +42,7 @@ pub(crate) struct Device {
     pub(super) adapter: IDXGIAdapter1,
     pub(super) software: bool,
     pub(super) active_adapter: ActiveGpuAdapter,
-    pub(super) dxgi_factory: IDXGIFactory6,
+    pub(super) dxgi_factory: IDXGIFactory4,
     video: Mutex<Weak<super::video::VideoBridge>>,
     retirement: Arc<Retirement>,
     pub(super) srv_descriptor_stride: u32,
@@ -96,7 +96,7 @@ impl Drop for Event {
 
 impl Device {
     pub(super) fn new() -> Result<Arc<Self>> {
-        let dxgi_factory: IDXGIFactory6 =
+        let dxgi_factory: IDXGIFactory4 =
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
         let (candidate, device, active) = super::adapter::create_device(&dxgi_factory)?;
         Self::from_native(device, candidate, active, dxgi_factory)
@@ -106,7 +106,7 @@ impl Device {
         device: ID3D12Device,
         candidate: super::adapter::Candidate<IDXGIAdapter1>,
         active_adapter: ActiveGpuAdapter,
-        dxgi_factory: IDXGIFactory6,
+        dxgi_factory: IDXGIFactory4,
     ) -> Result<Arc<Self>> {
         let queue: ID3D12CommandQueue = unsafe {
             device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {

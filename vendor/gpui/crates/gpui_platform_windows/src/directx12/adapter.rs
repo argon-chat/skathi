@@ -107,7 +107,7 @@ fn unpack(luid: u64) -> LUID {
     }
 }
 
-fn enumerate(factory: &IDXGIFactory6) -> Result<Vec<Candidate<IDXGIAdapter1>>> {
+fn enumerate(factory: &IDXGIFactory4) -> Result<Vec<Candidate<IDXGIAdapter1>>> {
     let mut found = Vec::new();
     for index in 0.. {
         let adapter = match unsafe { factory.EnumAdapters1(index) } {
@@ -122,13 +122,17 @@ fn enumerate(factory: &IDXGIFactory6) -> Result<Vec<Candidate<IDXGIAdapter1>>> {
 }
 
 /// The adapters' LUIDs, best first, when `choice` is about power.
-fn power_order(factory: &IDXGIFactory6, choice: &GpuChoice) -> Vec<u64> {
+fn power_order(factory: &IDXGIFactory4, choice: &GpuChoice) -> Vec<u64> {
     let preference = match choice {
         GpuChoice::Preference(GpuPreference::LowPower) => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
         GpuChoice::Preference(GpuPreference::HighPerformance) => {
             DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
         }
         _ => return Vec::new(),
+    };
+    // Windows 10 has it since version 1803.
+    let Ok(factory) = factory.cast::<IDXGIFactory6>() else {
+        return Vec::new();
     };
     (0..)
         .map_while(|index| unsafe {
@@ -263,7 +267,7 @@ fn select<A, D>(
 
 /// A new device on the adapter [`gpu_choice`] asks for, or else on another one.
 pub(super) fn create_device(
-    factory: &IDXGIFactory6,
+    factory: &IDXGIFactory4,
 ) -> Result<(Candidate<IDXGIAdapter1>, ID3D12Device, ActiveGpuAdapter)> {
     let choice = gpu_choice();
     let candidates = enumerate(factory)?;
@@ -403,7 +407,7 @@ fn is_integrated(dxcore: &IDXCoreAdapterFactory, luid: u64) -> Option<bool> {
 
 /// The adapters of this machine, in the order the renderer tries them by default. It makes no device.
 pub fn gpu_adapters() -> Result<Vec<GpuAdapter>> {
-    let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
     let mut adapters: Vec<_> = enumerate(&factory)?.into_iter().map(|c| c.info).collect();
     classify(&mut adapters);
     Ok(adapters)

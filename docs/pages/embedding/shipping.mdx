@@ -256,6 +256,7 @@ On Linux, frames for `<sk-surface>` are CPU BGRA; on macOS they can be Metal tex
 
 - The payload was built by the `sk` of the crate's version (`sk payload info --workload`).
 - `cargo build --release` with `prod`; the exe starts with no `SK_*` variables set.
+- Your installer asks for the [system your build needs](/guides/system-requirements/#embedded-apps): the Windows or macOS version, the glibc and the CPU.
 - The profile path is where your program keeps its data, and `storage_encrypted` is what you want.
 - On Windows, the manifest keeps Common Controls 6, and the exe was linked with the crate's link arguments.
 - On macOS, `run_on_main_thread`; on Linux, `desktop_id` matches your desktop entry.

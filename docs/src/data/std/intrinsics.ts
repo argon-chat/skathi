@@ -448,7 +448,7 @@ values.reduce((sum, value) => sum + value, 0); // 2`,
     notes: [
       "`Cpu.arch` is the process architecture, as in [`os.arch`](/std/os/). Under emulation the physical machine can have a different architecture.",
       'Each read of `Cpu.features` returns a fresh snapshot. To check a single feature, use `Cpu.supports("avx2")` or `Avx2.isSupported`. Both give the same answer for the life of the process.',
-      "The official Windows and Linux x64 hosts [require x86-64-v3](/guides/packaging/#cpu-requirements), which includes AVX2 and FMA. Check capabilities when targeting multiple architectures or custom hosts.",
+      "The official Windows and Linux x64 hosts [require x86-64-v3](/guides/system-requirements/#cpu-requirements), which includes AVX2 and FMA. Check capabilities when targeting multiple architectures or custom hosts.",
     ],
     edgeCases: ["`Cpu.supports()` returns false for an unknown feature name and throws `TypeError` for a non-string."],
     examples: [

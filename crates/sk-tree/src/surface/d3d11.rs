@@ -109,7 +109,13 @@ fn current() -> Result<Arc<Gpu>, Option<SurfaceError>> {
     }
     let lease = crate::video_device::renderer_device()
         .map_err(SurfaceError::NoDevice)?
-        .ok_or_else(|| SurfaceError::NoDevice("no window has drawn yet".into()))?;
+        .ok_or_else(|| {
+            SurfaceError::NoDevice(
+                "no window has drawn yet, or Windows is older than Windows 10 version 2004, which a \
+                 Direct3D 11 surface needs"
+                    .into(),
+            )
+        })?;
     let mut cached = lock(&GPU);
     if let Some(gpu) = cached.as_ref().filter(|g| g.generation == lease.generation) {
         if unsafe { gpu.device.GetDeviceRemovedReason() }.is_err() {

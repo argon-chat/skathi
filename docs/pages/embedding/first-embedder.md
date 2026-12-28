@@ -27,11 +27,7 @@ notes/
 
 bun builds the app; the Rust side does not need it.
 
-### Windows system requirements
-
-Hardware rendering requires a graphics adapter with a Direct3D 12 driver (WDDM 2.0 or later) and feature level `11_0` or higher. If no adapter can create a Direct3D 12 device at startup, Skathi tries WARP, the Windows software renderer. WARP runs on the CPU and can be slower. If WARP also fails, the app asks the user to update the graphics driver and exits.
-
-If you [present GPU frames](/embedding/gpu-frames/) from another device, create it on the renderer's adapter. A hardware decoder's textures may be unavailable to WARP.
+These are for the machine you build on. What your users' machines need, and how your own build changes it, is in [System requirements](/guides/system-requirements/#embedded-apps).
 
 ## 1. The app
 
