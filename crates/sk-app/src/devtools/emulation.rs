@@ -89,9 +89,9 @@ pub(super) fn command(
     }
     if args
         .frame
-        .is_some_and(|frame| !(0. ..=1000.).contains(&frame))
+        .is_some_and(|frame| frame != 0. && !(1. ..=1000.).contains(&frame))
     {
-        return Err("frame takes 0 to 1000 ms".into());
+        return Err("frame takes 1 to 1000 ms, or 0 to follow the clock".into());
     }
     let resize = match (args.width, args.height) {
         (Some(w), Some(h)) if w == 0. && h == 0. => Some(None),
@@ -114,11 +114,6 @@ pub(super) fn command(
     if let Some(cpu) = args.cpu {
         CPU.store((cpu * 100.).round() as u32, Ordering::Relaxed);
         hold(Held::Cpu, (cpu != 1.).then_some(connection));
-    }
-    if let Some(frame) = args.frame {
-        let frame = (frame != 0.).then_some(frame);
-        step_frames(frame);
-        hold(Held::Frame, frame.map(|_| connection));
     }
     if let Some(feature) = args.feature.as_deref() {
         let value = args.value.as_deref().unwrap_or("system");
@@ -158,6 +153,11 @@ pub(super) fn command(
     if let Some(dpr) = dpr {
         set_dpr(host, dpr)?;
         hold(Held::Ratio, dpr.map(|_| connection));
+    }
+    if let Some(frame) = args.frame {
+        let frame = (frame != 0.).then_some(frame);
+        step_frames(frame);
+        hold(Held::Frame, frame.map(|_| connection));
     }
     Ok(snapshot(host))
 }

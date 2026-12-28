@@ -28,7 +28,7 @@ type Sample = Record<string, Box>;
  */
 async function film(host: SkApp, change: string, ids: string[], ms: number, when = "true"): Promise<Sample[]> {
   return host.eval(
-    `new Promise((done) => {
+    `new Promise((done, fail) => {
     const box = (id) => {
       const r = document.getElementById(id).getBoundingClientRect();
       return { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -38,9 +38,11 @@ async function film(host: SkApp, change: string, ids: string[], ms: number, when
     shoot();
     let left = ${Math.ceil(ms / STEP)};
     ${change};
+    const began = performance.now();
     const step = () => {
       shoot();
       if (${when}) left--;
+      else if (performance.now() - began > 10_000) return fail(new Error(${JSON.stringify(`never: ${when}`)}));
       if (left > 0) requestAnimationFrame(step);
       else done(samples);
     };

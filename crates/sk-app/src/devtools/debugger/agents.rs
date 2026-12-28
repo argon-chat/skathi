@@ -180,7 +180,7 @@ fn serve() {
                 let call = Evaluation::new(reply.clone(), caller.generation);
                 // SAFETY: the context of this thread.
                 running(&reply, "eval", || unsafe {
-                    call.run(g, js, settle == Some(true))
+                    call.run(g, js, None, settle == Some(true))
                 })
             }
             Ok(_) => reply.send(refusal(0)),

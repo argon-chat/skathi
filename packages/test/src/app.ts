@@ -287,7 +287,7 @@ export class SkApp {
    */
   async eval(js: string, options: { await?: boolean; timeoutMs?: number } = {}): Promise<any> {
     const data = await this.send("eval", { js, ...(options.await ? { await: true } : {}) }, options.timeoutMs);
-    if (data?.exception) {
+    if (typeof data?.exception === "string") {
       const e = new Error(`app.eval threw: ${data.exception}`);
       e.stack = `${e.message}\n${data.stack ?? ""}`;
       throw e;

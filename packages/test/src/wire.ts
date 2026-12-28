@@ -137,15 +137,14 @@ export class Wire {
     const id = args.id ?? `r${++this.#sent}`;
     const reply = await new Promise<Reply>((resolve, reject) => {
       const timer = setTimeout(() => {
+        const cause = args.await
+          ? `the promise did not settle within ${ms}ms`
+          : `no reply within ${ms}ms — the host's frame pump may be wedged, or the window is ` +
+            `mid-drag (gpui runs a modal loop there)`;
+        // A late reply must not answer the next command with this id.
+        if (args.id !== undefined) return this.#drop(new Error(cause));
         this.#forget(waiter);
-        reject(
-          new Error(
-            args.await
-              ? `${label}: the promise did not settle within ${ms}ms`
-              : `${label}: no reply within ${ms}ms — the host's frame pump may be wedged, or the window is ` +
-                  `mid-drag (gpui runs a modal loop there)`,
-          ),
-        );
+        reject(new Error(`${label}: ${cause}`));
       }, ms);
       const waiter: Waiter = { id, resolve, reject, timer, label };
       this.#waiters.push(waiter);

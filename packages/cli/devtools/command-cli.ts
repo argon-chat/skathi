@@ -1182,12 +1182,13 @@ export const cli = {
   emulate: {
     description:
       "While this connection lasts: a window size, a device pixel ratio, a slower main thread (CPU " +
-      "throttling) and media features such as prefers-color-scheme and prefers-reduced-motion. All of " +
+      "throttling), animations that move on by a fixed time per frame and media features such as prefers-color-scheme and prefers-reduced-motion. All of " +
       "it is undone when the connection closes, or with --reset; `sk ctl` stays connected with --hold.",
     usage: [
       "  emulate --width 390 --height 844 --hold    resize the content until Ctrl+C",
       "  emulate --dpr 2                     render at two device pixels per CSS px (0: the display's)",
       "  emulate --cpu 4                     main-thread work 4x slower",
+      "  emulate --frame 20 --hold           every frame moves CSS animations on by 20 ms",
       "  emulate --feature prefers-color-scheme --value dark",
       "  emulate --reset                     undo all of it",
     ],
@@ -1197,6 +1198,7 @@ export const cli = {
         height: numberFlag(flags.height, "--height"),
         dpr: numberFlag(flags.dpr, "--dpr"),
         cpu: numberFlag(flags.cpu, "--cpu"),
+        frame: numberFlag(flags.frame, "--frame"),
         feature: stringFlag(flags.feature),
         value: stringFlag(flags.value),
         reset: flags.reset === true ? true : undefined,

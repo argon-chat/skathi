@@ -15,18 +15,25 @@ pub(super) fn evaluate(
     source: &str,
     selected: Option<f64>,
 ) -> Result<String, String> {
-    with_selected(context, selected, |context| {
-        context.eval_named(source, "sk://devtools-eval.js")
-    })
+    with_selected(context, selected, |context| run(context, source))
 }
 
-/// Answers `call` when what `source` makes settles, or with an error if that is collected first.
-pub(super) fn settle(
+fn run(context: &Context, source: &str) -> crate::js::Result<Value> {
+    context.eval_named(source, "sk://devtools-eval.js")
+}
+
+/// Answers `call` with what `source` makes. With `settle` that waits until it settles, and is an
+/// error if it is collected first.
+pub(super) fn answer(
     context: &Context,
     source: &str,
     selected: Option<f64>,
+    settle: bool,
     call: super::Evaluation,
 ) {
+    if !settle {
+        return call.finish(evaluate(context, source, selected));
+    }
     let call = Arc::new(Mutex::new(Some(call)));
     let mut waits = false;
     let result = with_selected(context, selected, |context| {
@@ -42,7 +49,7 @@ pub(super) fn settle(
             })
         };
         let (fulfilled, rejected) = (on(false), on(true));
-        let made = js.keep(context.eval_named(source, "sk://devtools-eval.js")?);
+        let made = js.keep(run(context, source)?);
         // SAFETY: the values are of this context and rooted by `js`.
         unsafe {
             redjs::glue::rjs_promise_chain(context.raw(), made.0, fulfilled.0, rejected.0);

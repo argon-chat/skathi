@@ -807,7 +807,7 @@ pub(crate) fn tick(window: &mut Window, app: &mut App) {
     }
     let here = windows::key(window);
     let primary = windows::is_primary(here);
-    let now = crate::motion_clock::now();
+    let now = Instant::now();
     let woken = std::mem::take(&mut *WOKEN.lock().unwrap_or_else(PoisonError::into_inner));
     let elsewhere = INSTANCES.with_borrow_mut(|all| {
         let mut elsewhere = false;
@@ -866,7 +866,7 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
     let tokens = with(id, |i| {
         tree::read_tree(|t| match i.kept.looks.states_stand(t) {
             true => Vec::new(),
-            false => i.kept.follow(t, now),
+            false => i.kept.follow(t, crate::motion_clock::now()),
         })
     });
     if let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) {

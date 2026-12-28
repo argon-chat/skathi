@@ -78,13 +78,12 @@ impl Evaluation {
     }
     /// # Safety
     /// `g` is a live context of this thread.
-    pub unsafe fn run(self, g: *mut c_void, js: String, settle: bool) {
-        let context = unsafe { Context::from_raw(g) };
-        if !self.live() {
-        } else if settle {
-            eval::settle(&context, &js, None, self);
-        } else {
-            self.finish(eval::evaluate(&context, &js, None));
+    pub unsafe fn run(self, g: *mut c_void, js: String, node: Option<f64>, settle: bool) {
+        if self.live() {
+            if let Some(reply) = self.reply.as_ref().filter(|_| settle) {
+                reply.open_ended();
+            }
+            eval::answer(&unsafe { Context::from_raw(g) }, &js, node, settle, self);
         }
     }
     fn live(&self) -> bool {
@@ -131,7 +130,7 @@ pub(super) fn evaluate(
         "worker" => {
             if let Some(owner) = worker(&source) {
                 // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
-                messaging::run_on(owner, move |g| unsafe { call.run(g, js, settle) });
+                messaging::run_on(owner, move |g| unsafe { call.run(g, js, None, settle) });
             }
         }
         "isolate" => isolator::inspect(id, js, call),

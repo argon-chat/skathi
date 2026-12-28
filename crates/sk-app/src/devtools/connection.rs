@@ -13,7 +13,7 @@ pub(super) struct Destination(Arc<Output>, Tag, Arc<HandedOver>);
 /// of the result.
 type HandedOver = OnceLock<(String, u64, &'static str)>;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Tag {
     Id(String),
     Ordered(u64),
@@ -31,6 +31,10 @@ impl Destination {
             }
             None => self.reply(text),
         }
+    }
+    /// The answer may take as long as it likes: the connection does not count as stalled for it.
+    pub fn open_ended(&self) {
+        self.0.queue.lock().unwrap().open_ended.push(self.1.clone());
     }
     fn reply(&self, text: String) {
         self.0.queue.lock().unwrap().reply(&self.1, text);
@@ -58,12 +62,15 @@ struct Queue {
     next: u64,
     events: VecDeque<String>,
     outstanding: usize,
+    /// Of the outstanding, those that wait for the app: [`Destination::open_ended`].
+    open_ended: Vec<Tag>,
     eof: bool,
     failed: bool,
 }
 
 impl Queue {
     fn reply(&mut self, tag: &Tag, mut text: String) {
+        self.open_ended.retain(|open| open != tag);
         match tag {
             Tag::Id(id) => {
                 text.insert_str(1, &format!("\"id\":{id},"));
@@ -120,7 +127,8 @@ impl Output {
             } else {
                 let (next, timeout) = self.changed.wait_timeout(q, REPLY_TIMEOUT).unwrap();
                 q = next;
-                if timeout.timed_out() && q.outstanding != 0 && q.ready.is_empty() {
+                let open = if q.eof { 0 } else { q.open_ended.len() };
+                if timeout.timed_out() && q.outstanding > open && q.ready.is_empty() {
                     break;
                 }
                 continue;

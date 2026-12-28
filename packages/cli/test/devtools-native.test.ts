@@ -6,7 +6,7 @@ const root = resolve(import.meta.dir, "../../..");
 const allowed = new Map([
   ["crates/sk-app/src/devtools/eval.rs", 'context.eval_named(source, "sk://devtools-eval.js")'],
   ["crates/sk-app/src/devtools/mod.rs", "eval::evaluate(runtime.ctx(), src, node)"],
-  ["crates/sk-app/src/devtools/sources.rs", "eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None)"],
+  ["crates/sk-app/src/devtools/sources.rs", "eval::answer(&unsafe { Context::from_raw(g) }, &js, node, settle, self)"],
   [
     "crates/sk-app/src/stdlib/isolator/mod.rs",
     '.eval_named(include_str!("../../isolate.prelude.js"),"sk://isolate.prelude.js",)',
@@ -32,7 +32,7 @@ test("only the user's REPL input may enter the inspector's source evaluator", ()
     if (call && production.includes(call)) seen.add(file);
     const rest = call ? production.replace(call, "") : production;
     const forbidden =
-      /(?:\.\s*eval(?:_named)?|eval::evaluate|Function|\b(?:redjs|rjs)_eval\w*|include_str!)\s*\(|"Function"/g;
+      /(?:\.\s*eval(?:_named)?|eval::(?:evaluate|answer)|Function|\b(?:redjs|rjs)_eval\w*|include_str!)\s*\(|"Function"/g;
     for (const match of rest.matchAll(forbidden)) violations.push(file + " " + match[0]);
   }
   expect(violations).toEqual([]);

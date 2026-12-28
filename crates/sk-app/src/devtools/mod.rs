@@ -1205,7 +1205,10 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
             None => err("eval needs `js`"),
             Some(js) if a.settle == Some(true) => {
                 let call = Evaluation::new(reply.clone(), generation);
-                JsRuntime::with(|runtime| eval::settle(runtime.ctx(), &js, a.node, call));
+                // SAFETY: the context of this thread.
+                JsRuntime::with(|runtime| unsafe {
+                    call.run(runtime.ctx().raw(), js, a.node, true)
+                });
                 show_changes(host);
                 return Outcome::Background;
             }

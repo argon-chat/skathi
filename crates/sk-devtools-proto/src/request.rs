@@ -398,7 +398,7 @@ commands! {
         source: String => "source", "main, worker:<id> or isolate:<id>", false;
         js: String => "js", "JavaScript source", true;
         node: f64 => "node", NODE, false;
-        settle: bool => "await", "answer when the promise the source makes settles, with what it settles to; isolates always do", false;
+        settle: bool => "await", "answer when the promise the source makes settles, with what it settles to; isolates always do. `$0` is the node only until the source first waits", false;
     }
     Sources("sources", Read, true) -> Vec<String> {}
     Debug("debug", Read, true) -> debug::Reply {
@@ -588,7 +588,7 @@ commands! {
         height: f64 => "height", "and height", false;
         dpr: f64 => "dpr", "render the window at this device pixel ratio, 0.25 to 5; 0 goes back to the display's", false;
         cpu: f64 => "cpu", "slow the app's main-thread work by this factor: 1 (off), 2, 4 or 6", false;
-        frame: f64 => "frame", "move CSS animations and transitions on by this many ms in every frame, however long it takes: up to 1000; 0 follows the clock", false;
+        frame: f64 => "frame", "move CSS animations and transitions on by this many ms in every frame, however long it takes: 1 to 1000; 0 follows the clock", false;
         feature: String => "feature", "a media feature to override until the connection closes: prefers-color-scheme, prefers-reduced-motion or any `media` takes", false;
         value: String => "value", "its keyword, or system", false;
         reset: bool => "reset", "undo every emulation", false;

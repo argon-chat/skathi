@@ -377,6 +377,7 @@ pub(crate) fn tick(window: &mut Window) -> bool {
     }
     sync_root_prop();
     let now = Instant::now();
+    let drawn_at = crate::motion_clock::now();
     let Some(phase) = ACTIVE.with(|a| a.borrow().as_ref().map(|t| t.phase)) else {
         return false;
     };
@@ -415,7 +416,7 @@ pub(crate) fn tick(window: &mut Window) -> bool {
         Phase::NewCaptured => {
             setup(window);
             note_new_geometry(window);
-            restyle(now);
+            restyle(drawn_at);
             ACTIVE.with(|a| {
                 if let Some(t) = a.borrow_mut().as_mut() {
                     t.phase = Phase::Animate;
@@ -426,12 +427,12 @@ pub(crate) fn tick(window: &mut Window) -> bool {
         }
         Phase::Animate => {
             note_new_geometry(window);
-            restyle(now);
+            restyle(drawn_at);
             let done = ACTIVE.with(|a| {
                 a.borrow().as_ref().is_some_and(|t| {
-                    tree::animations_finished(PSEUDO_BASE, now)
+                    tree::animations_finished(PSEUDO_BASE, drawn_at)
                         && (0..t.groups.len()).all(|g| {
-                            (0..4).all(|k| tree::animations_finished(pseudo_id(g, k), now))
+                            (0..4).all(|k| tree::animations_finished(pseudo_id(g, k), drawn_at))
                         })
                 })
             });
@@ -848,7 +849,7 @@ fn image(
 /// What the window shows over the document while a transition runs: the old state frozen until
 /// the pseudo-elements exist, then those. It takes every pointer event.
 pub fn build_overlay() -> Option<AnyElement> {
-    let now = Instant::now();
+    let now = crate::motion_clock::now();
     let phase = ACTIVE.with(|a| a.borrow().as_ref().map(|t| t.phase))?;
     let root = div()
         .id("sk-view-transition")
