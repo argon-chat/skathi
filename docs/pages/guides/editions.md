@@ -108,7 +108,7 @@ The iot edition has no dialogs, and a device often has no one in front of it to 
 | desktop | Windows x64, macOS arm64, Linux x64 and arm64 | Apache-2.0 or MIT           |
 | iot     | Linux x64 and arm64, under Wayland            | Business Source License 1.1 |
 
-The iot host for arm64 is built for boards such as those with an RK3576-class SoC: ARMv8.0-A with NEON and a GPU with a Vulkan 1.1 driver. The x64 host is there to develop and test on a PC. Both need the same CPU and glibc as the desktop Linux hosts: [CPU requirements](/guides/packaging/#cpu-requirements).
+The iot host for arm64 is built for boards such as those with an RK3576-class SoC: ARMv8.0-A with NEON and a GPU with a Vulkan 1.1 driver. The x64 host is there to develop and test on a PC. Both need the same CPU and glibc as the desktop Linux hosts: [CPU requirements](/guides/system-requirements/#cpu-requirements).
 
 ## The licence of the iot edition
 

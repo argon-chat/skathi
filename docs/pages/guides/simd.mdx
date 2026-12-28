@@ -266,7 +266,7 @@ else Simd.addI32(counters, counters, ones);
 - **Each set knows its width.** `vectorBytes`, `lanesF32`, `lanesF64`, `lanesI32` and `lanesU8`.
 - **The check can vanish.** `sk build` folds `Avx2.isSupported` or `Cpu.supports("avx2")` to a constant when the target host guarantees the answer, and the dead branch goes with it.
 
-The official Windows and Linux x64 hosts [require x86-64-v3](/guides/packaging/#cpu-requirements), so AVX2 and FMA are always there. Checks matter for other architectures and for custom hosts.
+The official Windows and Linux x64 hosts [require x86-64-v3](/guides/system-requirements/#cpu-requirements), so AVX2 and FMA are always there. Checks matter for other architectures and for custom hosts.
 
 [`Cpu`](/std/cpu/) reports what the process has:
 

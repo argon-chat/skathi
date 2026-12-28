@@ -130,11 +130,13 @@ dotnet publish -c Release -r win-x64 -p:PublishAot=true -o output/aot
 
 Rebuild a changed UI with `bun run sk publish . --payload-only` from `app` and set `-p:SkathiPayload=app/dist/release/.sk/app.skpk` on publish. Distribute the complete publish directory. For a development publish add `-p:SkathiPublishDevEngine=true`.
 
-| Runtime package suffix     | Desktop requirements                                | NativeAOT build tools                              |
-| -------------------------- | --------------------------------------------------- | -------------------------------------------------- |
-| `win-x64`                  | Windows x64                                         | Visual Studio C++ desktop workload and Windows SDK |
-| `linux-x64`, `linux-arm64` | glibc 2.35 or later, a graphical session and Vulkan | Clang and zlib development headers                 |
-| `osx-arm64`                | Apple silicon, AppKit main thread                   | Xcode command line tools                           |
+| Runtime package suffix     | Desktop requirements                                   | NativeAOT build tools                              |
+| -------------------------- | ------------------------------------------------------ | -------------------------------------------------- |
+| `win-x64`                  | Windows 10 version 1809 or later                       | Visual Studio C++ desktop workload and Windows SDK |
+| `linux-x64`, `linux-arm64` | glibc 2.35 or later, a graphical session and Vulkan    | Clang and zlib development headers                 |
+| `osx-arm64`                | macOS 13 or later on Apple silicon, AppKit main thread | Xcode command line tools                           |
+
+The x64 packages need an x86-64-v3 CPU: [System requirements](/guides/system-requirements/#embedded-apps).
 
 Use the native RID for each build. Linux kits link position-independent JavaScriptCore and WTF objects from the pinned WebKit archive. The release tooling verifies that both libraries load into .NET. The package tests run the same UI with the framework-dependent apphost and NativeAOT for each RID.
 
