@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use windows::{
+    Win32::Foundation::E_NOINTERFACE,
     Win32::Graphics::{
         Direct3D::D3D_FEATURE_LEVEL_11_0,
         Direct3D11::{
@@ -50,12 +51,25 @@ pub fn renderer_d3d11_device() -> (*mut std::ffi::c_void, u64) {
     (pointer, generation)
 }
 
-/// Called by the video backend when it actually needs a decoder device.
+/// Called by the video backend when it actually needs a decoder device. `None` leaves it to a device of its
+/// own, from which frames are copied through memory.
 pub fn ensure_renderer_d3d11_device() -> Result<Option<RendererD3D11Handle>> {
     let Some((native, generation)) = current() else {
         return Ok(None);
     };
-    let bridge = native.video_bridge()?;
+    let bridge = match native.video_bridge() {
+        Ok(bridge) => bridge,
+        // Windows 10 hands resources over from D3D11On12 since version 2004.
+        Err(error)
+            if error
+                .downcast_ref::<windows::core::Error>()
+                .is_some_and(|error| error.code() == E_NOINTERFACE) =>
+        {
+            log::warn!("{error:#}; video frames are copied through memory");
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     Ok(Some(RendererD3D11Handle {
         device: bridge.device.as_raw(),
         generation,

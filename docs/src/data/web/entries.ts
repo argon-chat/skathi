@@ -1647,6 +1647,7 @@ const systemIntegration = section("System integration", [
     ],
     limitations: [
       "No conditional mediation (autofill).",
+      "Needs Windows 10 version 1903 or later. On an earlier one `create()` and `get()` reject with `NotSupportedError` and `isUserVerifyingPlatformAuthenticatorAvailable()` resolves `false`.",
       "A web page's relying party ID defaults to its own domain. An app has no web origin, so it names the relying party itself: `rp.id` in `create()`, `rpId` in `get()`.",
       "On macOS the system serves a relying party only to an app associated with its domain: the app must be signed with a provisioning profile that grants the Associated Domains entitlement `webcredentials:<rpId>`, and `https://<rpId>/.well-known/apple-app-site-association` must list the app under `webcredentials`.",
       "On macOS, without that association, `create()` and `get()` reject with `NotAllowedError` and `isUserVerifyingPlatformAuthenticatorAvailable()` resolves `false`.",

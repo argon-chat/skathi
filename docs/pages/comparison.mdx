@@ -133,7 +133,7 @@ Skathi's figures come from a native module with a borrowed `&[u8]` argument. Cop
 | UI code                                 | Vue 3 or Svelte 5, with TypeScript                                             | **Any web framework**                                          | Any web framework, on three engines              |
 | Native GPU content inside the UI        | ✓ [`<sk-surface>`](/embedding/native-frames/); CPU frames on Linux<sup>9</sup> | Partial, experimental<sup>10</sup>                             | ✗ Only behind or beside a transparent WebView    |
 | More windows                            | **✓ [Pop-outs](/guides/pop-out-windows/) share one realm and its state**       | A renderer process per window, state over IPC                  | A WebView per window, events through Rust        |
-| Desktop OSes                            | Windows x64, macOS on Apple silicon, Linux x64                                 | Windows 10 and later, macOS 13 and later, Linux; x64 and arm64 | Windows, macOS, Linux                            |
+| Desktop OSes                            | Windows 10 1809 and later (x64), macOS on Apple silicon, Linux x64             | Windows 10 and later, macOS 13 and later, Linux; x64 and arm64 | Windows, macOS, Linux                            |
 
 </div>
 

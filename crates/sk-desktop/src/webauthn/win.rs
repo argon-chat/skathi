@@ -1,21 +1,81 @@
 //! webauthn.dll: Windows Hello, security keys and phones over hybrid. It signs the client data it is
-//! given.
+//! given. Loaded on the first use: it came with Windows 10 1903, and an import of it would keep the whole
+//! app from starting on an older one.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use serde_json::{json, Value};
-use windows::core::{GUID, HRESULT, PCWSTR};
+use windows::core::{s, w, BOOL, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Networking::WindowsWebServices::*;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 use super::{cose_alg, cose_public_key};
 use crate::Fail;
 
 static CANCEL: Mutex<Option<HashMap<u32, GUID>>> = Mutex::new(None);
+
+struct Api {
+    version: unsafe extern "system" fn() -> u32,
+    platform_available: unsafe extern "system" fn(*mut BOOL) -> HRESULT,
+    make: unsafe extern "system" fn(
+        HWND,
+        *const WEBAUTHN_RP_ENTITY_INFORMATION,
+        *const WEBAUTHN_USER_ENTITY_INFORMATION,
+        *const WEBAUTHN_COSE_CREDENTIAL_PARAMETERS,
+        *const WEBAUTHN_CLIENT_DATA,
+        *const WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS,
+        *mut *mut WEBAUTHN_CREDENTIAL_ATTESTATION,
+    ) -> HRESULT,
+    free_attestation: unsafe extern "system" fn(*const WEBAUTHN_CREDENTIAL_ATTESTATION),
+    get: unsafe extern "system" fn(
+        HWND,
+        PCWSTR,
+        *const WEBAUTHN_CLIENT_DATA,
+        *const WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS,
+        *mut *mut WEBAUTHN_ASSERTION,
+    ) -> HRESULT,
+    free_assertion: unsafe extern "system" fn(*const WEBAUTHN_ASSERTION),
+    cancellation_id: unsafe extern "system" fn(*mut GUID) -> HRESULT,
+    cancel: unsafe extern "system" fn(*const GUID) -> HRESULT,
+    error_name: unsafe extern "system" fn(HRESULT) -> PCWSTR,
+}
+
+fn api() -> Result<&'static Api, Fail> {
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    // SAFETY: the exports have the signatures webauthn.h gives them, and the library stays loaded.
+    let api = API.get_or_init(|| unsafe {
+        let lib = LoadLibraryExW(w!("webauthn.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        macro_rules! export {
+            ($name:literal) => {
+                std::mem::transmute(GetProcAddress(lib, s!($name))?)
+            };
+        }
+        Some(Api {
+            version: export!("WebAuthNGetApiVersionNumber"),
+            platform_available: export!("WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable"),
+            make: export!("WebAuthNAuthenticatorMakeCredential"),
+            free_attestation: export!("WebAuthNFreeCredentialAttestation"),
+            get: export!("WebAuthNAuthenticatorGetAssertion"),
+            free_assertion: export!("WebAuthNFreeAssertion"),
+            cancellation_id: export!("WebAuthNGetCancellationId"),
+            cancel: export!("WebAuthNCancelCurrentOperation"),
+            error_name: export!("WebAuthNGetErrorName"),
+        })
+    });
+    api.as_ref().ok_or_else(|| {
+        Fail::new(
+            "NotSupportedError",
+            "Passkeys need Windows 10 version 1903 or later.",
+        )
+    })
+}
 
 struct Wide(Vec<u16>);
 
@@ -40,11 +100,6 @@ fn b64(p: *const u8, n: u32) -> String {
     }
     // SAFETY: webauthn.dll hands out `n` readable bytes at `p`.
     B64.encode(unsafe { std::slice::from_raw_parts(p, n as usize) })
-}
-
-fn api_version() -> u32 {
-    // SAFETY: no arguments; present on every Windows 10 1903+.
-    unsafe { WebAuthNGetApiVersionNumber() }
 }
 
 fn transports_of(mask: u32) -> Vec<&'static str> {
@@ -126,10 +181,9 @@ fn cred_list(v: &Value) -> Box<CredList> {
     })
 }
 
-fn failure(e: windows::core::Error) -> Fail {
-    let hr: HRESULT = e.code();
+fn failure(api: &Api, hr: HRESULT) -> Fail {
     // SAFETY: returns a static string for any HRESULT.
-    let name = unsafe { WebAuthNGetErrorName(hr).to_string() }.unwrap_or_default();
+    let name = unsafe { (api.error_name)(hr).to_string() }.unwrap_or_default();
     let name: &'static str = match name.as_str() {
         "InvalidStateError" => "InvalidStateError",
         "ConstraintError" => "ConstraintError",
@@ -140,14 +194,15 @@ fn failure(e: windows::core::Error) -> Fail {
     let message = match name {
         "NotAllowedError" => "The operation either timed out or was not allowed.".to_string(),
         "InvalidStateError" => "The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.".to_string(),
-        _ => e.message(),
+        _ => hr.message(),
     };
     Fail::new(name, message).os(hr.0)
 }
 
-fn cancellation(token: u32) -> Option<GUID> {
-    // SAFETY: no arguments.
-    let id = unsafe { WebAuthNGetCancellationId() }.ok()?;
+fn cancellation(api: &Api, token: u32) -> Option<GUID> {
+    let mut id = GUID::zeroed();
+    // SAFETY: `id` is writable.
+    unsafe { (api.cancellation_id)(&mut id) }.ok().ok()?;
     CANCEL
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -168,15 +223,17 @@ pub fn cancel(token: u32) {
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .and_then(|m| m.get(&token).copied());
-    if let Some(id) = id {
+    if let (Some(id), Ok(api)) = (id, api()) {
         // SAFETY: `id` came from WebAuthNGetCancellationId.
-        let _ = unsafe { WebAuthNCancelCurrentOperation(&id) };
+        let _ = unsafe { (api.cancel)(&id) };
     }
 }
 
 pub fn available() -> bool {
-    // SAFETY: no arguments.
-    unsafe { WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable() }.is_ok_and(|b| b.as_bool())
+    let mut available = BOOL(0);
+    // SAFETY: `available` is writable.
+    api().is_ok_and(|api| unsafe { (api.platform_available)(&mut available) }.is_ok())
+        && available.as_bool()
 }
 
 fn spawn(
@@ -201,17 +258,19 @@ fn spawn(
 
 /// `navigator.credentials.create`: the token settled with the attestation.
 pub fn start_create(hwnd: isize, req: Value) -> Result<u32, Fail> {
+    let api = api()?;
     let token = crate::next_token();
-    spawn(token, move || create(hwnd, token, &req))
+    spawn(token, move || create(api, hwnd, token, &req))
 }
 
 /// `navigator.credentials.get`: the token settled with the assertion.
 pub fn start_get(hwnd: isize, req: Value) -> Result<u32, Fail> {
+    let api = api()?;
     let token = crate::next_token();
-    spawn(token, move || get(hwnd, token, &req))
+    spawn(token, move || get(api, hwnd, token, &req))
 }
 
-fn create(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
+fn create(api: &Api, hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
     let s = |k: &str| req[k].as_str().unwrap_or("");
     let (rp_id, rp_name) = (Wide::new(s("rpId")), Wide::new(s("rpName")));
     let (user_name, user_display) = (Wide::new(s("userName")), Wide::new(s("userDisplayName")));
@@ -253,11 +312,11 @@ fn create(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
         pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     };
     let mut exclude = cred_list(&req["exclude"]);
-    let mut cancel_id = cancellation(token).unwrap_or_default();
-    let api = api_version();
+    let mut cancel_id = cancellation(api, token).unwrap_or_default();
     let resident = s("residentKey");
     let mut opts = WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS {
-        dwVersion: match api {
+        // SAFETY: no arguments.
+        dwVersion: match unsafe { (api.version)() } {
             0..=2 => 3,
             3 => 4,
             4 | 5 => 5,
@@ -284,18 +343,22 @@ fn create(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
     if opts.dwVersion >= 4 {
         opts.bPreferResidentKey = (resident == "preferred").into();
     }
+    let mut att = std::ptr::null_mut();
     // SAFETY: every pointer above refers to locals that outlive this blocking call.
-    let att = unsafe {
-        WebAuthNAuthenticatorMakeCredential(
+    let made = unsafe {
+        (api.make)(
             HWND(hwnd as *mut c_void),
             &rp,
             &user,
             &cose,
             &client,
-            Some(&opts),
+            &opts,
+            &mut att,
         )
+    };
+    if made.is_err() {
+        return Err(failure(api, made));
     }
-    .map_err(failure)?;
     // SAFETY: `att` is the attestation webauthn.dll allocated, read per its version, then freed.
     unsafe {
         let a = &*att;
@@ -314,7 +377,7 @@ fn create(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
                 "residentKey": (a.dwVersion >= 4).then(|| a.bResidentKey.as_bool()),
             })
         });
-        WebAuthNFreeCredentialAttestation(Some(att));
+        (api.free_attestation)(att);
         out.map(|v| v.to_string()).ok_or_else(|| {
             Fail::new(
                 "NotSupportedError",
@@ -324,7 +387,7 @@ fn create(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
     }
 }
 
-fn get(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
+fn get(api: &Api, hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
     let rp_id = Wide::new(req["rpId"].as_str().unwrap_or(""));
     let mut client_data = req["clientDataJSON"]
         .as_str()
@@ -338,9 +401,10 @@ fn get(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
         pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     };
     let mut allow = cred_list(&req["allow"]);
-    let mut cancel_id = cancellation(token).unwrap_or_default();
+    let mut cancel_id = cancellation(api, token).unwrap_or_default();
     let opts = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
-        dwVersion: match api_version() {
+        // SAFETY: no arguments.
+        dwVersion: match unsafe { (api.version)() } {
             0..=2 => 4,
             3 => 5,
             4..=6 => 6,
@@ -352,16 +416,20 @@ fn get(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
         pAllowCredentialList: &mut allow.list,
         ..Default::default()
     };
+    let mut a = std::ptr::null_mut();
     // SAFETY: every pointer above refers to locals that outlive this blocking call.
-    let a = unsafe {
-        WebAuthNAuthenticatorGetAssertion(
+    let got = unsafe {
+        (api.get)(
             HWND(hwnd as *mut c_void),
             rp_id.ptr(),
             &client,
-            Some(&opts),
+            &opts,
+            &mut a,
         )
+    };
+    if got.is_err() {
+        return Err(failure(api, got));
     }
-    .map_err(failure)?;
     // SAFETY: `a` is the assertion webauthn.dll allocated, read per its version, then freed.
     unsafe {
         let r = &*a;
@@ -377,7 +445,7 @@ fn get(hwnd: isize, token: u32, req: &Value) -> Result<String, Fail> {
             "userHandle": (r.cbUserId > 0).then(|| b64(r.pbUserId, r.cbUserId)),
             "attachment": attachment_of(transport),
         });
-        WebAuthNFreeAssertion(a);
+        (api.free_assertion)(a);
         Ok(out.to_string())
     }
 }
@@ -394,6 +462,11 @@ mod tests {
             attachment_of(WEBAUTHN_CTAP_TRANSPORT_INTERNAL),
             json!("platform")
         );
-        assert!(api_version() >= 1);
+    }
+
+    #[test]
+    fn the_exports_are_found() {
+        let api = api().unwrap_or_else(|_| panic!("no webauthn.dll"));
+        assert!(unsafe { (api.version)() } >= 1);
     }
 }
