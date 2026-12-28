@@ -13,7 +13,7 @@ pub(super) struct Destination(Arc<Output>, Tag, Arc<HandedOver>);
 /// of the result.
 type HandedOver = OnceLock<(String, u64, &'static str)>;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Tag {
     Id(String),
     Ordered(u64),
@@ -31,6 +31,10 @@ impl Destination {
             }
             None => self.reply(text),
         }
+    }
+    /// The answer may take as long as it likes: the connection does not count as stalled for it.
+    pub fn open_ended(&self) {
+        self.0.queue.lock().unwrap().open_ended.push(self.1.clone());
     }
     fn reply(&self, text: String) {
         self.0.queue.lock().unwrap().reply(&self.1, text);
@@ -58,12 +62,27 @@ struct Queue {
     next: u64,
     events: VecDeque<String>,
     outstanding: usize,
+    /// Of the outstanding, those that wait for the app: [`Destination::open_ended`].
+    open_ended: Vec<Tag>,
     eof: bool,
     failed: bool,
 }
 
 impl Queue {
+    /// Whether a reply is owed that is neither open-ended nor held back by one before it. A full queue
+    /// owes them all, as nothing more is read until one comes.
+    fn stalled(&self) -> bool {
+        let patient = match self.eof || self.full() {
+            true => 0,
+            false => self.open_ended.len() + self.waiting.len(),
+        };
+        self.ready.is_empty() && self.outstanding > patient
+    }
+    fn full(&self) -> bool {
+        self.outstanding >= 128
+    }
     fn reply(&mut self, tag: &Tag, mut text: String) {
+        self.open_ended.retain(|open| open != tag);
         match tag {
             Tag::Id(id) => {
                 text.insert_str(1, &format!("\"id\":{id},"));
@@ -120,7 +139,7 @@ impl Output {
             } else {
                 let (next, timeout) = self.changed.wait_timeout(q, REPLY_TIMEOUT).unwrap();
                 q = next;
-                if timeout.timed_out() && q.outstanding != 0 && q.ready.is_empty() {
+                if timeout.timed_out() && q.stalled() {
                     break;
                 }
                 continue;
@@ -167,9 +186,7 @@ pub(super) fn serve(socket: TcpStream) {
             {
                 let mut q = output
                     .changed
-                    .wait_while(output.queue.lock().unwrap(), |q| {
-                        !q.failed && q.outstanding >= 128
-                    })
+                    .wait_while(output.queue.lock().unwrap(), |q| !q.failed && q.full())
                     .unwrap();
                 if q.failed {
                     break;
@@ -240,6 +257,31 @@ mod tests {
                 "second"
             ]
         );
+    }
+
+    #[test]
+    fn an_open_ended_reply_does_not_stall_what_waits_behind_it() {
+        let mut q = Queue {
+            outstanding: 2,
+            open_ended: vec![Tag::Ordered(0)],
+            ..Default::default()
+        };
+        assert!(q.stalled(), "the second is owed");
+        q.reply(&Tag::Ordered(1), "second".into());
+        assert!(!q.stalled());
+        q.eof = true;
+        assert!(q.stalled(), "nobody waits for the first");
+    }
+
+    #[test]
+    fn a_queue_full_of_open_ended_replies_stalls() {
+        let mut q = Queue::default();
+        while !q.full() {
+            assert!(!q.stalled());
+            q.open_ended.push(Tag::Id(q.outstanding.to_string()));
+            q.outstanding += 1;
+        }
+        assert!(q.stalled());
     }
 
     #[test]

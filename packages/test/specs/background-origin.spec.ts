@@ -241,7 +241,9 @@ for (const scale of WINDOWS ? [1, 1.5] : [1]) {
         document.body.appendChild(page);
         return 0;
       })()`);
-      await app.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))");
+      await app.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))", {
+        await: true,
+      });
       shot = readPng(await app.screenshot());
     };
     afterAll(() => app?.close());

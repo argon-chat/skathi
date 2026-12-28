@@ -655,7 +655,7 @@ fn make(
     let mut kept = Kept::new(id, tag);
     kept.place = place;
     kept.light = light;
-    tree::read_tree(|t| kept.follow(t, Instant::now()));
+    tree::read_tree(|t| kept.follow(t, crate::motion_clock::now()));
     let mut live = Live {
         serial: SERIAL.fetch_add(1, Ordering::Relaxed),
         window: windows::key(window),
@@ -727,7 +727,7 @@ fn follow(
                 resized,
                 !old.visible,
                 names,
-                i.kept.follow(t, Instant::now()),
+                i.kept.follow(t, crate::motion_clock::now()),
             )
         })
     });
@@ -866,7 +866,7 @@ fn tick_one(id: u32, hidden: bool, now: Instant, window: &mut Window, app: &mut 
     let tokens = with(id, |i| {
         tree::read_tree(|t| match i.kept.looks.states_stand(t) {
             true => Vec::new(),
-            false => i.kept.follow(t, now),
+            false => i.kept.follow(t, crate::motion_clock::now()),
         })
     });
     if let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) {

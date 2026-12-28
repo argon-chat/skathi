@@ -172,10 +172,16 @@ fn serve() {
                 }
             }
             Ok(Command::Eval(Eval { js: None, .. })) => reply.send(err("eval needs `js`")),
-            Ok(Command::Eval(Eval { js: Some(js), .. })) => {
+            Ok(Command::Eval(Eval {
+                js: Some(js),
+                settle,
+                ..
+            })) => {
                 let call = Evaluation::new(reply.clone(), caller.generation);
                 // SAFETY: the context of this thread.
-                running(&reply, "eval", || unsafe { call.run(g, js) })
+                running(&reply, "eval", || unsafe {
+                    call.run(g, js, None, settle == Some(true))
+                })
             }
             Ok(_) => reply.send(refusal(0)),
         }

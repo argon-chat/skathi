@@ -9,7 +9,10 @@ const app = await launch({
   label: "layout-transition",
 });
 afterAll(() => app.close());
-await steady(app);
+
+/** Every frame moves the animations on by this many ms, so a slow machine films the same motion. */
+const STEP = 20;
+await app.send("emulate", { frame: STEP });
 
 interface Box {
   x: number;
@@ -17,50 +20,36 @@ interface Box {
   w: number;
   h: number;
 }
-type Sample = { t: number } & Record<string, Box>;
+type Sample = Record<string, Box>;
 
-/** On a CI machine a motion started while a new window warms up can lose most of its frames. */
-async function steady(host: SkApp) {
-  await host.eval(`(() => {
-    globalThis.steady = 0;
-    let last = performance.now();
-    const step = () => {
-      const now = performance.now();
-      steady = now - last < 50 ? steady + 1 : 0;
-      last = now;
-      if (steady < 20) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-    return 0;
-  })()`);
-  const deadline = Date.now() + 10_000;
-  while ((await host.eval("steady")) < 20 && Date.now() < deadline) await Bun.sleep(30);
-}
-
-/** Runs `change`, then reads the drawn boxes of `ids` in every frame for `ms`. */
-async function film(host: SkApp, change: string, ids: string[], ms: number): Promise<Sample[]> {
-  await host.eval(`(() => {
+/**
+ * Runs `change`, then reads the drawn boxes of `ids` in each of the frames it takes for `ms`, which
+ * count from the first one that finds `when` true.
+ */
+async function film(host: SkApp, change: string, ids: string[], ms: number, when = "true"): Promise<Sample[]> {
+  return host.eval(
+    `new Promise((done, fail) => {
     const box = (id) => {
       const r = document.getElementById(id).getBoundingClientRect();
       return { x: r.x, y: r.y, w: r.width, h: r.height };
     };
-    const film = (globalThis.film = { samples: [], done: false });
-    const shoot = (t) => film.samples.push({ t, ...Object.fromEntries(${JSON.stringify(ids)}.map((id) => [id, box(id)])) });
-    shoot(-1);
-    const start = performance.now();
+    const samples = [];
+    const shoot = () => samples.push(Object.fromEntries(${JSON.stringify(ids)}.map((id) => [id, box(id)])));
+    shoot();
+    let left = ${Math.ceil(ms / STEP)};
     ${change};
+    const began = performance.now();
     const step = () => {
-      const t = performance.now() - start;
-      shoot(t);
-      if (t < ${ms}) requestAnimationFrame(step);
-      else film.done = true;
+      shoot();
+      if (${when}) left--;
+      else if (performance.now() - began > 10_000) return fail(new Error(${JSON.stringify(`never: ${when}`)}));
+      if (left > 0) requestAnimationFrame(step);
+      else done(samples);
     };
     requestAnimationFrame(step);
-    return 0;
-  })()`);
-  const deadline = Date.now() + ms + 5000;
-  while (!(await host.eval("film.done")) && Date.now() < deadline) await Bun.sleep(30);
-  return host.eval("film.samples");
+  })`,
+    { await: true },
+  );
 }
 
 const track = (samples: Sample[], id: string, side: keyof Box) => samples.map((s) => s[id]![side]);
@@ -82,7 +71,7 @@ async function stage(host: SkApp, children: Div[]) {
     document.querySelector(".page").appendChild(build(${JSON.stringify(root)}));
     return 0;
   })()`);
-  await Bun.sleep(200);
+  await film(host, "0", ["stage"], 100);
 }
 
 /** Equal but for the rounding of edges to pixels. */
@@ -90,23 +79,28 @@ function near(actual: number, expected: number) {
   expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1.1);
 }
 
-/** Drawn on its way from `from` to `to`, without a step past either end or back. */
-function travels(values: number[], from: number, to: number, times: number[] = []) {
-  const sign = Math.sign(to - from);
+/** Drawn on its way from `from` to `to`, every frame as far on as `ms` for the whole way make. */
+function travels(values: number[], from: number, to: number, ms = 600) {
   expect(values[0]).toBeCloseTo(from, 0);
   expect(values.at(-1)).toBeCloseTo(to, 0);
-  const between = values.filter((v) => Math.abs(v - from) > 2 && Math.abs(v - to) > 2);
-  expect(between.length, `frames at ${times.map(Math.round).join(" ")} ms`).toBeGreaterThan(4);
-  for (let i = 1; i < values.length; i++) expect((values[i]! - values[i - 1]!) * sign).toBeGreaterThan(-1.1);
+  const step = (Math.abs(to - from) * STEP) / ms;
+  const steps = values.slice(1).map((v, i) => (v - values[i]!) * Math.sign(to - from));
+  const first = steps.findIndex((s) => s > 0.1);
+  const last = steps.findLastIndex((s) => s > 0.1);
+  for (const [i, s] of steps.entries()) {
+    if (i > first && i < last) near(s, step);
+    // The motion starts and ends within a frame.
+    else expect(s).toBeLessThanOrEqual(step + 1.1);
+    expect(s).toBeGreaterThan(-1.1);
+  }
 }
 
 async function reorders(host: SkApp, change: string) {
   const samples = await film(host, change, ["row-a", "row-b", "row-c", "row-d", "row-e"], 800);
-  const times = samples.map((s) => s.t);
   const top = samples[0]!["row-a"]!.y;
-  travels(track(samples, "row-a", "y"), top, top + 120, times);
-  travels(track(samples, "row-e", "y"), top + 120, top, times);
-  travels(track(samples, "row-b", "y"), top + 30, top + 90, times);
+  travels(track(samples, "row-a", "y"), top, top + 120);
+  travels(track(samples, "row-e", "y"), top + 120, top);
+  travels(track(samples, "row-b", "y"), top + 30, top + 90);
   for (const y of track(samples, "row-c", "y")) expect(y).toBeCloseTo(top + 60, 0);
 }
 
@@ -118,7 +112,7 @@ test("a keyed v-for reorder moves every row to its new place, without a layout p
     { op: "stop", frames: true },
   );
   const drawn = frames.filter((f) => f.draw?.n);
-  expect(drawn.length).toBeGreaterThan(4);
+  expect(drawn.length).toBeGreaterThan(600 / STEP - 3);
   expect(drawn.filter((f) => f.restyle?.nodes).length).toBeLessThan(4);
 });
 
@@ -129,7 +123,7 @@ test("a keyed each reorder moves every row in Svelte", async () => {
     label: "layout-transition-svelte",
   });
   try {
-    await steady(svelte);
+    await svelte.send("emulate", { frame: STEP });
     await reorders(svelte, `setRows(["e", "d", "c", "b", "a"])`);
     await svelte.expectNoErrors();
   } finally {
@@ -138,24 +132,44 @@ test("a keyed each reorder moves every row in Svelte", async () => {
 });
 
 test("hit testing follows what is drawn and offsets report the layout", async () => {
-  const card = `document.getElementById("card")`;
-  await film(app, `${card}.style.left = "80px"`, ["card"], 100);
-  const seen = await app.eval(`(() => {
-    const now = ${card}.getBoundingClientRect();
-    const hit = (x) => ${card}.contains(document.elementFromPoint(x, now.y + 20));
-    return { x: now.x, left: ${card}.offsetLeft, drawn: hit(now.x + 50), target: hit(85) };
-  })()`);
+  await film(
+    app,
+    `const card = document.getElementById("card");
+     card.style.left = "80px";
+     let frames = 0;
+     const look = () => {
+       if (++frames < 8) return requestAnimationFrame(look);
+       const now = card.getBoundingClientRect();
+       const hit = (x) => card.contains(document.elementFromPoint(x, now.y + 20));
+       globalThis.seen = { x: now.x, left: card.offsetLeft, drawn: hit(now.x + 50), target: hit(85) };
+     };
+     requestAnimationFrame(look)`,
+    ["card"],
+    750,
+  );
+  const seen = await app.eval("seen");
   expect(seen.left).toBe(80);
   expect(seen.x).toBeGreaterThan(200);
   expect(seen.x).toBeLessThan(380);
   expect(seen).toMatchObject({ drawn: true, target: false });
-  await film(app, `${card}.style.left = ""`, ["card"], 750);
+  await film(app, `document.getElementById("card").style.left = ""`, ["card"], 750);
 });
 
 test("a spring sent back in flight carries on before it turns", async () => {
-  await film(app, `document.getElementById("ball").className = "ball on"`, ["ball"], 130);
-  const back = await film(app, `document.getElementById("ball").className = "ball"`, ["ball"], 1500);
-  const xs = track(back, "ball", "x");
+  const samples = await film(
+    app,
+    `const ball = document.getElementById("ball");
+     ball.className = "ball on";
+     let frames = 0;
+     const turn = () => {
+       if (++frames < 6) requestAnimationFrame(turn);
+       else ball.className = "ball";
+     };
+     requestAnimationFrame(turn)`,
+    ["ball"],
+    1600,
+  );
+  const xs = track(samples, "ball", "x").slice(6);
   expect(xs[0]).toBeGreaterThan(30);
   expect(Math.max(...xs)).toBeGreaterThan(xs[0]! + 10);
   expect(xs.at(-1)).toBeCloseTo(10, 0);
@@ -226,7 +240,13 @@ test("an element that was not rendered, a window resize and a sibling's own anim
   // Its place follows the growing box; a move of its own would trail behind.
   for (const s of pushed) near(s["pushed"]!.y, s["above"]!.y + s["above"]!.h);
 
-  const resized = await film(app, "resizeTo(outerWidth - 60, outerHeight)", ["edge"], 900);
+  const resized = await film(
+    app,
+    "const width = innerWidth; resizeTo(outerWidth - 60, outerHeight)",
+    ["edge"],
+    300,
+    "innerWidth !== width",
+  );
   const xs = [...new Set(track(resized, "edge", "x").map(Math.round))];
   expect(xs.length).toBe(2);
 });
@@ -246,7 +266,6 @@ test("rows outside the view are followed too, and a box placed right after its i
     document.querySelector(".page").appendChild(port);
     return 0;
   })()`);
-  await Bun.sleep(200);
   const seen = await film(app, `document.getElementById("long").scrollTop = 3000`, ["long-100"], 200);
   expect(new Set(track(seen.slice(1), "long-100", "y")).size).toBe(1);
   const first = await film(
@@ -310,7 +329,7 @@ test("a panel that opens inside an element takes it and what it pushes along, an
     near(s["opens"]!.h, 20 + s["panel"]!.h);
     near(s["next"]!.y, s["opens"]!.y + s["opens"]!.h);
   }
-  travels(track(samples, "next", "y"), 50, 250);
+  travels(track(samples, "next", "y"), 50, 250, 300);
   travels(track(samples, "tab-a", "x"), 10, 50);
 });
 
@@ -335,7 +354,7 @@ test("an element inside a neighbour of a running motion keeps the place it has i
     ["side", "main", "pinned"],
     800,
   );
-  travels(track(samples, "main", "x"), 0, 300);
+  travels(track(samples, "main", "x"), 0, 300, 300);
   for (const s of samples) {
     near(s["main"]!.x, s["side"]!.w);
     near(s["pinned"]!.x, 650);
@@ -383,4 +402,22 @@ test("the declaration reads back and prefers-reduced-motion turns it off in CSS"
   expect(new Set(ys).size).toBe(1);
   expect(ys[0]).not.toBe(samples[0]!["row-a"]!.y);
   await app.expectNoErrors();
+});
+
+test("a script animation keeps to the clock of the page while frames are stepped and after", async () => {
+  await stage(app, [["fades", "width:20px;height:20px"]]);
+  const opacity = async () => {
+    await app.eval(`(document.getElementById("fades").animate([{ opacity: 0 }, { opacity: 1 }], 60_000), 0)`);
+    await film(app, "0", ["fades"], STEP * 5);
+    return Number(await app.eval(`getComputedStyle(document.getElementById("fades")).opacity`));
+  };
+  await app.send("emulate", { frame: 1000 });
+  await film(app, "0", ["fades"], STEP * 40);
+  try {
+    expect(await opacity()).toBeLessThan(0.3);
+    await app.send("emulate", { frame: 0 });
+    expect(await opacity()).toBeLessThan(0.3);
+  } finally {
+    await app.send("emulate", { frame: STEP });
+  }
 });

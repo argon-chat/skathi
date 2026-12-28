@@ -1305,6 +1305,9 @@ fn evaluate_in_frame(args: Eval) -> String {
     let Some(pause) = PAUSE.with_borrow(Clone::clone) else {
         return err("the pause is over");
     };
+    if args.settle == Some(true) {
+        return err("no promise settles while the app is paused; run it without `await`");
+    }
     let frame = engine::FrameId::from_parts(pause.number(), SELECTED.get());
     let result = in_context(|context| {
         eval::with_selected(context, args.node, |_| {

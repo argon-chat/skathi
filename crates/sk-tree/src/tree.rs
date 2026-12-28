@@ -2698,7 +2698,7 @@ impl Tree {
         for d in diagnostics {
             warn_css(&format!("[css] {d}"));
         }
-        let now = std::time::Instant::now();
+        let now = crate::motion_clock::now();
         let has_keyframes = engine.has_keyframes();
         // `@keyframes` with `var()` resolve against the animating element, so their advisories
         // belong to it too; drained with the animator's own.
@@ -3182,7 +3182,7 @@ pub(crate) fn animated_outline(
             &style
         };
         animator
-            .overlay(id, base, std::time::Instant::now())
+            .overlay(id, base, crate::motion_clock::now())
             .and_then(|overlay| overlay.vn_outline)
             .or(ring)
     })
@@ -3305,7 +3305,7 @@ pub(crate) fn layout_style(
     use gpui::Refineable as _;
     let mut live = std::borrow::Cow::Borrowed(&*cs.base);
     if ANIMATOR.with(|a| a.borrow().has_overlay(id))
-        && let Some(overlay) = animation_overlay(id, &cs.base, std::time::Instant::now())
+        && let Some(overlay) = animation_overlay(id, &cs.base, crate::motion_clock::now())
     {
         live.to_mut().refine(&overlay);
     }
@@ -3452,7 +3452,7 @@ pub(crate) fn settle_states(restyled: bool) -> bool {
     if held == before {
         return false;
     }
-    let now = std::time::Instant::now();
+    let now = crate::motion_clock::now();
     let changed: Vec<u32> = ANIMATOR.with(|a| {
         let mut animator = a.borrow_mut();
         read_tree(|t| {
@@ -3499,7 +3499,7 @@ pub(crate) fn settle_states(restyled: bool) -> bool {
 
 /// True while attached targets have motion that needs another frame.
 pub fn animating() -> bool {
-    let now = std::time::Instant::now();
+    let now = crate::motion_clock::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
         read_tree(|t| {
@@ -3550,7 +3550,7 @@ pub(crate) fn moving_nodes(now: std::time::Instant, out: &mut std::collections::
 /// [`crate::frame_tick`], not behind [`animating`]'s short-circuit, or a frame repainting for
 /// another reason skips the clock and queues no `animationstart`.
 pub fn advance_animations() -> bool {
-    let now = std::time::Instant::now();
+    let now = crate::motion_clock::now();
     ANIMATOR.with(|a| {
         let mut a = a.borrow_mut();
         // `tick` queues `animationstart`/`animationend`; it runs before `finish_settled` drops
@@ -3628,7 +3628,15 @@ fn ensure_timeline_origin(animator: &mut sk_css::Animator) {
         .checked_sub(std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
         .unwrap_or(now);
     TIMELINE_ORIGIN.with(|o| o.set(Some(origin)));
-    animator.set_timeline_origin(origin);
+    animator.set_timeline_origin(crate::motion_clock::of(origin));
+}
+
+/// Script animations run on the document timeline, which JS reads off the real clock: its zero moves
+/// with the motion clock.
+pub(crate) fn keep_script_time() {
+    if let Some(origin) = TIMELINE_ORIGIN.get() {
+        ANIMATOR.with_borrow_mut(|a| a.set_timeline_origin(crate::motion_clock::of(origin)));
+    }
 }
 
 fn script_touched(node: Option<u32>) {
@@ -3718,7 +3726,7 @@ pub(crate) fn script_anim_drop(id: u32) {
 }
 
 pub(crate) fn script_anim_values(id: u32) -> Option<Vec<(String, String)>> {
-    let now = std::time::Instant::now();
+    let now = crate::motion_clock::now();
     ANIMATOR.with(|a| {
         let a = a.borrow();
         let node = a.script_node(id)?;
@@ -3779,7 +3787,7 @@ pub(crate) fn animations_finished(id: u32, now: std::time::Instant) -> bool {
 }
 
 pub(crate) fn cancel_detached(id: u32) {
-    let now = std::time::Instant::now();
+    let now = crate::motion_clock::now();
     ANIMATOR.with(|a| a.borrow_mut().cancel_animations(id, now));
 }
 
@@ -3798,7 +3806,7 @@ pub fn animator_gc() {
                     }
                     attached
                 },
-                std::time::Instant::now(),
+                crate::motion_clock::now(),
             );
         });
     });

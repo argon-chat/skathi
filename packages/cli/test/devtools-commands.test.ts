@@ -167,6 +167,7 @@ describe("CLI parity", () => {
   test("a numeric flag of emulate without a number is a UsageError", () => {
     for (const dpr of ["nope", "", true]) expect(() => buildRequest(["emulate"], { dpr })).toThrow(UsageError);
     expect(buildRequest(["emulate"], { dpr: "0" })).toEqual({ cmd: "emulate", dpr: 0 });
+    expect(buildRequest(["emulate"], { frame: "20" })).toEqual({ cmd: "emulate", frame: 20 });
     expect(buildRequest(["emulate"], {})).toEqual({ cmd: "emulate" });
   });
 

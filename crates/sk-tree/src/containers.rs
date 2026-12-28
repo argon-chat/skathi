@@ -301,7 +301,7 @@ pub(crate) fn invalidate_moved() -> bool {
 }
 
 pub(crate) fn layout_time() -> Instant {
-    LAYOUT_TIME.get().unwrap_or_else(Instant::now)
+    LAYOUT_TIME.get().unwrap_or_else(crate::motion_clock::now)
 }
 
 /// Whether the build under way is one whose layout [`layout_and_settle`] looks at.

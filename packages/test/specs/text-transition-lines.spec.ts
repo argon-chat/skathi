@@ -25,13 +25,16 @@ async function transition(selector: string, value: "none" | "") {
 
 const change = (a: string, b: string) => app.eval(`(values.value = ${JSON.stringify({ a, b })}, 0)`);
 
-/** Waits until the last change is drawn. */
-const drawn = () =>
-  app.eval(`new Promise((done) => {
-    let left = 3;
+/** Waits for `count` frames; after three the last change is drawn. */
+const drawn = (count = 3) =>
+  app.eval(
+    `new Promise((done) => {
+    let left = ${count};
     const step = () => (left-- > 0 ? requestAnimationFrame(step) : done(0));
     step();
-  })`);
+  })`,
+    { await: true },
+  );
 
 /** Shows two numbers without a roll. */
 async function reset(a: string, b: string) {
@@ -47,17 +50,18 @@ interface Frame {
   restyle?: { nodes: number };
 }
 
-async function trace(action: () => Promise<unknown>, ms: number): Promise<Frame[]> {
+/** The frames that drew, out of `count` after `action`. */
+async function trace(action: () => Promise<unknown>, count: number): Promise<Frame[]> {
   await app.send("trace", { op: "start" });
   await action();
-  await Bun.sleep(ms);
+  await drawn(count);
   const { frames }: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
   return frames.filter((frame) => (frame.draw?.n ?? 0) > 0);
 }
 
 async function still() {
   const deadline = Date.now() + 10_000;
-  while ((await trace(async () => {}, 150)).length > 0)
+  while ((await trace(async () => {}, 10)).length > 0)
     if (Date.now() > deadline) throw new Error("the page keeps drawing");
 }
 
@@ -305,17 +309,25 @@ test("a roll draws without styling or building more than the changed paragraph",
   await app.eval(`(document.getElementById("cell-0").animate([{ opacity: 1 }, { opacity: 0.5 }], 600), 0)`);
   await Bun.sleep(650);
   await still();
-  let built: number[] = [];
-  // A Wayland compositor that activates another window has this one drawn whole once: roll again then.
+  // However slow the machine, the roll takes ten frames.
+  await app.send("emulate", { frame: 40 });
+  // A Wayland compositor that activates another window has this one drawn whole once, in any frame. What the roll
+  // itself builds is the same in each of them, so every frame counts at its smallest.
+  let built: number[] | undefined;
   for (const value of ["8", "9", "6"]) {
-    const frames = await trace(() => app.eval(`(document.getElementById("cell-7").textContent = "${value}", 0)`), 600);
-    expect(frames.length).toBeGreaterThan(4);
+    const frames = await trace(() => app.eval(`(document.getElementById("cell-7").textContent = "${value}", 0)`), 15);
+    expect(frames.length).toBeGreaterThan(8);
     expect(frames.filter((frame) => frame.restyle?.nodes).length).toBeLessThanOrEqual(1);
-    built = frames.map((frame) => frame.build?.elements ?? 0);
+    // From the frame of the change on: one drawn before it would set the rolls against each other.
+    const changed = frames.findIndex((frame) => frame.restyle?.nodes);
+    expect(changed).toBeGreaterThanOrEqual(0);
+    const roll = frames.slice(changed).map((frame) => frame.build?.elements ?? 0);
+    built = built?.slice(0, roll.length).map((elements, i) => Math.min(elements, roll[i]!)) ?? roll;
     await still();
     if (Math.max(...built) < 400) break;
   }
+  await app.send("emulate", { frame: 0 });
   // Of 1200 nodes in 300 paragraphs, those near the changed one.
-  expect(Math.max(...built), built.join(" ")).toBeLessThan(400);
+  expect(Math.max(...built!), built!.join(" ")).toBeLessThan(400);
   await app.expectNoErrors();
 });

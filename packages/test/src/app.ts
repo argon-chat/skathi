@@ -281,10 +281,13 @@ export class SkApp {
     });
   }
 
-  /** Evaluates `js` in the app's JSC, in global scope. */
-  async eval(js: string): Promise<any> {
-    const data = await this.send("eval", { js });
-    if (data?.exception) {
+  /**
+   * Evaluates `js` in the app's JSC, in global scope. With `await`, a promise it makes is waited for:
+   * the result is what that resolves to, and a rejection is thrown.
+   */
+  async eval(js: string, options: { await?: boolean; timeoutMs?: number } = {}): Promise<any> {
+    const data = await this.send("eval", { js, ...(options.await ? { await: true } : {}) }, options.timeoutMs);
+    if (typeof data?.exception === "string") {
       const e = new Error(`app.eval threw: ${data.exception}`);
       e.stack = `${e.message}\n${data.stack ?? ""}`;
       throw e;

@@ -78,15 +78,18 @@ impl Evaluation {
     }
     /// # Safety
     /// `g` is a live context of this thread.
-    pub unsafe fn run(self, g: *mut c_void, js: String) {
+    pub unsafe fn run(self, g: *mut c_void, js: String, node: Option<f64>, settle: bool) {
         if self.live() {
-            self.finish(eval::evaluate(&unsafe { Context::from_raw(g) }, &js, None));
+            if let Some(reply) = self.reply.as_ref().filter(|_| settle) {
+                reply.open_ended();
+            }
+            eval::answer(&unsafe { Context::from_raw(g) }, &js, node, settle, self);
         }
     }
     fn live(&self) -> bool {
         enabled() && self.generation == ACCEPT_GEN.load(Ordering::SeqCst)
     }
-    fn finish(mut self, result: Result<String, String>) {
+    pub(super) fn finish(mut self, result: Result<String, String>) {
         let data =
             result.and_then(|s| serde_json::from_str::<wire::Eval>(&s).map_err(|e| e.to_string()));
         if self.live() {
@@ -111,7 +114,13 @@ impl Drop for Evaluation {
         }
     }
 }
-pub(super) fn evaluate(source: String, js: String, reply: Destination, generation: u64) {
+pub(super) fn evaluate(
+    source: String,
+    js: String,
+    settle: bool,
+    reply: Destination,
+    generation: u64,
+) {
     let call = Evaluation::new(reply, generation);
     let Some((kind, id)) = source.split_once(':') else {
         return;
@@ -121,7 +130,7 @@ pub(super) fn evaluate(source: String, js: String, reply: Destination, generatio
         "worker" => {
             if let Some(owner) = worker(&source) {
                 // SAFETY: run_on invokes this closure on the owning worker under its VM lock.
-                messaging::run_on(owner, move |g| unsafe { call.run(g, js) });
+                messaging::run_on(owner, move |g| unsafe { call.run(g, js, None, settle) });
             }
         }
         "isolate" => isolator::inspect(id, js, call),

@@ -627,6 +627,7 @@ fn pump_frame(window: &mut Window, cx: &mut App) {
     // Before the pump, so what the mousemove handler schedules drains this frame.
     sk_tree::flush_pending_mouse_move(window, cx);
     js_wave(window, cx, Wave::Frame);
+    sk_tree::motion_clock::tick();
     window::note_painted_frame();
     after_wave(window, cx);
     #[cfg(sk_devtools)]

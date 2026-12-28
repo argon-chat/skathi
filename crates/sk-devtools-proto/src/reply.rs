@@ -786,6 +786,9 @@ pub struct Emulation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_dpr: Option<f32>,
     pub cpu: f64,
+    /// How far each frame moves the animations on, in ms, while that is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<f64>,
     /// Media features the inspector overrides, by feature name.
     #[serde(default)]
     pub media: BTreeMap<String, String>,

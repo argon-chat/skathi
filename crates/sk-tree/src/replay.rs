@@ -300,7 +300,7 @@ fn patches(
     {
         return None;
     }
-    let now = Instant::now();
+    let now = crate::motion_clock::now();
     let mut moving = HashSet::new();
     tree::moving_nodes(now, &mut moving);
     if moving != frame.moving || (!scroll.is_empty() && !moving.is_empty()) {
