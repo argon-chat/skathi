@@ -813,7 +813,8 @@ fn sync_layout_inner() {
         return;
     };
     IN_SYNC_LAYOUT.with(|c| c.set(true));
-    if flush_changes() {
+    let owed = layout_owed();
+    if flush_changes() || owed {
         FLUSHED_BY_SYNC.with(|c| c.set(true));
     }
     containers::layout(f);
@@ -980,7 +981,6 @@ fn frame_tick_inner(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     element::tick(window, cx);
     context_menu::refresh_layout(cx);
     layout_move::after_presented();
-    motion_clock::tick();
     let settled = tree::advance_animations() | text_roll::tick(crate::motion_clock::now());
     // `|` not `||`: every part must run each tick.
     let anim = render::dispatch_anim_events(window, cx) | settled;
@@ -1432,6 +1432,15 @@ mod tests {
             "a forced layout that drew still reports the change (pop-outs repaint), as already drawn",
         );
         assert_eq!(flush_changes_kind(), Flush::Unchanged, "once");
+
+        let flushed = mounted_child();
+        assert_eq!(flush_changes_kind(), Flush::Changed);
+        assert_eq!(dom::bounds(flushed), (None, false));
+        assert_eq!(
+            flush_changes_kind(),
+            Flush::DrawnBySync,
+            "a change an earlier wave flushed is drawn too"
+        );
 
         let third = mounted_child();
         assert_eq!(dom::bounds(third), (None, false));
