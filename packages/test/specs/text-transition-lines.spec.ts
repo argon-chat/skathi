@@ -311,18 +311,20 @@ test("a roll draws without styling or building more than the changed paragraph",
   await still();
   // However slow the machine, the roll takes ten frames.
   await app.send("emulate", { frame: 40 });
-  let built: number[] = [];
-  // A Wayland compositor that activates another window has this one drawn whole once: roll again then.
+  // A Wayland compositor that activates another window has this one drawn whole once, in any frame. What the roll
+  // itself builds is the same in each of them, so every frame counts at its smallest.
+  let built: number[] | undefined;
   for (const value of ["8", "9", "6"]) {
     const frames = await trace(() => app.eval(`(document.getElementById("cell-7").textContent = "${value}", 0)`), 15);
     expect(frames.length).toBeGreaterThan(8);
     expect(frames.filter((frame) => frame.restyle?.nodes).length).toBeLessThanOrEqual(1);
-    built = frames.map((frame) => frame.build?.elements ?? 0);
+    const roll = frames.map((frame) => frame.build?.elements ?? 0);
+    built = built?.slice(0, roll.length).map((elements, i) => Math.min(elements, roll[i]!)) ?? roll;
     await still();
     if (Math.max(...built) < 400) break;
   }
   await app.send("emulate", { frame: 0 });
   // Of 1200 nodes in 300 paragraphs, those near the changed one.
-  expect(Math.max(...built), built.join(" ")).toBeLessThan(400);
+  expect(Math.max(...built!), built!.join(" ")).toBeLessThan(400);
   await app.expectNoErrors();
 });
