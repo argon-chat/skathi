@@ -30,6 +30,7 @@ export type Release =
   | "0.13.0"
   | "0.14.0"
   | "0.15.0"
+  | "0.16.0"
   | "Unreleased";
 /** The release a platform's support arrived in, for the platforms where it differs from the entry's `since`. */
 export type PlatformSince = Partial<Record<Platform, Release>>;
@@ -947,7 +948,7 @@ const layout = section("Layout", [
     aliases: ["anchor positioning", "inset-area"],
   }),
   nativeProp("position-scale", "Has a positioned element grow and shrink with the zoom of its anchor.", {
-    since: "Unreleased",
+    since: "0.16.0",
     skathiOnly: true,
     values: [
       v("none", OK, "The initial value: the element keeps its size and only moves with its anchor."),
