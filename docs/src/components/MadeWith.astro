@@ -1,0 +1,63 @@
+---
+import { Image } from "astro:assets";
+import CardRow from "./CardRow.astro";
+import Icon from "./Icon.astro";
+import SectionIntro from "./SectionIntro.astro";
+import { campaignUrl, madeWith } from "../data/made-with";
+import { repository } from "../lib/docs";
+
+const addYours = `${repository}/edit/master/docs/src/data/made-with.ts`;
+---
+
+<section class="made-with" aria-labelledby="made-with-title">
+  <SectionIntro variant="center">
+    <h2 slot="head" id="made-with-title">Made with Skathi. <span class="candy-text">Out in the world.</span></h2>
+  </SectionIntro>
+  <CardRow>
+    {
+      madeWith.map((app) => (
+        <article class="made-card">
+          <a class="made-shot" href={campaignUrl(app.url)} target="_blank" rel="noopener" tabindex="-1">
+            <Image
+              src={app.image}
+              alt={app.alt}
+              widths={[640, 960, 1280]}
+              sizes="(max-width: 900px) calc(100vw - 48px), 552px"
+              format="webp"
+              quality={85}
+            />
+          </a>
+          <div class="made-body">
+            <div class="made-head">
+              <h3>{app.name}</h3>
+              <span class="made-platforms">{app.platforms.join(" · ")}</span>
+            </div>
+            <p>{app.text}</p>
+            <p class="made-links">
+              <a class="text-link" href={campaignUrl(app.url)} target="_blank" rel="noopener">
+                {new URL(app.url).hostname}
+                <Icon name="arrow" size={14} />
+              </a>
+              {app.source && (
+                <a
+                  class="text-link"
+                  href={app.source}
+                  target="_blank"
+                  rel="noopener"
+                  aria-label={`${app.name} on GitHub`}
+                >
+                  <Icon name="github" size={14} />
+                  Source
+                </a>
+              )}
+            </p>
+          </div>
+        </article>
+      ))
+    }
+  </CardRow>
+  <p class="made-yours">
+    <span>Made something with Skathi? We would love to show it here.</span>
+    <a class="button" href={addYours} target="_blank" rel="noopener"><Icon name="github" size={16} />Add your app</a>
+  </p>
+</section>
