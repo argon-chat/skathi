@@ -24,15 +24,15 @@ Windows 10 version 1809 includes Windows 10 LTSC 2019 and Windows Server 2019. O
 
 A few features need more than 1809. The app starts without them, and each one answers for itself:
 
-| Feature                                                                    | Needs           | On an older Windows                                        |
-| -------------------------------------------------------------------------- | --------------- | ---------------------------------------------------------- |
-| [Passkeys](/web-platform/passkeys/)                                        | Windows 10 1903 | `create()` and `get()` reject with `NotSupportedError`     |
-| Connection details of [`skathi:network`](/std/network/)                    | Windows 10 2004 | `online` reads `true`, `internet` reads `"unknown"`        |
-| [`contentProtection`](/window-api/sk-window-content-protection/)           | Windows 10 2004 | A capture shows the window black instead of leaving it out |
-| [`<video>`](/elements/video/) frames that stay on the GPU                  | Windows 10 2004 | The video plays, and its frames are copied through memory  |
-| [Direct3D 11 frames](/embedding/gpu-frames/) of an embedder                | Windows 10 2004 | `SurfaceError::NoDevice`; Direct3D 12 frames work          |
-| [`corner`](/window-api/corner/) and the snap layouts of a custom title bar | Windows 11      | Square corners, no snap layouts                            |
-| [`mica` and `mica-alt`](/guides/windows/)                                  | Windows 11 22H2 | `acrylic`                                                  |
+| Feature                                                                                                                | Needs           | On an older Windows                                                                |
+| ---------------------------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------- |
+| [Passkeys](/web-platform/passkeys/)                                                                                    | Windows 10 1903 | `create()` and `get()` reject with `NotSupportedError`                             |
+| Connection details of [`skathi:network`](/std/network/)                                                                | Windows 10 2004 | `online` reads `true`, `internet` reads `"unknown"`                                |
+| [`contentProtection`](/window-api/sk-window-content-protection/)                                                       | Windows 10 2004 | A capture shows the window black instead of leaving it out                         |
+| [`<video>`](/elements/video/) frames that stay on the GPU                                                              | Windows 10 2004 | The video plays, and its frames are copied through memory                          |
+| Direct3D 11 [frames of an embedder](/embedding/gpu-frames/) through `d3d11_device()`, a keyed mutex or a legacy handle | Windows 10 2004 | `SurfaceError::NoDevice`; textures shared with a fence and Direct3D 12 frames work |
+| [`corner`](/window-api/corner/) and the snap layouts of a custom title bar                                             | Windows 11      | Square corners, no snap layouts                                                    |
+| [`mica` and `mica-alt`](/guides/windows/)                                                                              | Windows 11 22H2 | `acrylic`                                                                          |
 
 `<iframe>` needs the WebView2 runtime, which ships with Windows 11 and current Windows 10. On an older or a server Windows, [install it](https://developer.microsoft.com/microsoft-edge/webview2/) with the app.
 
