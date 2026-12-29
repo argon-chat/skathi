@@ -20,6 +20,7 @@ pub(crate) mod js {
     pub const MAP_ITERATOR_PROTOTYPE: u32 = 90;
     pub const MODULE_OBJECT: u32 = 94;
     pub const MODULE_REQUIRE: u32 = 95;
+    pub const REG_EXP_STRING_ITERATOR_PROTOTYPE: u32 = 123;
     pub const SET_ITERATOR_PROTOTYPE: u32 = 133;
     pub const STRING_ITERATOR_PROTOTYPE: u32 = 138;
     pub const ARRAY: u32 = 793;
@@ -28,6 +29,7 @@ pub(crate) mod js {
     pub const DATA_VIEW: u32 = 815;
     pub const ERROR: u32 = 819;
     pub const FINALIZATION_REGISTRY: u32 = 825;
+    pub const INTL: u32 = 837;
     pub const MATH: u32 = 842;
     pub const NUMBER: u32 = 847;
     pub const PROMISE: u32 = 858;
@@ -63,6 +65,8 @@ pub(crate) mod js {
     pub const MODULE_OBJECT_EXPORTS: u32 = 1381;
     pub const MODULE_OBJECT_REQUIRE: u32 = 1388;
     pub const MODULE_REQUIRE_RESOLVE: u32 = 1392;
+    pub const REG_EXP_STRING_ITERATOR_PROTO_NEXT: u32 = 2106;
+    pub const REG_EXP_STRING_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2107;
     pub const SET_ITERATOR_PROTO_NEXT: u32 = 2158;
     pub const SET_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2159;
     pub const STRING_ITERATOR_PROTO_NEXT: u32 = 2170;
@@ -77,8 +81,12 @@ pub(crate) mod js {
     pub const BIG_INT_PROTOTYPE: u32 = 4023;
     pub const BOOLEAN_PROTOTYPE: u32 = 4037;
     pub const DATA_VIEW_PROTOTYPE: u32 = 4211;
+    pub const DATE_NOW: u32 = 4215;
+    pub const DATE_PROTOTYPE: u32 = 4217;
     pub const FINALIZATION_REGISTRY_PROTOTYPE: u32 = 4249;
     pub const FUNCTION_PROTOTYPE: u32 = 4268;
+    pub const INTL_DATE_TIME_FORMAT: u32 = 4286;
+    pub const INTL_NUMBER_FORMAT: u32 = 4291;
     pub const ITERATOR_PROTOTYPE: u32 = 4302;
     pub const MAP_GROUP_BY: u32 = 4310;
     pub const MAP_PROTOTYPE: u32 = 4313;
@@ -147,6 +155,8 @@ pub(crate) mod js {
     pub const REFLECT_PREVENT_EXTENSIONS: u32 = 4461;
     pub const REFLECT_SET: u32 = 4462;
     pub const REFLECT_SET_PROTO_OF: u32 = 4463;
+    pub const REG_EXP_ESCAPE: u32 = 4480;
+    pub const REG_EXP_PROTOTYPE: u32 = 4488;
     pub const SET_PROTOTYPE: u32 = 4503;
     pub const STRING_FROM_CODE_POINT: u32 = 4510;
     pub const STRING_PROTOTYPE: u32 = 4513;
@@ -168,6 +178,7 @@ pub(crate) mod js {
     pub const SYMBOL_TO_PRIMITIVE: u32 = 4539;
     pub const SYMBOL_TO_STRING_TAG: u32 = 4540;
     pub const SYMBOL_UNSCOPABLES: u32 = 4541;
+    pub const UINT8_ARRAY_FROM_BASE64: u32 = 4589;
     pub const WEAK_MAP_PROTOTYPE: u32 = 4600;
     pub const WEAK_REF_PROTOTYPE: u32 = 4603;
     pub const WEAK_SET_PROTOTYPE: u32 = 4606;
@@ -253,10 +264,54 @@ pub(crate) mod js {
     pub const DATA_VIEW_PROTO_GET_BIG_UINT64: u32 = 5874;
     pub const DATA_VIEW_PROTO_SET_BIG_INT64: u32 = 5884;
     pub const DATA_VIEW_PROTO_SET_BIG_UINT64: u32 = 5885;
+    pub const DATE_PROTO_GET_DATE: u32 = 5897;
+    pub const DATE_PROTO_GET_DAY: u32 = 5898;
+    pub const DATE_PROTO_GET_FULL_YEAR: u32 = 5899;
+    pub const DATE_PROTO_GET_HOURS: u32 = 5900;
+    pub const DATE_PROTO_GET_MILLISECONDS: u32 = 5901;
+    pub const DATE_PROTO_GET_MINUTES: u32 = 5902;
+    pub const DATE_PROTO_GET_MONTH: u32 = 5903;
+    pub const DATE_PROTO_GET_SECONDS: u32 = 5904;
+    pub const DATE_PROTO_GET_TIMEZONE_OFFSET: u32 = 5906;
+    pub const DATE_PROTO_GET_UTC_DATE: u32 = 5907;
+    pub const DATE_PROTO_GET_UTC_DAY: u32 = 5908;
+    pub const DATE_PROTO_GET_UTC_FULL_YEAR: u32 = 5909;
+    pub const DATE_PROTO_GET_UTC_HOURS: u32 = 5910;
+    pub const DATE_PROTO_GET_UTC_MILLISECONDS: u32 = 5911;
+    pub const DATE_PROTO_GET_UTC_MINUTES: u32 = 5912;
+    pub const DATE_PROTO_GET_UTC_MONTH: u32 = 5913;
+    pub const DATE_PROTO_GET_UTC_SECONDS: u32 = 5914;
+    pub const DATE_PROTO_GET_YEAR: u32 = 5915;
+    pub const DATE_PROTO_SET_DATE: u32 = 5916;
+    pub const DATE_PROTO_SET_FULL_YEAR: u32 = 5917;
+    pub const DATE_PROTO_SET_HOURS: u32 = 5918;
+    pub const DATE_PROTO_SET_MILLISECONDS: u32 = 5919;
+    pub const DATE_PROTO_SET_MINUTES: u32 = 5920;
+    pub const DATE_PROTO_SET_MONTH: u32 = 5921;
+    pub const DATE_PROTO_SET_SECONDS: u32 = 5922;
+    pub const DATE_PROTO_SET_TIME: u32 = 5923;
+    pub const DATE_PROTO_SET_UTC_DATE: u32 = 5924;
+    pub const DATE_PROTO_SET_UTC_FULL_YEAR: u32 = 5925;
+    pub const DATE_PROTO_SET_UTC_HOURS: u32 = 5926;
+    pub const DATE_PROTO_SET_UTC_MILLISECONDS: u32 = 5927;
+    pub const DATE_PROTO_SET_UTC_MINUTES: u32 = 5928;
+    pub const DATE_PROTO_SET_UTC_MONTH: u32 = 5929;
+    pub const DATE_PROTO_SET_UTC_SECONDS: u32 = 5930;
+    pub const DATE_PROTO_SET_YEAR: u32 = 5931;
+    pub const DATE_PROTO_TO_DATE_STRING: u32 = 5932;
+    pub const DATE_PROTO_TO_ISO_STRING: u32 = 5934;
+    pub const DATE_PROTO_TO_LOCALE_DATE_STRING: u32 = 5936;
+    pub const DATE_PROTO_TO_LOCALE_STRING: u32 = 5937;
+    pub const DATE_PROTO_TO_LOCALE_TIME_STRING: u32 = 5938;
+    pub const DATE_PROTO_TO_STRING: u32 = 5939;
+    pub const DATE_PROTO_TO_TIME_STRING: u32 = 5941;
+    pub const DATE_PROTO_TO_UTC_STRING: u32 = 5942;
     pub const FINALIZATION_REGISTRY_PROTO_REGISTER: u32 = 6004;
     pub const FINALIZATION_REGISTRY_PROTO_UNREGISTER: u32 = 6005;
     pub const FUNCTION_PROTO_APPLY: u32 = 6028;
     pub const FUNCTION_PROTO_CALL: u32 = 6031;
+    pub const INTL_DATE_TIME_FORMAT_PROTOTYPE: u32 = 6071;
+    pub const INTL_NUMBER_FORMAT_PROTOTYPE: u32 = 6090;
     pub const ITERATOR_PROTO_SYMBOL_ITERATOR: u32 = 6121;
     pub const MAP_PROTO_ENTRIES: u32 = 6126;
     pub const MAP_PROTO_GET_OR_INSERT_COMPUTED: u32 = 6130;
@@ -269,6 +324,15 @@ pub(crate) mod js {
     pub const NUMBER_PROTO_TO_PRECISION: u32 = 6164;
     pub const NUMBER_PROTO_TO_STRING: u32 = 6165;
     pub const NUMBER_PROTO_VALUE_OF: u32 = 6166;
+    pub const REG_EXP_PROTO_COMPILE: u32 = 6339;
+    pub const REG_EXP_PROTO_EXEC: u32 = 6342;
+    pub const REG_EXP_PROTO_TEST: u32 = 6351;
+    pub const REG_EXP_PROTO_TO_STRING: u32 = 6352;
+    pub const REG_EXP_PROTO_SYMBOL_MATCH: u32 = 6355;
+    pub const REG_EXP_PROTO_SYMBOL_MATCH_ALL: u32 = 6356;
+    pub const REG_EXP_PROTO_SYMBOL_REPLACE: u32 = 6357;
+    pub const REG_EXP_PROTO_SYMBOL_SEARCH: u32 = 6358;
+    pub const REG_EXP_PROTO_SYMBOL_SPLIT: u32 = 6359;
     pub const SET_PROTO_DIFFERENCE: u32 = 6424;
     pub const SET_PROTO_ENTRIES: u32 = 6425;
     pub const SET_PROTO_INTERSECTION: u32 = 6428;
@@ -299,7 +363,13 @@ pub(crate) mod js {
     pub const STRING_PROTO_ITALICS: u32 = 6463;
     pub const STRING_PROTO_LAST_INDEX_OF: u32 = 6464;
     pub const STRING_PROTO_LINK: u32 = 6466;
+    pub const STRING_PROTO_LOCALE_COMPARE: u32 = 6467;
+    pub const STRING_PROTO_MATCH: u32 = 6468;
+    pub const STRING_PROTO_MATCH_ALL: u32 = 6469;
     pub const STRING_PROTO_PAD_START: u32 = 6472;
+    pub const STRING_PROTO_REPLACE: u32 = 6474;
+    pub const STRING_PROTO_REPLACE_ALL: u32 = 6475;
+    pub const STRING_PROTO_SEARCH: u32 = 6476;
     pub const STRING_PROTO_SLICE: u32 = 6477;
     pub const STRING_PROTO_SMALL: u32 = 6478;
     pub const STRING_PROTO_SPLIT: u32 = 6479;
@@ -309,6 +379,8 @@ pub(crate) mod js {
     pub const STRING_PROTO_SUBSTR: u32 = 6483;
     pub const STRING_PROTO_SUBSTRING: u32 = 6484;
     pub const STRING_PROTO_SUP: u32 = 6485;
+    pub const STRING_PROTO_TO_LOCALE_LOWER_CASE: u32 = 6486;
+    pub const STRING_PROTO_TO_LOCALE_UPPER_CASE: u32 = 6487;
     pub const STRING_PROTO_TO_STRING: u32 = 6489;
     pub const STRING_PROTO_TO_UPPER_CASE: u32 = 6490;
     pub const STRING_PROTO_TO_WELL_FORMED: u32 = 6491;
@@ -319,8 +391,14 @@ pub(crate) mod js {
     pub const SYMBOL_PROTO_VALUE_OF: u32 = 6524;
     pub const SYMBOL_PROTO_SYMBOL_TO_PRIMITIVE: u32 = 6525;
     pub const SYMBOL_PROTO_SYMBOL_TO_STRING_TAG: u32 = 6526;
+    pub const UINT8_ARRAY_PROTO_SET_FROM_BASE64: u32 = 6679;
+    pub const UINT8_ARRAY_PROTO_SET_FROM_HEX: u32 = 6680;
+    pub const UINT8_ARRAY_PROTO_TO_BASE64: u32 = 6681;
+    pub const UINT8_ARRAY_PROTO_TO_HEX: u32 = 6682;
     pub const WEAK_MAP_PROTO_GET_OR_INSERT_COMPUTED: u32 = 6689;
     pub const WEAK_REF_PROTO_DEREF: u32 = 6694;
+    pub const INTL_DATE_TIME_FORMAT_PROTO_FORMAT: u32 = 7164;
+    pub const INTL_NUMBER_FORMAT_PROTO_FORMAT: u32 = 7209;
 }
 
 #[rustfmt::skip]
@@ -461,6 +539,65 @@ pub(crate) mod builtin {
             Method::new(5894, "setUint8", true, None, None),
         ],
     };
+    pub(crate) const Date: Class = Class {
+        id: 816, name: "Date", prototype: Some(4217),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4212, "UTC", false, None, None),
+            Method::new(4215, "now", false, None, None),
+            Method::new(4216, "parse", false, None, None),
+            Method::new(5896, "constructor", true, None, Some(816)),
+            Method::new(5897, "getDate", true, None, None),
+            Method::new(5898, "getDay", true, None, None),
+            Method::new(5899, "getFullYear", true, None, None),
+            Method::new(5900, "getHours", true, None, None),
+            Method::new(5901, "getMilliseconds", true, None, None),
+            Method::new(5902, "getMinutes", true, None, None),
+            Method::new(5903, "getMonth", true, None, None),
+            Method::new(5904, "getSeconds", true, None, None),
+            Method::new(5905, "getTime", true, None, None),
+            Method::new(5906, "getTimezoneOffset", true, None, None),
+            Method::new(5907, "getUTCDate", true, None, None),
+            Method::new(5908, "getUTCDay", true, None, None),
+            Method::new(5909, "getUTCFullYear", true, None, None),
+            Method::new(5910, "getUTCHours", true, None, None),
+            Method::new(5911, "getUTCMilliseconds", true, None, None),
+            Method::new(5912, "getUTCMinutes", true, None, None),
+            Method::new(5913, "getUTCMonth", true, None, None),
+            Method::new(5914, "getUTCSeconds", true, None, None),
+            Method::new(5915, "getYear", true, None, None),
+            Method::new(5916, "setDate", true, None, None),
+            Method::new(5917, "setFullYear", true, None, None),
+            Method::new(5918, "setHours", true, None, None),
+            Method::new(5919, "setMilliseconds", true, None, None),
+            Method::new(5920, "setMinutes", true, None, None),
+            Method::new(5921, "setMonth", true, None, None),
+            Method::new(5922, "setSeconds", true, None, None),
+            Method::new(5923, "setTime", true, None, None),
+            Method::new(5924, "setUTCDate", true, None, None),
+            Method::new(5925, "setUTCFullYear", true, None, None),
+            Method::new(5926, "setUTCHours", true, None, None),
+            Method::new(5927, "setUTCMilliseconds", true, None, None),
+            Method::new(5928, "setUTCMinutes", true, None, None),
+            Method::new(5929, "setUTCMonth", true, None, None),
+            Method::new(5930, "setUTCSeconds", true, None, None),
+            Method::new(5931, "setYear", true, None, None),
+            Method::new(5932, "toDateString", true, None, None),
+            Method::new(5933, "toGMTString", true, None, Some(5942)),
+            Method::new(5934, "toISOString", true, None, None),
+            Method::new(5935, "toJSON", true, None, None),
+            Method::new(5936, "toLocaleDateString", true, None, None),
+            Method::new(5937, "toLocaleString", true, None, None),
+            Method::new(5938, "toLocaleTimeString", true, None, None),
+            Method::new(5939, "toString", true, None, None),
+            Method::new(5940, "toTemporalInstant", true, None, None),
+            Method::new(5941, "toTimeString", true, None, None),
+            Method::new(5942, "toUTCString", true, None, None),
+            Method::new(5943, "valueOf", true, None, None),
+            Method::new(5944, "toPrimitive", true, Some(4539), None),
+        ],
+    };
     pub(crate) const Error: Class = Class {
         id: 819, name: "Error", prototype: Some(4228),
         global: true, constructor: true,
@@ -552,6 +689,43 @@ pub(crate) mod builtin {
         parent: Some(146), prototype_parent: Some(2329),
         methods: &[
             Method::new(6064, "constructor", true, None, Some(836)),
+        ],
+    };
+    pub(crate) const Intl: Class = Class {
+        id: 837, name: "Intl", prototype: None,
+        global: true, constructor: false,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4295, "getCanonicalLocales", false, None, None),
+            Method::new(4296, "supportedValuesOf", false, None, None),
+        ],
+    };
+    pub(crate) const IntlDateTimeFormat: Class = Class {
+        id: 4286, name: "DateTimeFormat", prototype: Some(6071),
+        global: false, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6072, "supportedLocalesOf", false, None, None),
+            Method::new(7163, "constructor", true, None, Some(4286)),
+            Method::getter(7164, "format", true, None, None),
+            Method::new(7165, "formatRange", true, None, None),
+            Method::new(7166, "formatRangeToParts", true, None, None),
+            Method::new(7167, "formatToParts", true, None, None),
+            Method::new(7168, "resolvedOptions", true, None, None),
+        ],
+    };
+    pub(crate) const IntlNumberFormat: Class = Class {
+        id: 4291, name: "NumberFormat", prototype: Some(6090),
+        global: false, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6091, "supportedLocalesOf", false, None, None),
+            Method::new(7208, "constructor", true, None, Some(4291)),
+            Method::getter(7209, "format", true, None, None),
+            Method::new(7210, "formatRange", true, None, None),
+            Method::new(7211, "formatRangeToParts", true, None, None),
+            Method::new(7212, "formatToParts", true, None, None),
+            Method::new(7213, "resolvedOptions", true, None, None),
         ],
     };
     pub(crate) const JSON: Class = Class {
@@ -758,6 +932,56 @@ pub(crate) mod builtin {
             Method::new(4461, "preventExtensions", false, None, None),
             Method::new(4462, "set", false, None, None),
             Method::new(4463, "setPrototypeOf", false, None, None),
+        ],
+    };
+    pub(crate) const RegExp: Class = Class {
+        id: 869, name: "RegExp", prototype: Some(4488),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::getter(4465, "$&", false, None, None),
+            Method::getter(4466, "$'", false, None, None),
+            Method::getter(4467, "$*", false, None, None),
+            Method::getter(4468, "$+", false, None, None),
+            Method::getter(4469, "$1", false, None, None),
+            Method::getter(4470, "$2", false, None, None),
+            Method::getter(4471, "$3", false, None, None),
+            Method::getter(4472, "$4", false, None, None),
+            Method::getter(4473, "$5", false, None, None),
+            Method::getter(4474, "$6", false, None, None),
+            Method::getter(4475, "$7", false, None, None),
+            Method::getter(4476, "$8", false, None, None),
+            Method::getter(4477, "$9", false, None, None),
+            Method::getter(4478, "$_", false, None, None),
+            Method::getter(4479, "$`", false, None, None),
+            Method::new(4480, "escape", false, None, None),
+            Method::getter(4481, "input", false, None, None),
+            Method::getter(4482, "lastMatch", false, None, None),
+            Method::getter(4483, "lastParen", false, None, None),
+            Method::getter(4484, "leftContext", false, None, None),
+            Method::getter(4486, "multiline", false, None, None),
+            Method::getter(4489, "rightContext", false, None, None),
+            Method::getter(4490, "species", false, Some(4537), None),
+            Method::new(6339, "compile", true, None, None),
+            Method::new(6340, "constructor", true, None, Some(869)),
+            Method::getter(6341, "dotAll", true, None, None),
+            Method::new(6342, "exec", true, None, None),
+            Method::getter(6343, "flags", true, None, None),
+            Method::getter(6344, "global", true, None, None),
+            Method::getter(6345, "hasIndices", true, None, None),
+            Method::getter(6346, "ignoreCase", true, None, None),
+            Method::getter(6348, "multiline", true, None, None),
+            Method::getter(6349, "source", true, None, None),
+            Method::getter(6350, "sticky", true, None, None),
+            Method::new(6351, "test", true, None, None),
+            Method::new(6352, "toString", true, None, None),
+            Method::getter(6353, "unicode", true, None, None),
+            Method::getter(6354, "unicodeSets", true, None, None),
+            Method::new(6355, "match", true, Some(4531), None),
+            Method::new(6356, "matchAll", true, Some(4532), None),
+            Method::new(6357, "replace", true, Some(4535), None),
+            Method::new(6358, "search", true, Some(4536), None),
+            Method::new(6359, "split", true, Some(4538), None),
         ],
     };
     pub(crate) const Set: Class = Class {
@@ -2025,12 +2249,15 @@ pub(crate) mod class {
     pub const INT16_ARRAY: u32 = 113;
     pub const INT32_ARRAY: u32 = 114;
     pub const INT8_ARRAY: u32 = 115;
+    pub const INTL_DATE_TIME_FORMAT: u32 = 117;
+    pub const INTL_NUMBER_FORMAT: u32 = 122;
     pub const MAP: u32 = 135;
     pub const MAP_ITERATOR: u32 = 136;
     pub const NUMBER: u32 = 163;
     pub const PROMISE: u32 = 177;
     pub const PROXY: u32 = 178;
     pub const REG_EXP: u32 = 194;
+    pub const REG_EXP_STRING_ITERATOR: u32 = 195;
     pub const SET: u32 = 213;
     pub const SET_ITERATOR: u32 = 214;
     pub const STRING: u32 = 221;

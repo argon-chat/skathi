@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 mod answers;
 mod effects;
+#[cfg(test)]
+mod tests;
 mod types;
 
 #[derive(Default)]

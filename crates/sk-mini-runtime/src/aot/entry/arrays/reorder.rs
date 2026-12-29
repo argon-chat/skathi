@@ -108,6 +108,10 @@ mod tests {
                 r#"() {const a=[1,2,3];return [a.toSpliced(-2,1,5,6).join(),a.with(-1,4).join(),a.join()].join("|");}"#,
                 "1,5,6,3|1,2,4|1,2,3",
             ),
+            (
+                r#"() {return [1234,null,0].toLocaleString("en-US",{useGrouping:false});}"#,
+                "1234,,0",
+            ),
         ] {
             fixture(src, |m, f| {
                 // SAFETY: this fixture takes no arguments and returns a string.

@@ -8,6 +8,9 @@ use crate::aot::{
 };
 use redjs::webapi::util::NULL;
 
+#[cfg(test)]
+mod tests;
+
 const INVALID: &str = "Invalid AOT compiled field slot.";
 const INVALID_RECEIVER: &str = "This field operation requires a compiled AOT object.";
 const FIELD_SIZE: usize = 12;

@@ -6,10 +6,13 @@ use crate::aot::abi::op;
 use crate::aot::string::FlatString;
 use redjs::webapi::util::enc_bool;
 
+use super::locale::strings as intl;
 mod iterator;
 mod literals;
 mod methods;
-pub(super) use iterator::{next, string_iterator, STRING_NEXT};
+pub(super) use iterator::{
+    advance, match_iterator, next, string_iterator, MATCH_NEXT, STRING_NEXT,
+};
 pub(super) use methods::{emit, text};
 
 const PROTOTYPE: u32 = js::STRING_PROTOTYPE;
@@ -313,6 +316,22 @@ unsafe extern "sysv64" fn repeat(instance: InstancePtr, base: u64, count: u32) -
     }
 }
 
+unsafe extern "sysv64" fn locale_compare(
+    instance: InstancePtr,
+    base: u64,
+    other: u64,
+) -> OperationResult {
+    // SAFETY: the comparison stub roots both input strings and requests the default locale.
+    let c = unsafe { calls(instance) };
+    let result = intl::compare(c, base, other, super::UNDEF, super::UNDEF);
+    OperationResult {
+        value: result
+            .map(|order| order as u64)
+            .unwrap_or_else(|e| c.fail(e)),
+        exception: 0,
+    }
+}
+
 unsafe extern "sysv64" fn compare(instance: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: both resolved operands belong to the invoking image.
     unsafe {
@@ -352,9 +371,23 @@ pub(super) fn from_codes(c: &mut Calls<'_>, points: bool, args: &[u64]) -> Resul
     Ok(c.vm.alloc_native(NativeCell::String(string))?.bits)
 }
 
+unsafe extern "sysv64" fn step_match(instance: InstancePtr, receiver: u64) -> OperationResult {
+    // SAFETY: the stub keeps the iterator and its input alive through the regexp operation.
+    let c = unsafe { calls(instance) };
+    let value = iterator::step(c, MATCH_NEXT, receiver)
+        .map(|v| v.unwrap_or(redjs::webapi::util::NULL))
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
 pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
+    slots[op::STEP_MATCH_ITERATOR] = step_match as *const ();
     literals::install(slots);
     slots[op::STRING_TRIM] = trim as *const ();
+    slots[op::STRING_LOCALE_COMPARE] = locale_compare as *const ();
     slots[op::STRING_REPEAT] = repeat as *const ();
     slots[op::STRING_CODE_UNIT_AT] = unit as *const ();
     slots[op::STRING_TO_LOWER_CASE] = change_case::<false> as *const ();
@@ -373,6 +406,9 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     slots[op::STRING_SPLIT_STRING] = split as *const ();
     slots[op::STRING_SPLIT_WITH_OWN_STORAGE] = split as *const ();
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod split_tests {

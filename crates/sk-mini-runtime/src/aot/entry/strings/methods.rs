@@ -4,7 +4,7 @@ use super::{
 };
 use crate::aot::abi::{js, ty};
 use crate::aot::cell::Header;
-use crate::aot::entry::{keyed, numbers::coerce, objects};
+use crate::aot::entry::{keyed, numbers::coerce, objects, regexp};
 use redjs::webapi::util::{enc_bool, enc_f64, enc_i32, NULL, UNDEF};
 
 pub(in crate::aot::entry) fn text(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
@@ -182,11 +182,21 @@ impl JsString {
         emit(c, output)
     }
 
+    #[method(replace, replaceAll)]
+    fn replace(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
+        regexp::replace_method(c, id, receiver, args)
+    }
     fn receiver(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
         if matches!(value, UNDEF | NULL) {
             return Err("String method requires a non-null receiver.".into());
         }
         text(c, value)
+    }
+
+    #[method]
+    fn normalize(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {
+        let s = Self::receiver(c, receiver)?;
+        super::intl::normalize(c, s, args.first().copied().unwrap_or(UNDEF))
     }
 
     #[method]
@@ -196,10 +206,21 @@ impl JsString {
         repeat(c, s, count)
     }
 
-    #[method(toLowerCase, toUpperCase)]
-    fn case(c: &mut Calls<'_>, id: u32, receiver: u64, _args: &[u64]) -> Result<u64, String> {
+    #[method(toLocaleLowerCase, toLocaleUpperCase, toLowerCase, toUpperCase)]
+    fn case(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
         let s = Self::receiver(c, receiver)?;
-        convert_case(c, s, id == js::STRING_PROTO_TO_UPPER_CASE)
+        let upper = matches!(
+            id,
+            js::STRING_PROTO_TO_UPPER_CASE | js::STRING_PROTO_TO_LOCALE_UPPER_CASE
+        );
+        if matches!(
+            id,
+            js::STRING_PROTO_TO_LOCALE_LOWER_CASE | js::STRING_PROTO_TO_LOCALE_UPPER_CASE
+        ) {
+            super::intl::case(c, s, args.first().copied().unwrap_or(UNDEF), upper)
+        } else {
+            convert_case(c, s, upper)
+        }
     }
 
     #[method]
@@ -303,6 +324,20 @@ impl JsString {
                     Ok(base)
                 }
             }
+            js::STRING_PROTO_LOCALE_COMPARE => {
+                let other = text(c, first)?;
+                super::intl::compare(
+                    c,
+                    base,
+                    other,
+                    second,
+                    args.get(2).copied().unwrap_or(UNDEF),
+                )
+                .map(enc_i32)
+            }
+            js::STRING_PROTO_MATCH | js::STRING_PROTO_MATCH_ALL | js::STRING_PROTO_SEARCH => {
+                regexp::string_method(c, id, base, first)
+            }
             js::STRING_PROTO_AT
             | js::STRING_PROTO_CHAR_AT
             | js::STRING_PROTO_CHAR_CODE_AT
@@ -360,6 +395,9 @@ impl JsString {
                     let values = [base];
                     let a = Array::new(&values[..usize::from(limit != 0)])?;
                     return Ok(c.vm.alloc_native(NativeCell::Array(a))?.bits);
+                }
+                if let Some(result) = super::super::regexp::split(c, base, first, limit)? {
+                    return Ok(result);
                 }
                 let separator = text(c, first)?;
                 split_string(c, base, separator, limit)

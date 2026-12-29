@@ -14,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 mod bindings;
 mod namespace;
 mod operations;
+#[cfg(test)]
+mod tests;
 pub(in crate::aot::entry) use bindings::dispatch;
 pub(in crate::aot::entry) use namespace::export;
 pub(super) use operations::install;

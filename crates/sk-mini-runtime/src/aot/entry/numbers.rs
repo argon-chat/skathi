@@ -474,6 +474,14 @@ pub(super) fn method(
             id == js::NUMBER_PROTO_TO_EXPONENTIAL,
         )?,
         js::NUMBER_PROTO_TO_FIXED => fixed(n, coerce(c, arg)? as i32)?,
+        js::NUMBER_PROTO_TO_LOCALE_STRING => {
+            let label = if n == 0. && n.is_sign_negative() {
+                "-0".into()
+            } else {
+                decimal_string(n)
+            };
+            super::locale::number(c, &label, args)?
+        }
         js::NUMBER_PROTO_TO_STRING => radix_string(
             n,
             if arg == UNDEF {
@@ -953,13 +961,21 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
-    fn native_number_precision() {
+    fn native_number_precision_and_localization() {
         fixture(
             "(x:number) { return x.toPrecision(3) + ',' + x.toExponential(2); }",
             |m, f| {
                 // SAFETY: a numeric receiver is used for both methods.
                 let value = unsafe { m.call(f, &[Value::number(-1.125)]) }.unwrap();
                 assert_eq!(m.text(&value).unwrap(), "-1.13,-1.13e+0");
+            },
+        );
+        fixture(
+            r#"(x:number) { return x.toLocaleString("en-US",{useGrouping:false,minimumFractionDigits:2}); }"#,
+            |m, f| {
+                // SAFETY: a numeric receiver and static locale options are passed to ICU.
+                let value = unsafe { m.call(f, &[Value::number(1234.5)]) }.unwrap();
+                assert_eq!(m.text(&value).unwrap(), "1234.50");
             },
         );
     }
