@@ -165,6 +165,10 @@ impl Constants {
             layout.words[base + 0x22b8 / 8 + index] = string(text)?;
         }
         layout.words[base - 1] = string("")?;
+        // Direct calls with no surplus arguments read RealmWords::emptyArgumentList.
+        let empty_arguments = vm.alloc_native(NativeCell::Array(super::Array::new(&[])?))?;
+        layout.words[base + 0x1d28 / 8] = empty_arguments.bits;
+        roots.push(empty_arguments);
         layout.words[base + 0x58 / 8] = characters.as_ptr() as u64;
         layout.words[base + 0x2380 / 8] = key_cache.as_ptr() as u64;
         layout.words[base + 0x18d0 / 8] = image.records(57, 8)?.as_ptr() as u64;

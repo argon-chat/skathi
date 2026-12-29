@@ -249,7 +249,7 @@ fn collection(c: &mut Calls<'_>, request: u32, map: bool) -> Result<u64, String>
             };
             pairs.push((k, v));
         }
-        return collections::from_data(c, map, pairs);
+        return collections::from_data(c, map, None, pairs);
     }
 
     let root = node(c, data, elements, 0)?;
@@ -272,7 +272,7 @@ fn collection(c: &mut Calls<'_>, request: u32, map: bool) -> Result<u64, String>
             pairs.push((element(item), element(item)));
         }
     }
-    collections::from_data(c, map, pairs)
+    collections::from_data(c, map, Some(root), pairs)
 }
 
 pub(super) unsafe extern "sysv64" fn collection_from_data<const MAP: bool>(

@@ -32,7 +32,7 @@ impl Vm {
             12 => self.callable(a),
             13 => a != ABS,
             14 => a == ABS,
-            15 => self.items(a).is_some(),
+            15 => self.sequence_len(a).is_some(),
             16 => true,
             _ => false,
         }
@@ -102,13 +102,13 @@ table! {m,a,b,c;
     m.mutate_items(a, |xs| xs.push(b)).unwrap();
     a
  } else { m.fail("Cannot append to non-array") },
- Spread=>if let (Some(Cell::List(_)), Some(src)) = (m.cell(a), m.items(b).cloned()) {
+ Spread=>if let (Some(Cell::List(_)), Some(src)) = (m.cell(a), m.sequence_snapshot(b)) {
     m.mutate_items(a, |xs| xs.extend(src)).unwrap();
     a
  } else { m.fail("Expected array spread") },
  Direct=>{let args=std::mem::take(&mut m.pending);m.invoke(a as usize,&args,m.gc.managed())},
  Call=>{let args=std::mem::take(&mut m.pending);m.dispatch_inner(a,b,&args,U,m.gc.managed())},
- CallList=>if let Some(args)=m.items(c).cloned(){m.dispatch_inner(a,b,&args,U,m.gc.managed())}else{m.fail("Expected argument array")},
+ CallList=>if let Some(args)=m.sequence_snapshot(c){m.dispatch_inner(a,b,&args,U,m.gc.managed())}else{m.fail("Expected argument array")},
  Construct=>{let args=std::mem::take(&mut m.pending);m.dispatch_inner(a,U,&args,if b==U{a}else{b},m.gc.managed())},
  CheckInitialized=>if a==ABS{m.fail("Read before initialization")}else{a},
  RequireObjectCoercible=>if matches!(a,U|N){m.fail("Expected non-null value")}else{a},
@@ -124,7 +124,7 @@ table! {m,a,b,c;
  LogicalNot=>boolean(!m.truth(a)),ToBoolean=>boolean(m.truth(a)),
  ToNumber=>num(m.number(a)),ToString=>m.string_value(a),TypeOf=>m.string(m.type_of(a).into()),
  TypeTest=>boolean(m.test(a,b)),
- Add=>if m.isstr(a)||m.isstr(b)||m.items(a).is_some()||m.items(b).is_some(){m.string(m.text(a)+&m.text(b))}else{num(m.number(a)+m.number(b))},
+ Add=>if m.isstr(a)||m.isstr(b)||m.sequence_len(a).is_some()||m.sequence_len(b).is_some(){m.string(m.text(a)+&m.text(b))}else{num(m.number(a)+m.number(b))},
  Sub=>num(m.number(a)-m.number(b)),Mul=>num(m.number(a)*m.number(b)),Div=>num(m.number(a)/m.number(b)),
  Mod=>num(m.number(a)%m.number(b)),Pow=>num(m.number(a).powf(m.number(b))),
  Negate=>num(-m.number(a)),Increment=>num(m.number(a)+1.),Decrement=>num(m.number(a)-1.),
@@ -136,8 +136,8 @@ table! {m,a,b,c;
  InstanceOf=>{let proto=m.get(b,"prototype");let mut value=a;
  for _ in 0..64{if let Some(p)=m.cell(value).and_then(Cell::object).and_then(|o|o.proto){if p==proto{return T}value=p}else{break}}
  F},
- Iterator=>if m.items(a).is_some(){m.sequence_iterator(a,"values")}else{let iter=m.get(a,"\0s0");m.call(iter,a,&[])},
+ Iterator=>if m.sequence_len(a).is_some(){m.sequence_iterator(a,"values")}else{let iter=m.get(a,"\0s0");m.call(iter,a,&[])},
  Resume=>{let Some(v)=m.iterator_next(a)else{let f=m.get(a,"next");let rec=m.call(f,a,&[]);let done=m.get(rec,"done");let value=m.get(rec,"value");return m.array(vec![done,value])};
  m.array(vec![boolean(v.is_none()),v.unwrap_or(U)])},
- At=>m.items(a).and_then(|xs|xs.get(b as usize).copied()).unwrap_or(U),
+ At=>m.sequence_item(a,b as usize).unwrap_or(U),
 }

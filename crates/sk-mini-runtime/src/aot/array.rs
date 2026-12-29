@@ -84,6 +84,7 @@ pub(crate) struct Array {
 
 #[derive(Clone, Copy)]
 pub(super) struct IndexAttributes {
+    pub accessor: Option<u32>,
     pub writable: bool,
     pub enumerable: bool,
     pub configurable: bool,
@@ -205,6 +206,10 @@ impl Array {
         self.restrictions.as_ref()?.indices.get(&i).copied()
     }
 
+    pub(super) fn accessor(&self, i: usize) -> Option<u32> {
+        self.attributes(i)?.accessor
+    }
+
     pub(super) fn enumerable(&self, i: usize) -> bool {
         self.attributes(i).is_none_or(|a| a.enumerable)
     }
@@ -215,6 +220,9 @@ impl Array {
         value: u64,
         attrs: IndexAttributes,
     ) -> Result<(), String> {
+        if attrs.accessor.is_some() {
+            self.guard_inherited_elements();
+        }
         self.write(index, value)?;
         if attrs.writable && attrs.enumerable && attrs.configurable {
             if let Some(limits) = &mut self.restrictions {
@@ -230,7 +238,7 @@ impl Array {
         let Some(r) = &self.restrictions else {
             return true;
         };
-        let present = self.elements().nth(i).is_some_and(|v| v != 0);
+        let present = self.accessor(i).is_some() || self.elements().nth(i).is_some_and(|v| v != 0);
         if value == 0 {
             !present
                 || (r.level < Integrity::Sealed && r.indices.get(&i).is_none_or(|a| a.configurable))

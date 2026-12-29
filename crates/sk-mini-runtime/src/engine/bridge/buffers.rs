@@ -1,21 +1,21 @@
 #![allow(unsafe_op_in_unsafe_fn, non_snake_case)]
 use super::{dec, enc, live, vm, Finalizers, G};
-use crate::engine::{boolean, idx, num, Cell, Vm, U, V};
+use crate::engine::{boolean, num, Cell, Vm, U, V};
 use redjs::{
     capi::{self, JSTypedArrayBytesDeallocator, JSValueRef},
     glue::{brand, RjsAbInfo, RjsBrandInfo, RjsHeldBytes, RjsTaInfo, BAD_ARG, OK},
 };
 use std::{
-    cell::{Cell as Flag, UnsafeCell},
+    cell::UnsafeCell,
     collections::HashMap,
     ptr::{self, null_mut},
     rc::Rc,
 };
 
-const MAX_BYTES: usize = 8_000_000;
+const MAX_BYTES: usize = 128 * 1024 * 1024;
 const DATA_VIEW: u32 = 12;
 const FLOAT16: u32 = 13;
-const TYPES: [&str; 10] = [
+const TYPES: [&str; 12] = [
     "",
     "Int8Array",
     "Uint8Array",
@@ -26,6 +26,8 @@ const TYPES: [&str; 10] = [
     "Uint32Array",
     "Float32Array",
     "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array",
 ];
 
 fn kind(name: &str) -> Option<u32> {
@@ -53,7 +55,7 @@ fn width(k: u32) -> usize {
         0..=3 | DATA_VIEW => 1,
         4 | 5 | FLOAT16 => 2,
         6..=8 => 4,
-        9 => 8,
+        9..=11 => 8,
         _ => unreachable!(),
     }
 }
@@ -109,7 +111,6 @@ pub(super) struct Bytes {
     n: usize,
     max: Option<usize>,
     lease: bool,
-    dirty: Flag<bool>,
 }
 impl Bytes {
     fn new(n: usize) -> Option<Self> {
@@ -125,7 +126,6 @@ impl Bytes {
             n,
             max: None,
             lease: false,
-            dirty: Flag::new(false),
         })
     }
     fn with_limit(n: usize, max: Option<usize>) -> Result<Self, String> {
@@ -158,7 +158,6 @@ impl Bytes {
             n,
             max: None,
             lease,
-            dirty: Flag::new(false),
         })
     }
     fn ptr(&self) -> *mut u8 {
@@ -224,6 +223,14 @@ pub(crate) struct Buffers {
     pinned: HashMap<V, Rc<Bytes>>,
 }
 impl Buffers {
+    pub(crate) fn typed_bytes(&self) -> usize {
+        self.views
+            .values()
+            .filter(|view| view.k != DATA_VIEW)
+            .map(|view| view.len * width(view.k))
+            .sum()
+    }
+
     pub(crate) fn owner_bytes(&self, v: V) -> usize {
         self.bytes(v).map_or(0, |b| b.max.unwrap_or(b.n))
     }
@@ -267,12 +274,6 @@ impl Vm {
         receiver: V,
         args: &[V],
     ) -> Result<V, String> {
-        if matches!(method, "seq.slice" | "seq.reverse")
-            && let Some(b) = self.bridge.buffers.pinned.get(&receiver)
-        {
-            b.dirty.set(true);
-            self.sync_buffers();
-        }
         let value = self
             .buffer_builtin(method, receiver, args)
             .ok_or("Invalid buffer method or receiver.")?;
@@ -345,15 +346,10 @@ impl Vm {
             unsafe { ptr::write_bytes(b.ptr().add(n), 0, b.n - n) }
         }
         b.n = n;
-        b.dirty.set(true);
         for v in &affected[1..] {
             let view = bufs.views.get_mut(v).unwrap();
             (view.offset, view.len) = view.bounds(n).unwrap_or_default();
-            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(*v).unwrap()] {
-                xs.resize(view.len, num(0.));
-            }
         }
-        self.sync_buffers();
         Ok((U, affected))
     }
 
@@ -382,7 +378,7 @@ impl Vm {
         let start = view.offset + offset;
         let order = |word: u64| if little { word } else { word.swap_bytes() };
         if let Some(word) = value {
-            self.write_backing(receiver, view.ab, 9, start, order(word));
+            bytes.write(9, start, order(word));
             Ok(0)
         } else {
             Ok(order(bytes.read_word(9, start)))
@@ -390,15 +386,9 @@ impl Vm {
     }
 
     pub(crate) fn pin_aot_typed(&mut self, v: V) -> Result<Option<RjsHeldBytes>, String> {
-        if !matches!(self.cell(v), Some(Cell::Typed(..)))
-            && !self.is_data_view(v)
-            && !self.is_buffer(v)
-        {
+        let Some(ab) = self.buffer_owner(v) else {
             return Ok(None);
-        }
-        let ab = self
-            .buffer_owner(v)
-            .ok_or("Unsupported AOT typed array view.")?;
+        };
         if let Some(b) = self.bridge.buffers.bytes(ab).cloned() {
             // Host detachment must not invalidate raw pointers published to native code.
             self.bridge.buffers.pinned.insert(v, b);
@@ -440,19 +430,49 @@ impl Vm {
         }
     }
 
+    pub(crate) fn bigint_view(&self, v: V) -> bool {
+        self.bridge
+            .buffers
+            .views
+            .get(&v)
+            .is_some_and(|view| matches!(view.k, 10 | 11))
+    }
+
+    pub(crate) fn bigint_word(&self, v: V, index: usize) -> Option<(u32, u64)> {
+        let (view, b) = self.typed_parts(v)?;
+        (matches!(view.k, 10 | 11) && index < view.len)
+            .then(|| (view.k, b.read_word(view.k, view.offset + index * 8)))
+    }
+
+    pub(crate) fn write_bigint(&mut self, v: V, index: usize, word: u64) {
+        if let Some((view, b)) = self.typed_parts(v)
+            && matches!(view.k, 10 | 11)
+            && index < view.len
+        {
+            b.write(view.k, view.offset + index * 8, word);
+        }
+    }
+
     pub(crate) fn aot_typed_get(&self, v: V, index: usize) -> Option<u64> {
-        let view = self.bridge.buffers.views.get(&v)?;
+        self.typed_get(v, index).map(enc)
+    }
+
+    pub(crate) fn typed_len(&self, v: V) -> Option<usize> {
+        self.typed_view(v).map(|view| view.len)
+    }
+
+    fn typed_view(&self, v: V) -> Option<View> {
+        self.buffer_view(v).filter(|view| view.k != DATA_VIEW)
+    }
+
+    pub(in crate::engine) fn typed_get(&self, v: V, index: usize) -> Option<V> {
+        let view = self.typed_view(v)?;
         let b = self.bridge.buffers.bytes(view.ab)?;
-        (index < view.len).then(|| enc(b.read(view.k, view.offset + index * width(view.k))))
+        (!matches!(view.k, 10 | 11) && index < view.len)
+            .then(|| b.read(view.k, view.offset + index * width(view.k)))
     }
 
     pub(crate) fn aot_typed_new(&mut self, k: u32, args: &[V]) -> Result<V, String> {
-        if let Some(&v) = args.first()
-            && let Some(bytes) = self.bridge.buffers.pinned.get(&v)
-        {
-            bytes.dirty.set(true);
-            self.sync_buffers();
-        }
         self.typed_new(k, args)
             .filter(|&v| v != U)
             .ok_or_else(|| "Invalid AOT typed array length or offset.".into())
@@ -497,10 +517,7 @@ impl Vm {
             if len > MAX_BYTES / w {
                 return None;
             }
-            let mut xs = Vec::new();
-            xs.try_reserve_exact(len).ok()?;
-            xs.extend((0..len).map(|i| b.read(k, offset + i * w)));
-            self.alloc(Cell::Typed(xs, type_name(k).into()))
+            self.alloc(Cell::Typed)
         };
         if v == U {
             return None;
@@ -517,32 +534,10 @@ impl Vm {
         );
         Some(v)
     }
-    fn buffer_view(&mut self, v: V) -> Option<View> {
-        if let Some(&view) = self.bridge.buffers.views.get(&v) {
-            return Some(view);
-        }
-        let Some(Cell::Typed(xs, ty)) = self.cell(v) else {
-            return None;
-        };
-        let k = kind(ty)?;
-        let len = xs.len();
-        let b = Bytes::new(len.checked_mul(width(k))?)?;
-        for (i, &x) in xs.iter().enumerate() {
-            b.write(k, i * width(k), encode(k, self.number(x)))
-        }
-        let ab = self.attach_buffer(b)?;
-        let view = View {
-            ab,
-            k,
-            offset: 0,
-            len,
-            requested: None,
-        };
-        self.gc.remember(idx(v)?);
-        self.bridge.buffers.views.insert(v, view);
-        Some(view)
+    fn buffer_view(&self, v: V) -> Option<View> {
+        self.bridge.buffers.views.get(&v).copied()
     }
-    fn buffer_owner(&mut self, v: V) -> Option<V> {
+    fn buffer_owner(&self, v: V) -> Option<V> {
         if self.is_buffer(v) {
             Some(v)
         } else {
@@ -600,83 +595,106 @@ impl Vm {
             return None;
         }
         let b = self.bridge.buffers.buffers.get_mut(&ab)?.take()?;
-        for (&v, view) in &mut self.bridge.buffers.views {
+        for view in self.bridge.buffers.views.values_mut() {
             if view.ab == ab {
                 view.len = 0;
                 view.offset = 0;
-                if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(v)?] {
-                    *xs = Vec::new();
-                }
             }
         }
         Rc::try_unwrap(b).ok()
     }
-    // A native call can mutate any byte it borrowed, including bytes aliased by other views.
-    pub(super) fn sync_pinned_buffers(&mut self) {
-        if self.bridge.buffers.pinned.is_empty() {
+    pub(crate) fn buffer_write(&mut self, v: V, i: usize, x: f64) {
+        let Some(view) = self.typed_view(v) else {
             return;
+        };
+        if i < view.len
+            && let Some(b) = self.bridge.buffers.bytes(view.ab)
+        {
+            b.write(view.k, view.offset + i * width(view.k), encode(view.k, x));
         }
-        for bytes in self.bridge.buffers.pinned.values() {
-            bytes.dirty.set(true);
-        }
-        self.sync_buffers();
+    }
+    fn typed_parts(&self, v: V) -> Option<(View, &Bytes)> {
+        let view = self.typed_view(v)?;
+        let bytes = self.bridge.buffers.bytes(view.ab)?;
+        view.bounds(bytes.n)?;
+        Some((view, bytes))
     }
 
-    pub(crate) fn sync_buffers(&mut self) {
-        let bufs = &self.bridge.buffers;
-        for (&v, view) in &bufs.views {
-            let Some(b) = bufs.bytes(view.ab) else {
-                continue;
-            };
-            if !b.dirty.get() {
-                continue;
-            }
-            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(v).unwrap()] {
-                for (i, x) in xs.iter_mut().take(view.len).enumerate() {
-                    *x = b.read(view.k, view.offset + i * width(view.k));
-                }
-            }
+    pub(crate) fn copy_typed(
+        &mut self,
+        target: V,
+        offset: usize,
+        source: V,
+        start: usize,
+        count: usize,
+    ) -> Result<(), String> {
+        let invalid = "Typed array range is out of bounds.";
+        let (src, from) = self.typed_parts(source).ok_or(invalid)?;
+        let (dst, to) = self.typed_parts(target).ok_or(invalid)?;
+        if start > src.len
+            || count > src.len - start
+            || offset > dst.len
+            || count > dst.len - offset
+        {
+            return Err(invalid.into());
         }
-        for b in bufs.buffers.values().flatten() {
-            b.dirty.set(false)
+        let (sw, dw) = (width(src.k), width(dst.k));
+        let begin = src.offset + start * sw;
+        let out = dst.offset + offset * dw;
+        if matches!(src.k, 10 | 11) != matches!(dst.k, 10 | 11) {
+            return Err("Cannot mix BigInt and number typed arrays.".into());
         }
+        if src.k == dst.k || matches!(src.k, 10 | 11) {
+            // SAFETY: both ranges are in bounds. copy permits overlapping subarrays.
+            unsafe { ptr::copy(from.ptr().add(begin), to.ptr().add(out), count * sw) }
+            return Ok(());
+        }
+        let snapshot;
+        let source_addr = from.ptr().addr() + begin;
+        let target_addr = to.ptr().addr() + out;
+        let (from, begin) = if source_addr < target_addr + count * dw
+            && target_addr < source_addr + count * sw
+        {
+            snapshot = Bytes::new(count * sw).ok_or("Unable to copy the typed array.")?;
+            // SAFETY: the snapshot is distinct and fits the checked range, even for aliased external buffers.
+            unsafe { ptr::copy_nonoverlapping(from.ptr().add(begin), snapshot.ptr(), count * sw) }
+            (&snapshot, 0)
+        } else {
+            (from, begin)
+        };
+        for i in 0..count {
+            let value = f64::from_bits(from.read(src.k, begin + i * sw));
+            to.write(dst.k, out + i * dw, encode(dst.k, value));
+        }
+        Ok(())
     }
-    pub(crate) fn buffer_write(&mut self, v: V, i: usize, x: f64) {
-        let Some(Cell::Typed(xs, ty)) = self.cell_mut(v) else {
+
+    pub(crate) fn fill_typed(&mut self, v: V, start: usize, end: usize, x: f64) {
+        let Some((view, b)) = self.typed_parts(v) else {
             return;
         };
-        let Some(slot) = xs.get_mut(i) else { return };
-        let Some(k) = kind(ty) else { return };
-        let word = encode(k, x);
-        *slot = decode(k, word);
-        let Some(&view) = self.bridge.buffers.views.get(&v) else {
-            return;
-        };
-        if i >= view.len {
+        let end = end.min(view.len);
+        if start >= end {
             return;
         }
-        let start = view.offset + i * width(k);
-        self.write_backing(v, view.ab, k, start, word);
-    }
-    fn write_backing(&mut self, v: V, ab: V, k: u32, start: usize, word: u64) {
-        let bufs = &self.bridge.buffers;
-        let Some(b) = bufs.bytes(ab) else { return };
-        let end = start + width(k);
-        b.write(k, start, word);
-        for (&other, alias) in &bufs.views {
-            if other == v || alias.ab != ab || alias.offset >= end {
-                continue;
+        let w = width(view.k);
+        let word = encode(view.k, x);
+        if w == 1 || word == 0 {
+            // SAFETY: the range is clipped to the attached view.
+            unsafe {
+                ptr::write_bytes(
+                    b.ptr().add(view.offset + start * w),
+                    word as u8,
+                    (end - start) * w,
+                )
             }
-            let w = width(alias.k);
-            let low = start.saturating_sub(alias.offset) / w;
-            let high = ((end - alias.offset).div_ceil(w)).min(alias.len);
-            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(other).unwrap()] {
-                for j in low..high {
-                    xs[j] = b.read(alias.k, alias.offset + j * w)
-                }
+        } else {
+            for i in start..end {
+                b.write(view.k, view.offset + i * w, word);
             }
         }
     }
+
     pub(crate) fn buffer_brand(&mut self, v: V) -> Option<RjsBrandInfo> {
         let mut info = RjsBrandInfo::default();
         if self.is_buffer(v) {
@@ -684,7 +702,6 @@ impl Vm {
             if let Some(b) = self.bridge.buffers.bytes(v) {
                 info.data = b.ptr().cast();
                 info.byte_length = b.n as u64;
-                b.dirty.set(true);
                 if !self.transferable(b) {
                     info.flags |= brand::F_NOT_DETACHABLE;
                 } else if matches!(b.storage, Storage::Local(_)) {
@@ -749,21 +766,19 @@ impl Vm {
                 _ => None,
             };
         }
-        let k = match self.cell(v)? {
-            Cell::Typed(_, ty) => kind(ty)?,
+        let view = match self.cell(v)? {
+            Cell::Typed => self.typed_view(v)?,
             Cell::Native(ty) if key == "BYTES_PER_ELEMENT" => {
                 return Some(num(width(kind(ty)?) as f64));
             }
             _ => return None,
         };
         match key {
-            "byteLength" => Some(num((self.items(v)?.len() * width(k)) as f64)),
-            "byteOffset" => Some(num(
-                self.bridge.buffers.views.get(&v).map_or(0, |t| t.offset) as f64,
-            )),
-            "buffer" => Some(self.buffer_view(v)?.ab),
-            "constructor" => Some(self.native(type_name(k))),
-            "BYTES_PER_ELEMENT" => Some(num(width(k) as f64)),
+            "byteLength" => Some(num((view.len * width(view.k)) as f64)),
+            "byteOffset" => Some(num(view.offset as f64)),
+            "buffer" => Some(view.ab),
+            "constructor" => Some(self.native(type_name(view.k))),
+            "BYTES_PER_ELEMENT" => Some(num(width(view.k) as f64)),
             _ => None,
         }
     }
@@ -777,6 +792,11 @@ impl Vm {
             Some(n as usize)
         }
     }
+    fn new_typed(&mut self, k: u32, len: usize) -> Option<V> {
+        let ab = self.attach_buffer(Bytes::new(len.checked_mul(width(k))?)?)?;
+        self.attach_view(ab, k, 0, Some(len))
+    }
+
     fn typed_new(&mut self, k: u32, args: &[V]) -> Option<V> {
         let a = args.first().copied().unwrap_or(U);
         if self.is_buffer(a) {
@@ -790,22 +810,22 @@ impl Vm {
         if k == DATA_VIEW {
             return None;
         }
-        let xs = if let Some(source) = self.items(a) {
-            if source.len() > MAX_BYTES / width(k) {
-                return None;
+        if let Some(len) = self.typed_len(a) {
+            let target = self.new_typed(k, len)?;
+            self.copy_typed(target, 0, a, 0, len).ok()?;
+            return Some(target);
+        }
+        if let Some(source) = self.items(a) {
+            let len = source.len();
+            let w = width(k);
+            let b = Bytes::new(len.checked_mul(w)?)?;
+            for (i, &v) in source.iter().enumerate() {
+                b.write(k, i * w, encode(k, self.number(v)));
             }
-            source
-                .iter()
-                .map(|&v| decode(k, encode(k, self.number(v))))
-                .collect()
-        } else {
-            let n = self.to_index(a)?;
-            if n > MAX_BYTES / width(k) {
-                return None;
-            }
-            vec![num(0.); n]
-        };
-        Some(self.alloc(Cell::Typed(xs, type_name(k).into())))
+            let ab = self.attach_buffer(b)?;
+            return self.attach_view(ab, k, 0, Some(len));
+        }
+        self.new_typed(k, self.to_index(a)?)
     }
     fn view_range(&self, len: usize, args: &[V]) -> (usize, usize) {
         let at = |i: usize, default: usize| match args.get(i).copied() {
@@ -839,9 +859,7 @@ impl Vm {
             );
         }
         if key == "ArrayBuffer.isView" {
-            return Some(boolean(
-                self.is_data_view(a) || matches!(self.cell(a), Some(Cell::Typed(..))),
-            ));
+            return Some(boolean(self.buffer_view(a).is_some()));
         }
         if key == "DataView" {
             return Some(
@@ -880,7 +898,7 @@ impl Vm {
             };
             if write {
                 let word = encode(k, self.number(args.get(1).copied().unwrap_or(U)));
-                self.write_backing(receiver, view.ab, k, start, order(word));
+                b.write(k, start, order(word));
                 return Some(U);
             }
             return Some(decode(k, order(b.read_word(k, start))));
@@ -898,60 +916,80 @@ impl Vm {
             return Some(self.attach_buffer(copy).unwrap_or(U));
         }
         let method = key.strip_prefix("seq.")?;
-        let Cell::Typed(xs, ty) = self.cell(receiver)? else {
-            return None;
+        let view = self.typed_view(receiver)?;
+        let Some(b) = self
+            .bridge
+            .buffers
+            .bytes(view.ab)
+            .filter(|b| view.bounds(b.n).is_some())
+        else {
+            return Some(self.fail("The typed array is detached or out of bounds."));
         };
-        let k = kind(ty)?;
-        let len = xs.len();
+        let (k, len) = (view.k, view.len);
         match method {
             "set" => {
-                let Some(source) = self.items(a).cloned() else {
+                let Some(count) = self.sequence_len(a) else {
                     return Some(self.fail("Expected an array or typed array"));
                 };
                 let offset = self.to_index(args.get(1).copied().unwrap_or(U));
-                let Some(offset) = offset.filter(|&o| o <= len && source.len() <= len - o) else {
+                let Some(offset) = offset.filter(|&o| o <= len && count <= len - o) else {
                     return Some(self.fail("Typed array write out of range"));
                 };
-                for (i, x) in source.into_iter().enumerate() {
-                    self.buffer_write(receiver, offset + i, self.number(x))
+                if let Some(source) = self.items(a) {
+                    for (i, &x) in source.iter().enumerate() {
+                        b.write(
+                            k,
+                            view.offset + (offset + i) * width(k),
+                            encode(k, self.number(x)),
+                        );
+                    }
+                } else if let Err(e) = self.copy_typed(receiver, offset, a, 0, count) {
+                    return Some(self.fail(e));
                 }
                 Some(U)
             }
             "fill" => {
                 let x = self.number(a);
                 let (start, end) = self.view_range(len, args.get(1..).unwrap_or_default());
-                for i in start..end {
-                    self.buffer_write(receiver, i, x)
-                }
+                self.fill_typed(receiver, start, end, x);
                 Some(receiver)
             }
             "reverse" => {
-                let xs = xs.clone();
-                for (i, x) in xs.into_iter().rev().enumerate() {
-                    self.buffer_write(receiver, i, self.number(x))
+                for i in 0..len / 2 {
+                    let left = view.offset + i * width(k);
+                    let right = view.offset + (len - 1 - i) * width(k);
+                    let word = b.read_word(k, left);
+                    b.write(k, left, b.read_word(k, right));
+                    b.write(k, right, word);
                 }
                 Some(receiver)
             }
             "slice" => {
                 let (start, end) = self.view_range(len, args);
-                Some(self.alloc(Cell::Typed(xs[start..end].to_vec(), ty.clone())))
+                let Some(result) = self.new_typed(k, end - start) else {
+                    return Some(self.fail("Unable to allocate typed array slice."));
+                };
+                Some(
+                    match self.copy_typed(result, 0, receiver, start, end - start) {
+                        Ok(()) => result,
+                        Err(e) => self.fail(e),
+                    },
+                )
             }
             "subarray" => {
                 let (start, end) = self.view_range(len, args);
-                let v = self.buffer_view(receiver).and_then(|view| {
-                    self.attach_view(
-                        view.ab,
-                        k,
-                        view.offset + start * width(k),
-                        if view.requested.is_some_and(|(_, len)| len.is_none())
-                            && args.get(1).is_none_or(|&v| v == U)
-                        {
-                            None
-                        } else {
-                            Some(end - start)
-                        },
-                    )
-                });
+                let v = self.attach_view(
+                    view.ab,
+                    k,
+                    view.offset + start * width(k),
+                    if view.requested.is_some_and(|(_, len)| len.is_none())
+                        && args.get(1).is_none_or(|&v| v == U)
+                    {
+                        None
+                    } else {
+                        Some(end - start)
+                    },
+                );
                 Some(v.unwrap_or_else(|| self.fail("Invalid subarray")))
             }
             _ => None,
@@ -973,7 +1011,6 @@ impl Vm {
             info.length = len as u64;
             info.byte_length = (len * width(info.kind)) as u64;
             info.data = b.ptr().wrapping_add(offset).cast();
-            b.dirty.set(true);
             if hold {
                 info.token = Rc::into_raw(b.clone()).cast_mut().cast()
             }
@@ -992,13 +1029,139 @@ fn pinned_writes_are_visible_inside_the_next_host_callback() {
     let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
     let view = m.aot_typed_new(2, &[num(1.)]).unwrap();
     let held = m.pin_aot_typed(view).unwrap().unwrap();
-    m.sync_buffers();
     // SAFETY: the pinned one-byte view is live until this VM is dropped.
     unsafe { held.data.cast::<u8>().write(73) };
     assert_eq!(
         m.red_call(U, view, &[], U, read as *const () as usize),
         num(73.)
     );
+}
+
+#[test]
+fn aliases_read_live_bytes_between_native_calls() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let bytes = m.aot_typed_new(2, &[num(12.)]).unwrap();
+    let ab = m.get(bytes, "buffer");
+    let words = m.aot_typed_new(5, &[ab, num(2.), num(3.)]).unwrap();
+    let data = m.aot_typed_new(DATA_VIEW, &[ab, num(1.)]).unwrap();
+    let held = m.pin_aot_typed(bytes).unwrap().unwrap();
+    let iter = m.sequence_iterator(words, "values");
+    // SAFETY: the pin covers all twelve bytes and no other thread can access them.
+    unsafe { held.data.cast::<u8>().add(3).write(0x12) };
+    assert_eq!(m.get(words, "0"), num(0x1200 as f64));
+    assert_eq!(m.iterator_next(iter), Some(Some(num(0x1200 as f64))));
+    m.aot_buffer_method(
+        "DataView.prototype.setUint16",
+        data,
+        &[num(2.), num(0xabcd as f64)],
+    )
+    .unwrap();
+    assert_eq!(
+        m.sequence_snapshot(words).unwrap(),
+        [num(0xab00 as f64), num(0xcd as f64), num(0.)]
+    );
+    m.set(words, "1", num(0x9876 as f64));
+    assert_eq!(m.get(bytes, "4"), num(0x76 as f64));
+    // SAFETY: the original pin is still live.
+    assert_eq!(unsafe { held.data.cast::<u8>().add(5).read() }, 0x98);
+}
+
+#[test]
+fn views_have_constant_heap_cost_and_keep_only_their_owner_alive() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let ab = m.aot_array_buffer(1024 * 1024, None).unwrap();
+    let before = m.gc.allocated;
+    let small = m.aot_typed_new(2, &[ab, num(0.), num(1.)]).unwrap();
+    let small_cost = m.gc.allocated - before;
+    let before = m.gc.allocated;
+    let large = m.aot_typed_new(2, &[ab]).unwrap();
+    assert_eq!(m.gc.allocated - before, small_cost);
+    m.pin_aot_typed(small).unwrap().unwrap();
+    m.pin_aot_typed(large).unwrap().unwrap();
+    m.buffer_write(small, 0, 187.);
+    m.scoped_roots(&[large], |m| {
+        m.collect(true);
+        assert!(m.typed_len(small).is_none());
+        assert!(!m.bridge.buffers.pinned.contains_key(&small));
+        assert_eq!(m.get(large, "0"), num(187.));
+        assert_eq!(m.get(large, "buffer"), ab);
+        m.collect(false);
+        assert_eq!(m.aot_buffer_length(ab), Ok(1024 * 1024));
+    });
+    m.collect(true);
+    assert!(!m.is_buffer(ab));
+    assert!(!m.bridge.buffers.pinned.contains_key(&large));
+}
+
+#[test]
+fn host_hold_keeps_external_bytes_alive_after_the_last_view_is_collected() {
+    unsafe extern "C" fn release(_: G, context: G) {
+        // SAFETY: the test keeps this counter alive until the VM and its hold are gone.
+        unsafe { *context.cast::<usize>() += 1 };
+    }
+
+    let mut releases = 0usize;
+    let mut storage = [0u32; 2];
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let g = m.red_ctx();
+    // SAFETY: the external storage and release counter outlive the VM.
+    let ab = unsafe {
+        JSObjectMakeArrayBufferWithBytesNoCopy(
+            g,
+            storage.as_mut_ptr().cast(),
+            size_of_val(&storage),
+            Some(release),
+            (&raw mut releases).cast(),
+            null_mut(),
+        )
+    };
+    let ab = dec(ab as u64);
+    let view = m.aot_typed_new(7, &[ab, num(4.)]).unwrap();
+    let pin = m.pin_aot_typed(view).unwrap().unwrap();
+    let mut hold = RjsHeldBytes::default();
+    // SAFETY: the live view is owned by this VM and hold is writable.
+    assert_eq!(unsafe { rjs_bytes_hold(g, enc(view), &mut hold) }, OK);
+    assert_eq!(hold.data, pin.data);
+    m.buffer_write(view, 0, 42.);
+    m.collect(true);
+    assert!(!m.is_buffer(ab));
+    assert_eq!(releases, 0);
+    // SAFETY: the hold retains the second word until unhold consumes the token.
+    unsafe {
+        assert_eq!(hold.data.cast::<u32>().read(), 42);
+        rjs_arraybuffer_unhold(g, hold.token);
+    }
+    assert_eq!(releases, 1);
+    drop(m);
+    assert_eq!(releases, 1);
+}
+
+#[test]
+fn typed_copies_preserve_source_bytes_across_overlap_and_conversion() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let ab = m.aot_array_buffer(16, None).unwrap();
+    let bytes = m.aot_typed_new(2, &[ab, num(2.), num(4.)]).unwrap();
+    let words = m.aot_typed_new(5, &[ab, num(2.), num(4.)]).unwrap();
+    let input = m.array(vec![num(1.), num(2.), num(3.), num(4.)]);
+    m.aot_buffer_method("seq.set", bytes, &[input]).unwrap();
+    m.aot_buffer_method("seq.set", words, &[bytes]).unwrap();
+    assert_eq!(m.sequence_snapshot(words), m.sequence_snapshot(input));
+    m.copy_typed(words, 1, words, 0, 3).unwrap();
+    assert_eq!(
+        m.sequence_snapshot(words).unwrap(),
+        [num(1.), num(1.), num(2.), num(3.)]
+    );
+    let bits = m.aot_typed_new(7, &[ab]).unwrap();
+    let floats = m.aot_typed_new(8, &[ab, num(4.), num(2.)]).unwrap();
+    let nan = 0x7fc0_1234 as f64;
+    m.buffer_write(bits, 1, nan);
+    let slice = m
+        .aot_buffer_method("seq.slice", floats, &[num(0.), num(1.)])
+        .unwrap();
+    let copy = m.aot_typed_new(8, &[slice]).unwrap();
+    m.aot_buffer_method("seq.reverse", floats, &[]).unwrap();
+    assert_eq!(m.get(bits, "2"), num(nan));
+    assert_eq!(m.aot_view_bytes(copy).unwrap(), &(nan as u32).to_le_bytes());
 }
 
 fn data_view_method(name: &str) -> Option<(bool, u32)> {
@@ -1036,15 +1199,7 @@ pub unsafe extern "C" fn JSObjectMakeTypedArray(
     let Some(k) = from_capi(ty) else {
         return null_mut();
     };
-    if len > MAX_BYTES / width(k) {
-        return null_mut();
-    }
-    let m = vm(g);
-    object(
-        Bytes::new(len * width(k))
-            .and_then(|b| m.attach_buffer(b))
-            .and_then(|ab| m.attach_view(ab, k, 0, Some(len))),
-    )
+    object(vm(g).new_typed(k, len))
 }
 
 #[unsafe(no_mangle)]

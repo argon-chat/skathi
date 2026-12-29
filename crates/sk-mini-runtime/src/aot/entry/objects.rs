@@ -322,6 +322,9 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     if let NativeCell::Array(a) = receiver
         && let Some(i) = index(c, key)
     {
+        if a.accessor(i).is_some() {
+            return Ok(Some(UNDEF));
+        }
         return Ok(a.elements().nth(i).filter(|v| *v != 0));
     }
     if let NativeCell::Object(o) = receiver
@@ -444,6 +447,7 @@ pub(super) fn resolve(
         if let Some(&NativeCell::Host(_, handle) | &NativeCell::Method(_, handle)) =
             c.vm.native_cell(base)
             && handle != crate::engine::U
+            && super::typed::view(c, base).is_none()
             && let Some(value) = c.host_get(handle, key)?
         {
             return Ok(Some(value));
@@ -525,6 +529,9 @@ pub(super) fn set(
             ancestor = parent(c, ancestor);
         }
     }
+    if matches!(c.vm.native_cell(receiver), Some(NativeCell::Closure(_))) {
+        resolved_own(c, receiver, key)?;
+    }
     match descriptors::write_mode_for(c, base, key, receiver)? {
         descriptors::Write::Store => {}
         descriptors::Write::Proxy => {
@@ -547,11 +554,11 @@ pub(super) fn set(
     if let Some(handle) = super::typed::view(c, base)
         && let Some(i) = descriptors::typed_index(c, key)
     {
-        let n = super::numbers::coerce(c, value)?;
-        c.vm.buffer_write(handle, i, n);
+        super::typed::write(c, handle, i, value)?;
         return Ok(true);
     }
     if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+        && super::typed::view(c, base).is_none()
         && own(c, base, key)?.is_none()
         && let Some(name) = c.layout.name(&c.image, key)
     {
@@ -561,6 +568,16 @@ pub(super) fn set(
 }
 
 pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Result<(), String> {
+    store_with_descriptor(c, base, key, value, false)
+}
+
+pub(super) fn store_with_descriptor(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    value: u64,
+    non_default: bool,
+) -> Result<(), String> {
     c.vm.native_cells.check_lifetime(base)?;
     if base == c.globals.object.bits {
         return c.globals.set(c.vm, key, value);
@@ -573,7 +590,7 @@ pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Resul
         c.vm.native_store(base);
         return Ok(());
     }
-    if access::store_named(c, base, key, value)? {
+    if access::store_named(c, base, key, value, non_default)? {
         return Ok(());
     }
     let has_added = c.vm.native_cells.added_keys.contains_key(&base);
@@ -680,8 +697,20 @@ pub(super) fn delete(c: &mut Calls<'_>, base: u64, key: u32, strict: bool) -> Re
             };
         }
     }
+    if let Some(handle) = super::typed::view(c, base)
+        && let Some(i) = descriptors::typed_index(c, key)
+    {
+        if i >= c.vm.typed_len(handle).unwrap_or_default() {
+            return Ok(true);
+        }
+        return if strict {
+            Err("Cannot delete a typed array element.".into())
+        } else {
+            Ok(false)
+        };
+    }
     let field = deletion_field(c, base, key)?;
-    if field.is_none() && own(c, base, key)?.is_none() {
+    if field.is_none() && resolved_own(c, base, key)?.is_none() {
         if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
             && let Some(name) = c.layout.name(&c.image, key)
             && let Some(ok) = c.vm.host_proxy_delete(handle, &name)?

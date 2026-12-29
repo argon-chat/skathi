@@ -14,6 +14,7 @@ pub(super) static EXECUTABLE_KINDS: [[u64; 8]; 3] = [[0; 8]; 3];
 pub(super) struct ClosureInfo {
     pub(super) word: u64,
     pub(super) length: usize,
+    pub(super) fixed_prototype: bool,
     pub(super) slim: bool,
     asynchronous: bool,
     pub(super) count: usize,
@@ -74,6 +75,7 @@ impl ClosureInfo {
         (references <= count).then_some(Self {
             word: entry,
             length,
+            fixed_prototype: facts[0] & (1 << 1) != 0,
             slim: facts[0] & (1 << 3) != 0,
             asynchronous: facts[0] & (1 << 4) != 0,
             count: count as usize,

@@ -164,10 +164,11 @@ impl<'a> Builder<'a> {
             },
             6 => {
                 let index = self.count()?;
-                let Some(Cell::List(blobs)) = m.cell(self.blobs) else {
-                    return None;
-                };
-                Some(blobs.get(index).copied().unwrap_or(U))
+                match m.cell(self.blobs)? {
+                    Cell::List(blobs) => Some(blobs.get(index).copied().unwrap_or(U)),
+                    Cell::Aot(NativeCell::Array(_)) => Some(m.get(self.blobs, &index.to_string())),
+                    _ => None,
+                }
             }
             7 => {
                 let count = self.count()?;
@@ -327,6 +328,29 @@ mod tests {
         assert_eq!(node(&mut m, num(f64::INFINITY)).kind, kind::NULL);
         assert_eq!(node(&mut m, num(f64::NAN)).kind, kind::NULL);
         assert!(node(&mut m, num(-0.)).number.is_sign_negative());
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn image_array_retains_blob_identity_during_json_build() {
+        use crate::aot::{
+            entry::{tests::compile, Instance},
+            Image,
+        };
+        let bytes = compile("globalThis.value = {};");
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays pinned and the module roots the blob during the build.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            let value = vm(g).host_value(m.global("value").unwrap().bits).unwrap();
+            let mut list = 0;
+            assert_eq!(glue::rjs_array_create(g, 1, &mut list), glue::OK);
+            assert_eq!(glue::rjs_define_index(g, list, 0, enc(value)), glue::OK);
+            assert_eq!(Vm::fresh_array_result(g, list).unwrap(), list);
+            assert_eq!(build(vm(g), &[6, 0, 0, 0, 0], dec(list)), (glue::OK, value));
+        }
     }
 
     #[test]

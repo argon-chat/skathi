@@ -11,13 +11,14 @@ pub(super) fn compile_named(name: &str, source: &str) -> Vec<u8> {
 }
 
 pub(super) fn compile_files(name: &str, source: &str, modules: &[(&str, &str)]) -> Vec<u8> {
-    compile_image(name, source, modules, |_, _| ()).0
+    compile_image(name, source, modules, &[], |_, _| ()).0
 }
 
 fn compile_image<T>(
     name: &str,
     source: &str,
     modules: &[(&str, &str)],
+    options: &[&str],
     inspect: impl FnOnce(&std::path::Path, &std::ffi::OsStr) -> T,
 ) -> (Vec<u8>, T) {
     assert!(matches!(name, "entry.ts" | "entry.cjs"));
@@ -34,6 +35,7 @@ fn compile_image<T>(
     let output = process::Command::new(&compiler)
         .current_dir(&dir)
         .args(["compile", name, "entry.ir", "entry.image"])
+        .args(options)
         .output();
     let bytes = fs::read(dir.join("entry.image"));
     let inspected = output
@@ -51,7 +53,11 @@ fn compile_image<T>(
 }
 
 fn compare_with_jsc(source: &str, count: usize) {
-    let (bytes, output) = compile_image("entry.ts", source, &[], |dir, compiler| {
+    compare_with_jsc_options(source, count, &[]);
+}
+
+pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&str]) {
+    let (bytes, output) = compile_image("entry.ts", source, &[], options, |dir, compiler| {
         process::Command::new(compiler)
             .current_dir(dir)
             .args(["run", "entry.image"])
@@ -87,6 +93,47 @@ fn compare_with_jsc(source: &str, count: usize) {
     for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
         assert_eq!(a, b, "mini and JSC differ at case {i}");
     }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_function_prototypes() {
+    compare_with_jsc(
+        r#"
+        function Stable() {}
+        const plain = new Stable();
+        Stable.prototype.toString = function () { return "stable"; };
+        function Fault(message: string) { this.message = message; }
+        Fault.prototype.toString = function () { return this.message; };
+        const error = new Fault("broken");
+        const d = Object.getOwnPropertyDescriptor(Fault, "prototype");
+        const back = Object.getOwnPropertyDescriptor(Fault.prototype, "constructor");
+        const arrow = () => 1;
+        const method = { f() {} }.f;
+        globalThis.__sk_aot_probe = JSON.stringify([
+            String(plain), String(Object.getPrototypeOf(plain) === Stable.prototype),
+            String(error), String(Object.getPrototypeOf(error) === Fault.prototype),
+            String(error.constructor === Fault), String(Fault.prototype === d?.value),
+            [d?.writable, d?.enumerable, d?.configurable].join(),
+            [back?.writable, back?.enumerable, back?.configurable].join(),
+            [arrow, method, Fault.bind(null)].map(f => Object.hasOwn(f, "prototype")).join()
+        ]);
+        "#,
+        9,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_array_concat_watchpoint() {
+    compare_with_jsc(
+        r#"
+        const a = [1, 2, 3];
+        const b = [4, 5, 6];
+        globalThis.__sk_aot_probe = JSON.stringify([a.concat(b).join(), a.join(), b.join()]);
+        "#,
+        3,
+    );
 }
 
 #[test]
@@ -207,6 +254,125 @@ pub(in crate::aot) fn fixture(source: &str, body: impl FnOnce(&mut Instance<'_>,
     let mut instance = Instance::new(&image).unwrap();
     let probe = instance.closure(1, &[]).unwrap();
     body(&mut instance, &probe);
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_structure_tables_keep_property_offsets_and_aligned_ids() {
+    fixture(
+        "(o) { return [o.a,o.b,o.c,o.d,o.e,o.f,o.g,o.h,o.i,o.j,o.k,o.l]; }",
+        |m, _| {
+            let keys: Vec<_> = "abcdefghijkl"
+                .chars()
+                .map(|name| m.layout.key(&m.image, &name.to_string()).unwrap())
+                .collect();
+            for mask in 1..=2500 {
+                let fields: Vec<_> = keys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &key)| (mask & (1 << i) != 0).then_some(key))
+                    .collect();
+                let object = m
+                    .layout
+                    .object(None, fields.clone(), &vec![UNDEF; fields.len()])
+                    .unwrap();
+                let id = object[0] as u32;
+                for (i, &key) in fields.iter().enumerate() {
+                    assert_eq!(m.layout.slot(id, key), Some(i + 2));
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn reflect_construct_keeps_new_target_out_of_plain_function_arguments() {
+    let bytes = compile_named(
+        "entry.cjs",
+        r#"
+        function Record(a, b) {
+            this.args = [a, b, arguments.length, new.target === Record].join();
+        }
+        function Other() {}
+        const own = Reflect.construct(Record, [2, 3]);
+        const other = Reflect.construct(Record, [5, 6], Other);
+        globalThis.result = [own.args, other.args, other instanceof Other].join("|");
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    // SAFETY: the module constructs only its own local functions.
+    unsafe { m.evaluate(1) }.unwrap();
+    let result = m.global("result").unwrap();
+    assert_eq!(m.text(&result).unwrap(), "2,3,2,true|5,6,2,false|true");
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn species_constructors_observe_array_and_regexp_operations() {
+    fixture(
+        r#"() {
+        const values = [10, 20];
+        function Bag(length) { this.size = length; }
+        Object.defineProperty(values, "constructor", { value: { [Symbol.species]: Bag } });
+        const copied = values.map(x => x + 1);
+        const indices = [];
+        function Splitter() {
+            return { lastIndex: 0, exec() { indices.push(this.lastIndex++); return ["x"]; } };
+        }
+        const separator = { constructor: { [Symbol.species]: Splitter }, flags: "" };
+        const fields = RegExp.prototype[Symbol.split].call(separator, "xxx");
+        return [copied instanceof Bag, Reflect.get(copied, "size"), copied[1], fields.length, indices.join()].join("|");
+    }"#,
+        |m, f| {
+            // SAFETY: the species constructors and all callbacks are local to the image.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(m.text(&result).unwrap(), "true|2|21|4|0,1,2");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn sloppy_callbacks_receive_the_global_object() {
+    let bytes = compile_named(
+        "entry.cjs",
+        r#"
+        const seen = [];
+        new Uint8Array(2).map(function() { seen.push(this); return 0; });
+        globalThis.result = seen[0] === globalThis && seen[1] === globalThis;
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    // SAFETY: the module runs its callbacks synchronously in this realm.
+    unsafe { m.evaluate(1) }.unwrap();
+    assert_eq!(m.global("result").unwrap().as_bool(), Some(true));
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn array_accessors_survive_gc_and_respect_truncation() {
+    fixture(
+        r#"() {
+        const a = [0, 1, 2, 3];
+        Object.defineProperty(a, "1", { configurable: true, get() { a.length = 1; return 42; } });
+        return () => {
+            const b = a.with(2, 7);
+            a[1] = 9;
+            return b.join() + "|" + a.join();
+        };
+    }"#,
+        |m, f| {
+            // SAFETY: the fixture returns an image closure rooted across collection.
+            let run = unsafe { m.call(f, &[]) }.unwrap();
+            m.collect(true);
+            // SAFETY: the closure and its captured array belong to the same instance.
+            let result = unsafe { m.call(&run, &[]) }.unwrap();
+            assert_eq!(m.text(&result).unwrap(), "0,42,7,|0,9");
+        },
+    );
 }
 
 #[test]

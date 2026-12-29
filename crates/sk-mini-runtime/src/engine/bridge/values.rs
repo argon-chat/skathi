@@ -22,7 +22,7 @@ unsafe extern "C" fn rjs_kind(g: G, bits: u64) -> u32 {
         _ if m.is_data_view(v) => 11,
         _ => match m.cell(v) {
             Some(Cell::List(_) | Cell::Aot(NativeCell::Array(_))) => 10,
-            Some(Cell::Typed(..)) => 11,
+            Some(Cell::Typed) => 11,
             Some(Cell::Promise(_)) => 13,
             _ => 8,
         },

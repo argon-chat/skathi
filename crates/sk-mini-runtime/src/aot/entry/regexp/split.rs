@@ -6,6 +6,80 @@ use super::{
 use crate::aot::abi::op;
 use crate::aot::{abi::ty, array::Array};
 
+pub(super) fn symbol_split(
+    c: &mut Calls<'_>,
+    input: u64,
+    receiver: u64,
+    limit: u64,
+) -> Result<u64, String> {
+    use super::{exec, get};
+    use crate::aot::entry::{classes, numbers, strings};
+    use redjs::webapi::util::NULL;
+
+    let ctor = exec::species(c, receiver)?;
+    let flags = get(c, receiver, "flags")?;
+    let flags = strings::text(c, flags)?;
+    let mut flags = c.primitive_units(flags)?;
+    let unicode = flags.contains(&u16::from(b'u')) || flags.contains(&u16::from(b'v'));
+    if !flags.contains(&u16::from(b'y')) {
+        flags.push(u16::from(b'y'));
+    }
+    let flags = string(c, &flags)?;
+    let splitter = classes::construct(c, ctor, ctor, &[receiver, flags])?;
+    let limit = if limit == UNDEF {
+        u32::MAX
+    } else {
+        numbers::coerce(c, limit)?.trunc().rem_euclid(4294967296.) as u32
+    };
+    if exec::regexp(c, splitter).is_some()
+        && exec::custom_exec(c, splitter)?.is_none()
+        && let Some(result) = split(c, input, splitter, limit)?
+    {
+        return Ok(result);
+    }
+    let limit = limit as usize;
+    let s = c.primitive_units(input)?;
+    let mut result = Array::new(&[])?;
+    let (mut start, mut position) = (0, 0);
+    if limit > 0 && s.is_empty() {
+        if exec::regexp_exec(c, splitter, input)? == NULL {
+            result.put(0, input)?;
+        }
+    } else {
+        while position < s.len() && result.len() < limit {
+            exec::set_index(c, splitter, position)?;
+            let found = exec::regexp_exec(c, splitter, input)?;
+            let end = if found == NULL {
+                start
+            } else {
+                exec::last_index(c, splitter)?.min(s.len())
+            };
+            if end <= start {
+                position = advance(&s, position, if unicode { super::UNICODE } else { 0 });
+                continue;
+            }
+            result.put(result.len(), string(c, &s[start..position])?)?;
+            start = end;
+            position = end;
+            if result.len() == limit {
+                break;
+            }
+            let length = get(c, found, "length")?;
+            let count = numbers::coerce(c, length)? as usize;
+            for index in 1..count {
+                result.put(result.len(), get(c, found, &index.to_string())?)?;
+                if result.len() == limit {
+                    break;
+                }
+            }
+        }
+        if result.len() < limit {
+            result.put(result.len(), string(c, &s[start..])?)?;
+        }
+    }
+    c.vm.alloc_image_array(result)
+}
+
 pub(in crate::aot::entry) fn split(
     c: &mut Calls<'_>,
     base: u64,

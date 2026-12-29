@@ -418,6 +418,57 @@ mod tests {
         }
     }
 
+    fn check_direct_arguments(source: &str, operation: usize, expected: &str) {
+        let bytes = compile_named("entry.cjs", source);
+        let image = Image::parse(&bytes).unwrap();
+        assert!(image.uses(operation));
+        let mut m = Instance::new(&image).unwrap();
+        m.collect(true);
+        // SAFETY: the trusted module invokes its own functions synchronously.
+        unsafe { m.evaluate(1) }.unwrap();
+        let result = m.global("result").unwrap();
+        assert_eq!(m.text(&result).unwrap(), expected);
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn direct_call_without_surplus_iterates_mapped_arguments() {
+        check_direct_arguments(
+            r#"
+            globalThis.result = (function(a, b, c) {
+                const it = arguments[Symbol.iterator]();
+                b = 7;
+                return [it.next().value, it.next().value, it.next().value, it.next().done].join("|");
+            })(2, 1, 3);
+            "#,
+            op::CREATE_MAPPED_ARGUMENTS,
+            "2|7|3|true",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn direct_call_without_surplus_returns_unmapped_arguments() {
+        check_direct_arguments(
+            r#"
+            "use strict";
+            const args = (function(a, b, c) { return arguments; })(0, 1, 2);
+            Object.defineProperty(args, "0", {
+                get() { return 9; }, configurable: false, enumerable: true
+            });
+            let rejected = false;
+            try {
+                Object.defineProperties(args, {"0": {enumerable: false}});
+            } catch (e) {
+                rejected = e instanceof TypeError;
+            }
+            globalThis.result = [rejected, args[0], args[1], args[2], args.length].join("|");
+            "#,
+            op::CREATE_UNMAPPED_ARGUMENTS,
+            "true|9|1|2|3",
+        );
+    }
+
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn mapped_parameter_aliases_survive_writes_until_detached() {

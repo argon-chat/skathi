@@ -304,6 +304,36 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn incremented_private_fields_obey_the_image_integer_range() {
+        let bytes = compile(
+            r#"
+            class Counter {
+                #next = 1;
+                take() { return this.#next++; }
+            }
+            class Requests {
+                #counter = new Counter();
+                send() { return this.#counter.take(); }
+            }
+            const requests = new Requests();
+            globalThis.requests = requests;
+            globalThis.read = () => requests.send();
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Instance::new(&image).unwrap();
+        // SAFETY: the module and its synchronous reader share the same live image.
+        unsafe {
+            m.evaluate(1).unwrap();
+            let read = m.global("read").unwrap();
+            for id in 1..=4 {
+                assert_eq!(m.call(&read, &[]).unwrap().as_number(), Some(id as f64));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn private_fields_keep_packed_numbers_and_references() {
         let bytes = compile(
             r#"

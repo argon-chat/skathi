@@ -115,7 +115,7 @@ fn given(value: u64) -> Result<Array, String> {
 }
 
 fn make(c: &mut Calls<'_>, array: Array) -> Result<u64, String> {
-    Ok(c.vm.alloc_native(NativeCell::Array(array))?.bits)
+    c.vm.alloc_image_array(array)
 }
 
 fn read<'a>(c: &'a Calls<'_>, address: u64) -> Result<&'a Array, String> {
@@ -376,17 +376,21 @@ pub(super) fn iterate(
     } else {
         accumulator.unwrap_or(UNDEF)
     };
-    if typed_kind.is_none() && matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
-        access::species(c, receiver)?;
-    }
+    let custom =
+        if typed_kind.is_none() && matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
+            access::species(c, receiver, if id == js::ARRAY_PROTO_MAP { len } else { 0 })?
+        } else {
+            None
+        };
+    let mut kept = 0;
     let mapped = if id == js::ARRAY_PROTO_MAP
         && let Some(kind) = typed_kind
     {
-        Some(typed::output(c, kind, len)?)
+        Some(typed::species_output(c, receiver, kind, len)?)
     } else {
         None
     };
-    let mut output = if id == js::ARRAY_PROTO_MAP && mapped.is_none() {
+    let mut output = if id == js::ARRAY_PROTO_MAP && mapped.is_none() && custom.is_none() {
         vec![0; len]
     } else {
         vec![]
@@ -424,7 +428,14 @@ pub(super) fn iterate(
         };
         match id {
             js::ARRAY_PROTO_EVERY if !c.truthy(result) => return Ok(enc_bool(false)),
-            js::ARRAY_PROTO_FILTER if c.truthy(result) => output.push(value),
+            js::ARRAY_PROTO_FILTER if c.truthy(result) => {
+                if let Some(target) = custom {
+                    access::define(c, target, kept, value)?;
+                    kept += 1;
+                } else {
+                    output.push(value);
+                }
+            }
             js::ARRAY_PROTO_FIND | js::ARRAY_PROTO_FIND_LAST if c.truthy(result) => {
                 return Ok(value);
             }
@@ -433,8 +444,9 @@ pub(super) fn iterate(
             }
             js::ARRAY_PROTO_MAP => {
                 if let Some((_, handle)) = mapped {
-                    let value = numbers::coerce(c, result)?;
-                    c.vm.buffer_write(handle, i, value);
+                    typed::write(c, handle, i, result)?;
+                } else if let Some(target) = custom {
+                    access::define(c, target, i, result)?;
                 } else {
                     output[i] = result;
                 }
@@ -444,11 +456,20 @@ pub(super) fn iterate(
             _ => {}
         }
     }
+    if let Some(target) = custom {
+        return Ok(target);
+    }
     match id {
         js::ARRAY_PROTO_EVERY | js::ARRAY_PROTO_SOME => Ok(enc_bool(id == js::ARRAY_PROTO_EVERY)),
         js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP => match (mapped, typed_kind) {
             (Some((bits, _)), _) => Ok(bits),
-            (_, Some(kind)) => typed::from_values(c, kind, &output),
+            (_, Some(kind)) => {
+                let (bits, handle) = typed::species_output(c, receiver, kind, output.len())?;
+                for (i, &v) in output.iter().enumerate() {
+                    typed::write(c, handle, i, v)?;
+                }
+                Ok(bits)
+            }
             _ => make(c, Array::new(&output)?),
         },
         js::ARRAY_PROTO_FIND_INDEX | js::ARRAY_PROTO_FIND_LAST_INDEX => Ok(enc_i32(-1)),
@@ -552,22 +573,37 @@ fn concat(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String>
     if matches!(receiver, NULL | UNDEF) {
         return Err("Array.concat requires a non-null receiver.".into());
     }
-    access::species(c, receiver)?;
+    let custom = access::species(c, receiver, 0)?;
     let mut result = Array::new(&[])?;
+    let mut len = 0;
     for &source in std::iter::once(&receiver).chain(args) {
-        let start = result.len();
-        if !access::spreadable(c, source)? {
-            result.put(start, source)?;
-            continue;
+        let spread = access::spreadable(c, source)?;
+        let count = if spread {
+            access::length(c, source)?
+        } else {
+            1
+        };
+        if custom.is_none() {
+            result.set_len(len + count)?;
         }
-        let len = access::length(c, source)?;
-        result.set_len(start + len)?;
-        for i in 0..len {
-            let value = access::element(c, source, i, true)?;
+        for i in 0..count {
+            let value = if spread {
+                access::element(c, source, i, true)?
+            } else {
+                source
+            };
             if value != 0 {
-                result.put(start + i, value)?;
+                if let Some(target) = custom {
+                    access::define(c, target, len + i, value)?;
+                } else {
+                    result.put(len + i, value)?;
+                }
             }
         }
+        len += count;
+    }
+    if let Some(target) = custom {
+        return access::finish(c, target, len);
     }
     make(c, result)
 }
@@ -578,7 +614,16 @@ fn slice(c: &mut Calls<'_>, address: u64, from: i64, to: i64) -> Result<u64, Str
 }
 
 fn slice_range(c: &mut Calls<'_>, address: u64, start: usize, end: usize) -> Result<u64, String> {
-    access::species(c, address)?;
+    let count = end.saturating_sub(start);
+    if let Some(target) = access::species(c, address, count)? {
+        for i in 0..count {
+            let value = access::element(c, address, start + i, true)?;
+            if value != 0 {
+                access::define(c, target, i, value)?;
+            }
+        }
+        return access::finish(c, target, count);
+    }
     let kind = match c.vm.native_cell(address) {
         Some(NativeCell::Array(a)) => a.kind(),
         _ => Kind::Boxed,
@@ -600,11 +645,7 @@ fn splice(
 ) -> Result<u64, String> {
     let at = bound(len as i64, start);
     let count = (delete.max(0) as usize).min(len - at);
-    let result = if discard && matches!(c.vm.native_cell(addr), Some(NativeCell::Array(_))) {
-        1
-    } else {
-        slice_range(c, addr, at, at + count)?
-    };
+    let result = slice_range(c, addr, at, at + count)?;
     replace(c, addr, len, at, count, items)?;
     Ok(if discard { 1 } else { result })
 }
@@ -673,7 +714,7 @@ macro_rules! op {
 
 mod bulk;
 mod operations;
-pub(super) use operations::default_array_iterator;
+pub(super) use operations::{default_array_iterator, default_literal_iterator};
 mod prefetch;
 
 op!(value new_array(c, request: u32, ptr: *const u64) {

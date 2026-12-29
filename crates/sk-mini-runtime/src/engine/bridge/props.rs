@@ -74,7 +74,15 @@ unsafe extern "C" fn rjs_array_create(g: G, n: u32, out: *mut u64) -> i32 {
         return 2;
     }
     let m = vm(g);
-    let v = m.array(vec![U; n as usize]);
+    // The host can publish a reference to the array before filling it (structured clone).
+    let v = if !m.native_cells.active.is_null() || !m.native_cells.owner.is_null() {
+        crate::aot::cell::NativeCell::array_with_length(n as usize)
+            .and_then(|cell| m.alloc_native(cell))
+            .and_then(|value| m.host_value(value.bits))
+            .unwrap_or_else(|e| m.fail(e))
+    } else {
+        m.array(vec![U; n as usize])
+    };
     result(m, v, out)
 }
 #[unsafe(no_mangle)]
@@ -143,7 +151,7 @@ impl Vm {
                 None => self.define_data(target, k, x, attrs),
             };
         }
-        if self.items(v).is_some() && (k == "length" || k.parse::<usize>().is_ok()) {
+        if self.sequence_len(v).is_some() && (k == "length" || k.parse::<usize>().is_ok()) {
             self.set(v, k, x);
             return !self.failed();
         }
@@ -266,8 +274,8 @@ impl Vm {
                 None => self.has_key(target, k, false),
             };
         }
-        if let Some(xs) = self.items(v)
-            && (k == "length" || k.parse::<usize>().is_ok_and(|i| i < xs.len()))
+        if let Some(len) = self.sequence_len(v)
+            && (k == "length" || k.parse::<usize>().is_ok_and(|i| i < len))
         {
             return true;
         }
@@ -295,8 +303,8 @@ impl Vm {
         let mut keys = self
             .proxy_keys(v, false)
             .unwrap_or_else(|| self.named_names(v));
-        if let Some(xs) = self.items(v) {
-            keys.extend((0..xs.len()).map(|i| i.to_string()))
+        if let Some(len) = self.sequence_len(v) {
+            keys.extend((0..len).map(|i| i.to_string()))
         }
         let mut x = v;
         for _ in 0..64 {
@@ -506,12 +514,11 @@ unsafe extern "C" fn rjs_get_own_data(g: G, obj: u64, a: G, out: *mut u64) -> i3
             .and_then(|o| o.fields.get(name))
             .copied()
             .or_else(|| {
-                let items = m.items(v)?;
                 if name == "length" {
-                    return Some(num(items.len() as f64));
+                    return Some(num(m.sequence_len(v)? as f64));
                 }
                 let i = name.parse::<usize>().ok()?;
-                items.get(i).copied().filter(|_| i.to_string() == name)
+                m.sequence_item(v, i).filter(|_| i.to_string() == name)
             })
     };
     if let Some(x) = value {
@@ -676,6 +683,55 @@ unsafe extern "C" fn JSObjectSetPrototype(g: G, obj: G, proto: *const c_void) {
     let v = dec(proto as u64);
     if let Some(o) = vm(g).props_mut(dec(obj as u64)) {
         o.proto = idx(v).map(|_| v)
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn host_reads_activation_defined_by_the_image() {
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+    use redjs::webapi::util::{call, define, get, is_cell, make_fn, FALSE, TRUE, UNDEF};
+
+    unsafe extern "sysv64" fn active(g: G, _: G) -> u64 {
+        let activation = get(g, rjs_global(g), "__SK_ACTIVATION__");
+        if !is_cell(activation) {
+            return UNDEF;
+        }
+        call(g, get(g, activation, "isActive"), activation, &[]).unwrap_or(UNDEF)
+    }
+
+    let bytes = compile(
+        r#"
+        declare const __SK_AOT_HOST__: { active(): boolean };
+        let at = -Infinity;
+        const activation = Object.freeze({
+            isActive: () => Date.now() - at <= 5000,
+            consume: () => { at = -Infinity; },
+        });
+        Object.defineProperty(globalThis, "__SK_ACTIVATION__", {value: activation, configurable: true});
+        globalThis.before = __SK_AOT_HOST__.active();
+        at = Date.now();
+        globalThis.during = __SK_AOT_HOST__.active();
+        activation.consume();
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: the owner stays pinned across synchronous callbacks and collection.
+    unsafe {
+        let g = m.context();
+        let check = make_fn(g, "active", 0, active);
+        define(g, rjs_global(g), "active", check, 0);
+        m.import_global("active").unwrap();
+        m.evaluate(1).unwrap();
+        assert!(m.global("__SK_ACTIVATION__").is_some());
+        assert_eq!(m.global("before").unwrap().bits, FALSE);
+        assert_eq!(m.global("during").unwrap().bits, TRUE);
+        m.collect(true);
+        assert_eq!(active(g, std::ptr::null_mut()), FALSE);
     }
 }
 

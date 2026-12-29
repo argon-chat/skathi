@@ -15,8 +15,8 @@ pub(crate) struct Class {
 }
 
 pub(crate) struct Method {
-    id: u32,
-    name: &'static str,
+    pub(super) id: u32,
+    pub(super) name: &'static str,
     prototype: bool,
     symbol: Option<u32>,
     alias: Option<u32>,

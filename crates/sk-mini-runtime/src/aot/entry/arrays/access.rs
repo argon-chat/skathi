@@ -5,11 +5,12 @@ use crate::aot::abi::js;
 use crate::aot::abi::op;
 
 pub(in crate::aot::entry) fn length(c: &mut Calls<'_>, base: u64) -> Result<usize, String> {
-    if let Some(view) = super::super::typed::view(c, base) {
+    if let Some(view) = super::super::typed::view(c, base)
+        && !c.vm.native_cells.members.contains_key(&base)
+    {
         return c
             .vm
-            .items(view)
-            .map(Vec::len)
+            .typed_len(view)
             .ok_or_else(|| "Missing typed array storage.".into());
     }
     if let Some(len) = keyed::read_length(c, base) {
@@ -33,10 +34,9 @@ pub(in crate::aot::entry) fn element(
     check: bool,
 ) -> Result<u64, String> {
     if let Some(view) = super::super::typed::view(c, base) {
-        return Ok(c
-            .vm
-            .aot_typed_get(view, index)
-            .unwrap_or(if check { 0 } else { UNDEF }));
+        return Ok(
+            super::super::typed::read(c, view, index)?.unwrap_or(if check { 0 } else { UNDEF }),
+        );
     }
     match c.vm.native_cell(base) {
         Some(NativeCell::Array(a)) => {
@@ -78,7 +78,7 @@ pub(super) fn spreadable(c: &mut Calls<'_>, source: u64) -> Result<bool, String>
     })
 }
 
-pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
+pub(super) fn species(c: &mut Calls<'_>, base: u64, len: usize) -> Result<Option<u64>, String> {
     if is_array(c, base) {
         let key = c.layout.intern(&c.image, "constructor")?;
         if let Some(ctor) = objects::get(c, base, key)?
@@ -92,11 +92,33 @@ pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
             if !matches!(species, UNDEF | super::NULL)
                 && species != c.bindings.intrinsics[&js::ARRAY].bits
             {
-                return Err("A custom array species is unsupported in mini.".into());
+                return super::super::classes::construct(
+                    c,
+                    species,
+                    species,
+                    &[enc_i32(len as i32)],
+                )
+                .map(Some);
             }
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(super) fn define(
+    c: &mut Calls<'_>,
+    target: u64,
+    index: usize,
+    value: u64,
+) -> Result<(), String> {
+    let key = c.layout.intern(&c.image, &index.to_string())?;
+    super::super::descriptors::define_field(c, target, key, value)
+}
+
+pub(super) fn finish(c: &mut Calls<'_>, target: u64, len: usize) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, "length")?;
+    objects::put(c, target, key, enc_i32(len as i32))?;
+    Ok(target)
 }
 
 pub(super) fn at(c: &mut Calls<'_>, base: u64, index: u64) -> Result<u64, String> {

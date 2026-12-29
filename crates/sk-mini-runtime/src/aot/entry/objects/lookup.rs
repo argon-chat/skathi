@@ -29,7 +29,7 @@ pub(in super::super) fn lookup(c: &Calls<'_>, mut base: u64, key: u32, own_only:
         if base == c.globals.object.bits
             || matches!(
                 c.vm.native_cell(base),
-                Some(NativeCell::Host(..) | NativeCell::Method(..))
+                Some(NativeCell::Host(..) | NativeCell::Method(..) | NativeCell::Closure(_))
             )
         {
             return Lookup::Slow;
@@ -82,7 +82,7 @@ unsafe extern "sysv64" fn generic(p: InstancePtr, base: u64, uid: *const u8) -> 
     lookup(c, base, key, false).value()
 }
 
-fn get_own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
+pub(in super::super) fn get_own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
     let target = proxy::checked_target(c, base)?;
     if let Some(value) = super::access::resolved_own(c, target, key)? {
         return match descriptors::accessor(c, target, key) {

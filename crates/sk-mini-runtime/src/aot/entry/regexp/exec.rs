@@ -300,12 +300,12 @@ fn finish(
     }
 }
 
-fn match_all(c: &mut Calls<'_>, re: u64, input: u64) -> Result<u64, String> {
+pub(super) fn species(c: &mut Calls<'_>, re: u64) -> Result<u64, String> {
     let mut ctor = c.bindings.intrinsics[&builtin::RegExp.id].bits;
     let constructor = get(c, re, "constructor")?;
     if constructor != UNDEF {
         if !numbers::is_object(c, constructor) {
-            return Err("Expected a matchAll constructor object.".into());
+            return Err("Expected a RegExp constructor object.".into());
         }
         let species = keyed::read(
             c,
@@ -319,6 +319,11 @@ fn match_all(c: &mut Calls<'_>, re: u64, input: u64) -> Result<u64, String> {
             ctor = species;
         }
     }
+    Ok(ctor)
+}
+
+fn match_all(c: &mut Calls<'_>, re: u64, input: u64) -> Result<u64, String> {
+    let ctor = species(c, re)?;
     let ctor = c.vm.native_cells.root(ctor)?;
     let value = get(c, re, "flags")?;
     let flags = strings::text(c, value)?;
@@ -454,15 +459,7 @@ pub(in crate::aot::entry) fn method(
             super::replace::symbol_replace(c, receiver, input, second)
         }
         js::REG_EXP_PROTO_SYMBOL_SEARCH => run(c, receiver, input, SEARCH),
-        js::REG_EXP_PROTO_SYMBOL_SPLIT => {
-            let limit = if second == UNDEF {
-                u32::MAX
-            } else {
-                numbers::number(c, second)?.trunc().rem_euclid(4294967296.) as u32
-            };
-            super::split(c, input, receiver, limit)?
-                .ok_or_else(|| "RegExp split requires a regular expression.".into())
-        }
+        js::REG_EXP_PROTO_SYMBOL_SPLIT => super::split::symbol_split(c, input, receiver, second),
         _ => Err("Unknown RegExp method.".into()),
     }
 }

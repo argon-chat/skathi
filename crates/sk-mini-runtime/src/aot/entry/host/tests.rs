@@ -137,3 +137,87 @@ fn native_host_deferred_registration_preserves_intrinsics_and_lazy_accessors() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn host_constructs_and_transfers_buffers_through_image_intrinsics() {
+    use redjs::webapi::util::{call, define, enc_i32, get, new_array, set_i, UNDEF};
+    fixture(
+        "(first: Uint8Array, next: Uint8Array) { return first.length === 0 && next.length === 2 && next[0] === 42; }",
+        |m, f| {
+            // SAFETY: the owner stays pinned and the host holds every value through the call.
+            unsafe {
+                let g = m.context();
+                let global = redjs::glue::rjs_global(g);
+                let reflect = get(g, global, "Reflect");
+                let construct = get(g, reflect, "construct");
+                let new = |name, arg| {
+                    let list = new_array(g);
+                    set_i(g, list, 0, arg);
+                    call(g, construct, UNDEF, &[get(g, global, name), list]).unwrap()
+                };
+                let buffer = new("ArrayBuffer", enc_i32(256));
+                let view = new("Uint8Array", buffer);
+                set_i(g, view, 0, enc_i32(42));
+                define(g, global, "first", view, 0);
+                m.import_global("first").unwrap();
+                let exact = call(g, get(g, buffer, "transfer"), buffer, &[enc_i32(2)]).unwrap();
+                let next = new("Uint8Array", exact);
+                define(g, global, "next", next, 0);
+                m.import_global("next").unwrap();
+                let values = [m.global("first").unwrap(), m.global("next").unwrap()];
+                let result = m.call(f, &values).unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn object_assign_updates_a_structured_clone_in_place() {
+    fixture(
+        r#"() {
+            const base = { layer: { opacity: 1, visible: true } };
+            const out = structuredClone(base);
+            const source = structuredClone({ opacity: 0.5, colour: [1, 2, 3] });
+            const assigned = Object.assign(out.layer, source);
+            return assigned === out.layer && out.layer.opacity === 0.5 && out.layer.visible
+                && assigned.colour === source.colour && assigned.colour[1] === 2
+                && base.layer.opacity === 1;
+        }"#,
+        |m, f| {
+            m.import_host_globals().unwrap();
+            // SAFETY: the fixture owns the clone callback and its arguments.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn structured_clone_preserves_array_methods_holes_and_references() {
+    fixture(
+        r#"() {
+            const size = [4, 8, 1];
+            const sparse = new Array<number>(4);
+            sparse[1] = 2;
+            const loop: unknown[] = [];
+            loop.push(loop);
+            const copy = structuredClone({ size, alias: size, sparse, loop, empty: [] as number[] });
+            copy.alias[1] = 5;
+            return Array.isArray(copy.size) && copy.size !== size && copy.size === copy.alias
+                && copy.size.map(v => v + 1).join() === "5,6,2" && size[1] === 8
+                && copy.loop[0] === copy.loop && copy.empty.push(3) === 1
+                && copy.sparse.length === 4 && copy.sparse[1] === 2
+                && !(0 in copy.sparse) && !(3 in copy.sparse);
+        }"#,
+        |m, f| {
+            m.import_host_globals().unwrap();
+            // SAFETY: the fixture uses the installed synchronous structured clone callback.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+        },
+    );
+}

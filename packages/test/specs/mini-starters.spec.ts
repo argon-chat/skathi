@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { create } from "../../cli/cli/create";
 import { launch } from "../src/index";
@@ -17,8 +16,6 @@ test.skipIf(!miniHost)(
       ] as const) {
         const source = join(work, "source", template);
         create(source, { name, template, platforms: ["windows"], agents: "none" });
-        // The test workspace uses Skathi's Svelte compiler without the template's optional Vite plugin.
-        if (template === "svelte") writeFileSync(join(source, "vite.config.ts"), "export default {};\n");
         const { out: exe } = await build(work, name, source, "debug");
         const app = await launch({ app: name, exe, packaged: name });
         try {

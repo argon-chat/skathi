@@ -1,7 +1,7 @@
-use super::super::{arrays, regexp, Calls, Header, Instance, NativeCell};
+use super::super::{arrays, objects, regexp, Calls, Header, Instance, NativeCell};
 use crate::aot::abi::{class, js, ty};
 use crate::aot::cell::Words;
-use redjs::webapi::util::enc_i32;
+use redjs::webapi::util::{dec_f64, enc_i32};
 
 const STRING_PROTO: u32 = js::STRING_ITERATOR_PROTOTYPE;
 const MATCH_PROTO: u32 = js::REG_EXP_STRING_ITERATOR_PROTOTYPE;
@@ -10,6 +10,10 @@ pub(in crate::aot::entry) const MATCH_NEXT: u32 = js::REG_EXP_STRING_ITERATOR_PR
 
 impl Instance<'_> {
     pub(in crate::aot::entry) fn bind_string_iterators(&mut self) -> Result<(), String> {
+        let next = self.native_function(false, crate::engine::U)?;
+        let id = js::COMPILER_HELPERS_NEXT_OF_STEPS_OVER_TEXT;
+        self.bindings.intrinsics.insert(id, next);
+        self.bindings.handlers.insert(id, next_over_text);
         for (prototype, next, tag_id, name) in [
             (
                 STRING_PROTO,
@@ -37,6 +41,25 @@ impl Instance<'_> {
         }
         Ok(())
     }
+}
+
+// Generic for-of compares the cached next method with this private prelude function.
+fn next_over_text(c: &mut Calls<'_>, _: u32, receiver: u64, _: &[u64]) -> Result<u64, String> {
+    let text = c.layout.key(&c.image, "steppedText")?;
+    let pos = c.layout.key(&c.image, "nextPosition")?;
+    let input = objects::get(c, receiver, text)?;
+    let at = objects::get(c, receiver, pos)?.and_then(dec_f64);
+    let (Some(input), Some(at)) = (input, at) else {
+        return arrays::iterator_result(c, None);
+    };
+    let index = at as usize;
+    if !matches!(c.vm.native_cell(input), Some(NativeCell::String(s)) if index < s.len() as usize) {
+        return arrays::iterator_result(c, None);
+    }
+    let end = advance(c, input, index, true)? as i32;
+    objects::store(c, receiver, pos, enc_i32(end))?;
+    let value = super::part(c, input, index as i32, end)?;
+    arrays::iterator_result(c, Some(value))
 }
 
 fn iterator(c: &mut Calls<'_>, prototype: u32, kind: u8, fields: &[u64]) -> Result<u64, String> {

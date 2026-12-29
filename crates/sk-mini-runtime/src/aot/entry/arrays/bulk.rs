@@ -26,7 +26,10 @@ impl Sequence {
         } else {
             let handle = typed::view(c, address)?;
             let kind = c.vm.aot_view_kind(handle)?;
-            (Storage::View { handle, kind }, c.vm.items(handle)?.len())
+            if matches!(kind, 10 | 11) {
+                return None;
+            }
+            (Storage::View { handle, kind }, c.vm.typed_len(handle)?)
         };
         Some(Self {
             address,
@@ -235,9 +238,7 @@ op!(word fill(c, target: u64, value: u64, start: usize, count: usize) {
         Storage::View { handle, .. } => {
             let Some(number) = dec_f64(value) else { return Ok(0) };
             let count = count.min(to.length.saturating_sub(start));
-            for i in start..start + count {
-                c.vm.buffer_write(handle, i, number);
-            }
+            c.vm.fill_typed(handle, start, start + count, number);
             Ok(count as u64)
         }
     }

@@ -16,6 +16,90 @@ fn numbers(source: &str, expected: &[f64]) {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn bigint_views_share_words_and_convert_without_number_rounding() {
+    numbers(
+        r#"() {
+        const signed = new BigInt64Array([-1n, 9007199254740993n, 0n]);
+        const unsigned = new BigUint64Array(signed.buffer);
+        unsigned[2] = 18446744073709551618n;
+        const view = new DataView(signed.buffer);
+        const copy = new BigUint64Array(signed);
+        const sorted = signed.slice().sort();
+        const mapped = unsigned.map(n => n + 1n);
+        const out = [
+            unsigned[0] === 18446744073709551615n,
+            signed[2] === 2n,
+            view.getBigInt64(8, true) === 9007199254740993n,
+            copy[0] === unsigned[0],
+            sorted[0] === -1n && sorted[1] === 2n,
+            mapped[0] === 0n && mapped[1] === 9007199254740994n,
+            Object.getOwnPropertyDescriptor(signed, "0")?.value === -1n
+        ];
+        let failed = false;
+        try { new Uint32Array(3).set(signed as unknown as Uint32Array); }
+        catch (e) { failed = e instanceof TypeError; }
+        out.push(failed);
+        return out.map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 8],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_species_respects_constructor_getters_and_custom_views() {
+    numbers(
+        r#"() {
+        const bytes = new Uint8Array([10, 20, 30]);
+        let calls = 0;
+        Object.defineProperty(bytes, "constructor", {
+            get() { ++calls; return { [Symbol.species]: Uint16Array }; }
+        });
+        const sub = bytes.slice(1);
+        const mapped = bytes.map(x => x + 256);
+        const selected = bytes.filter(x => x !== 20);
+        return [calls, sub.BYTES_PER_ELEMENT, sub[0], mapped[2], selected[1]];
+    }"#,
+        &[3., 2., 20., 286., 30.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_buffer_views_share_the_last_page() {
+    numbers(
+        r#"() {
+        const n = 16 * 1024 * 1024;
+        const buffer = new ArrayBuffer(n);
+        const bytes = new Uint8Array(buffer);
+        const words = new Uint32Array(buffer);
+        const last = words.length - 1;
+        words[last] = 0x12345678;
+        bytes[n - 1] = 0x40;
+        return [bytes.length, words.length, bytes[n - 4], words[last], bytes[0]];
+    }"#,
+        &[16777216., 4194304., 120., 0x40345678 as f64, 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_word_array_counts_bytes_and_rejects_oversized_storage() {
+    numbers(
+        r#"() {
+        const words = new Uint32Array(20 * 1024 * 1024);
+        words[words.length - 1] = 42;
+        const tail = words.subarray(-1);
+        let length: number;
+        try { length = new Uint32Array(32 * 1024 * 1024 + 1).byteLength; } catch { length = -1; }
+        return [words.byteLength, tail.byteOffset, tail[0], length];
+    }"#,
+        &[83886080., 83886076., 42., -1.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_buffer_data_view_direct_access() {
     numbers(
         r#"() {
@@ -43,6 +127,34 @@ fn native_buffer_data_view_direct_access() {
             1.,
             0.,
         ],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn data_view_range_errors_respect_coercion_order() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(8);
+        const view = new DataView(buffer);
+        const result = [];
+        const value = { valueOf() { result.push(1); return 42; } } as unknown as number;
+        for (const index of [-1, Infinity, 2 ** 53, 2 ** 32, 5]) {
+            try { view.setUint32(index, value); }
+            catch (e) { result.push(e instanceof RangeError ? 2 : 0); }
+        }
+        try { view.setUint32(-Infinity, 39); }
+        catch (e) { result.push(e instanceof RangeError ? 2 : 0); }
+        result.push(view.getUint32(0));
+        try { view.getBigInt64(1); }
+        catch (e) { result.push(e instanceof RangeError ? 3 : 0); }
+        result.push(view.getUint32(4));
+        buffer.transfer();
+        try { view.getBigInt64(1); }
+        catch (e) { result.push(e instanceof TypeError ? 4 : 0); }
+        return result;
+    }"#,
+        &[2., 2., 2., 1., 2., 1., 2., 2., 0., 3., 0., 4.],
     );
 }
 

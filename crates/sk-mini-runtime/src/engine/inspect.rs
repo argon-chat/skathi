@@ -53,7 +53,7 @@ impl Vm {
             "incrementalCollections":self.gc.incremental,"rescanWrites":self.gc.rescans,
             "promotedBytes":self.gc.promoted_bytes,
             "staticStrings":self.atoms.len(),"staticBytes":self.atoms.byte_len(),
-            "typedBytes":self.heap.iter().map(|c| match c { Some(Cell::Typed(xs,_)) => xs.len() * size_of::<V>(), _ => 0 }).sum::<usize>()
+            "typedBytes":self.bridge.buffers.typed_bytes()
         })
     }
 }

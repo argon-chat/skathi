@@ -59,11 +59,13 @@ impl Vm {
         let Some(list) = self.trap(handler, "ownKeys", &[target]) else {
             return Some(self.host_keys(target, all));
         };
-        let Some(items) = self.items(list) else {
+        let Some(len) = self.sequence_len(list) else {
             self.fail("Proxy ownKeys must return an array");
             return Some(vec![]);
         };
-        let mut keys = items.iter().map(|&v| self.text(v)).collect::<Vec<_>>();
+        let mut keys = (0..len)
+            .map(|i| self.text(self.sequence_item(list, i).unwrap()))
+            .collect::<Vec<_>>();
         if !all {
             keys.retain(|key| {
                 let Some(desc) = self.proxy_descriptor(proxy, key) else {

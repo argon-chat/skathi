@@ -187,10 +187,10 @@ pub(super) fn properties(
         },
         Some(NativeCell::Array(a)) => {
             for (i, v) in a.elements().enumerate() {
-                if v != 0 && (all || a.enumerable(i)) {
+                if (v != 0 || a.accessor(i).is_some()) && (all || a.enumerable(i)) {
                     result.push(Property {
                         name: i.to_string(),
-                        key: None,
+                        key: a.accessor(i),
                         value: UNDEF,
                     });
                 }
@@ -217,6 +217,11 @@ pub(super) fn properties(
                     value: UNDEF,
                 });
             }
+            vec![]
+        }
+        Some(NativeCell::Closure(_)) if all => {
+            let key = c.layout.intern(&c.image, "prototype")?;
+            objects::resolved_own(c, base, key)?;
             vec![]
         }
         Some(
@@ -356,12 +361,7 @@ pub(super) fn assign(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
     let Some((&target, sources)) = args.split_first() else {
         return Err("Object.assign requires a target.".into());
     };
-    if !matches!(
-        c.vm.native_cell(target),
-        Some(NativeCell::Object(_) | NativeCell::Closure(_) | NativeCell::Array(_))
-    ) {
-        return Err("Object.assign requires an ordinary AOT target.".into());
-    }
+    let target = super::boxed::object(c, target)?;
     for &source in sources {
         if matches!(source, NULL | UNDEF) {
             continue;

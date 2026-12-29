@@ -2,12 +2,13 @@ use super::{
     descriptors, objects, operations::calls, Calls, Closure, ClosureInfo, NativeCell,
     OperationResult, RuntimeTable, ENTRY_COUNT,
 };
-use crate::aot::abi::op;
+use crate::aot::abi::{builtin, op};
 use crate::aot::{range, word, PROGRAM_TABLES};
 use redjs::webapi::util::{NULL, UNDEF};
 
 pub(super) const CLASSES: usize = 68 + 3 * 8;
 const CONSTRUCTED_ALLOCATIONS: usize = 68 + 7 * 8;
+const CONSTRUCT_ENTRIES: usize = 68 + 44 * 8;
 const REQUESTS: usize = 68 + 58 * 8;
 
 pub(super) struct Class<'a> {
@@ -120,6 +121,10 @@ pub(super) fn set_parent(c: &mut Calls<'_>, object: u64, parent: u64) -> Result<
         return Err("AOT prototype chain is too long.".into());
     }
     c.layout.set_compiled_parent(c.vm, object, parent)?;
+    if let Some(NativeCell::Collection(o)) = c.vm.native_cell_mut(object) {
+        // IsPristine permits generated calls to bypass overridden Map and Set methods.
+        o[0] &= !(1 << 54);
+    }
     c.vm.native_cells.prototypes.insert(object, parent);
     c.vm.native_store(object);
     Ok(())
@@ -139,6 +144,44 @@ fn allocation_parent(c: &mut Calls<'_>, target: u64, fallback: u64) -> Result<u6
         .unwrap_or(fallback))
 }
 
+pub(super) fn init_prototype(
+    c: &mut Calls<'_>,
+    constructor: u64,
+    key: u32,
+    attributes: u8,
+) -> Result<u64, String> {
+    let ctor_key = c.layout.intern(&c.image, "constructor")?;
+    let words = c.layout.object(None, vec![], &[])?;
+    let proto = c.vm.alloc_native(NativeCell::Object(words))?;
+    descriptors::define_native(
+        c,
+        proto.bits,
+        ctor_key,
+        constructor,
+        descriptors::WRITABLE | descriptors::CONFIGURABLE,
+        None,
+    )?;
+    let cells = &mut c.vm.native_cells;
+    cells
+        .members
+        .entry(constructor)
+        .or_default()
+        .insert(key, proto.bits);
+    // A lazily created prototype precedes the function's user-defined properties.
+    cells
+        .added_keys
+        .entry(constructor)
+        .or_default()
+        .insert(0, key);
+    cells
+        .descriptors
+        .entry(constructor)
+        .or_default()
+        .insert(key, attributes);
+    c.vm.native_store(constructor);
+    Ok(proto.bits)
+}
+
 fn make_class(
     c: &mut Calls<'_>,
     request: u32,
@@ -155,11 +198,8 @@ fn make_class(
     if class.constructor != function(c, constructor)? {
         return Err("The AOT constructor does not match the class definition.".into());
     }
-    let ctor_key = c.layout.key(&c.image, "constructor")?;
     let proto_key = c.layout.key(&c.image, "prototype")?;
-    let words = c.layout.object(None, vec![ctor_key], &[constructor])?;
-    let proto = c.vm.alloc_native(NativeCell::Object(words))?.bits;
-    objects::put(c, constructor, proto_key, proto)?;
+    let proto = init_prototype(c, constructor, proto_key, 0)?;
     if !matches!(parent, 0 | UNDEF) {
         set_parent(c, proto, parent)?;
     }
@@ -199,9 +239,9 @@ fn make_class(
             descriptors::define_method(c, holder, packed & 0xff_ffff, function, packed >> 24 & 3)?;
         }
     }
-    // A proven single evaluation with no captured environment can bypass
-    // SetConstructPrototype. Image code indexes by class rank, allocations by function.
-    if class.proven_once && ClosureInfo::read(&c.image, class.constructor - first)?.count == 0 {
+    // A single evaluation can bypass SetConstructPrototype even with captured variables.
+    // Image code indexes by class rank, allocations by function.
+    if class.proven_once {
         let root = c.vm.native_cells.root(proto)?;
         let slot = c
             .layout
@@ -214,7 +254,7 @@ fn make_class(
     Ok(constructor)
 }
 
-pub(super) fn allocation_prototype(c: &Calls<'_>, number: u32) -> Result<Option<u64>, String> {
+pub(super) fn allocation_prototype(c: &mut Calls<'_>, number: u32) -> Result<Option<u64>, String> {
     let program = c.image.section(PROGRAM_TABLES).unwrap();
     let rows = range(program, CONSTRUCTED_ALLOCATIONS, 6)
         .ok_or("Invalid AOT constructor allocation table.")?
@@ -224,7 +264,20 @@ pub(super) fn allocation_prototype(c: &Calls<'_>, number: u32) -> Result<Option<
         .binary_search_by_key(&number, |row| word(row, 0) & 0xff_ffff)
         .map_err(|_| "Missing AOT constructor for allocation.")?;
     let function = word(&rows[found], 2) >> 8;
-    Ok(c.layout.pinned_prototypes.get(&function).map(|p| p.bits))
+    if let Some(proto) = c.layout.pinned_prototypes.get(&function) {
+        return Ok(Some(proto.bits));
+    }
+    // Plain constructors with a proven stable prototype can omit SetConstructPrototype.
+    if let Some(number) = function.checked_sub(word(program, 56))
+        && let Ok(info) = ClosureInfo::read(&c.image, number)
+        && info.fixed_prototype
+        && info.count == 0
+        && info.executable == 1
+    {
+        let constructor = c.singleton(number)?;
+        return prototype(c, constructor).map(Some);
+    }
+    Ok(None)
 }
 
 fn method(
@@ -431,18 +484,34 @@ pub(super) fn construct(
         return p.construct(c, target, args);
     }
     if let Some(NativeCell::Closure(f)) = c.vm.native_cell(callee) {
-        let word = f.word();
-        let receiver = if word >> 63 == 0 {
+        let mut entry = f.word();
+        let mut allocates_this = entry >> 63 != 0;
+        if !allocates_this {
+            let program = c.image.section(PROGRAM_TABLES).unwrap();
+            let rows = range(program, CONSTRUCT_ENTRIES, 8)
+                .ok_or("Invalid AOT constructor entries.")?
+                .as_chunks::<8>()
+                .0;
+            if let Ok(index) = rows.binary_search_by_key(&f.number(), |row| word(row, 0)) {
+                let target = word(&rows[index], 4);
+                if target != u32::MAX {
+                    // Plain functions can have a separate boxed entry for new.target.
+                    allocates_this = target >> 31 != 0;
+                    entry = ClosureInfo::read(&c.image, target & 0x7fff_ffff)?.word;
+                }
+            }
+        }
+        let receiver = if !allocates_this {
             make_this(c, callee, target)?
         } else {
             UNDEF
         };
         let mut values = Vec::with_capacity(args.len() + 1);
-        if word & (1 << 57) != 0 {
+        if entry & (1 << 57) != 0 {
             values.push(target);
         }
         values.extend_from_slice(args);
-        let value = c.invoke_entry(callee, receiver, &values, true)?;
+        let value = c.invoke_entry(callee, receiver, &values, Some(entry))?;
         if super::numbers::is_object(c, value) {
             return Ok(value);
         }
@@ -457,10 +526,21 @@ pub(super) fn construct(
     if !super::proxy::constructible(c, callee) {
         return Err("The native AOT function is not a constructor.".into());
     }
-    let value = c.host_construct(callee, args)?;
-    if target != callee {
-        let parent = allocation_parent(c, target, objects::parent(c, value))?;
-        set_parent(c, value, parent)?;
+    if target == callee {
+        return c.host_construct(callee, target, args);
+    }
+    let map = callee == c.bindings.intrinsics[&builtin::Map.id].bits;
+    let collection = map || callee == c.bindings.intrinsics[&builtin::Set.id].bits;
+    let value = if collection {
+        super::collections::create(c, map)?
+    } else {
+        c.host_construct(callee, target, args)?
+    };
+    let parent = allocation_parent(c, target, objects::parent(c, value))?;
+    set_parent(c, value, parent)?;
+    if collection {
+        // The iterable constructor reads set/add through the new target's prototype.
+        return super::collections::populate(c, value, map, args.first().copied().unwrap_or(UNDEF));
     }
     Ok(value)
 }
@@ -632,6 +712,35 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 mod tests {
     use super::super::{tests::compile, Image, Instance};
     use crate::aot::abi::op;
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn single_evaluation_class_keeps_its_prototype_when_the_constructor_captures() {
+        let bytes = compile(
+            r#"
+            function makeCache(path: string) {
+                class Cache {
+                    readonly dir = path + "/tmp";
+                    #used: string | null = null;
+                    read() { return this.#used ?? this.dir; }
+                }
+                const cache = new Cache();
+                return () => Reflect.get(cache, "read")?.call(cache);
+            }
+            globalThis.read = makeCache("home");
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Instance::new(&image).unwrap();
+        // SAFETY: the module's global keeps the reader and its captured instance alive.
+        unsafe {
+            m.evaluate(1).unwrap();
+            m.collect(true);
+            let read = m.global("read").unwrap();
+            let value = m.call(&read, &[]).unwrap();
+            assert_eq!(m.text(&value).unwrap(), "home/tmp");
+        }
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]

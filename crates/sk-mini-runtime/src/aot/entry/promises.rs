@@ -830,6 +830,20 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn reactions_adopt_promises_fulfilled_in_the_image() {
+        checkpoint(
+            r#"
+            Promise.resolve().then(() => Promise.resolve())
+                .then(() => { globalThis.empty = 1; });
+            Promise.resolve(40).then(n => Promise.resolve(n + 2))
+                .then(n => { globalThis.answer = n; });
+        "#,
+            &[("empty", 1.), ("answer", 42.)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn reaction_chain_handles_values_and_promises() {
         fixture("(n:number){globalThis.answer=n+2;return n*2;}", |m, f| {
             // SAFETY: the owner remains pinned until both checkpoints drain.

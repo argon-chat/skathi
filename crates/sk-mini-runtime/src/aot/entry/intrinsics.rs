@@ -15,8 +15,20 @@ pub(super) const WEAK_SET_PROTOTYPE: u32 = js::WEAK_SET_PROTOTYPE;
 impl Instance<'_> {
     pub(super) fn member(&mut self, holder: u32, name: &str, id: u32) -> Result<(), String> {
         let key = self.layout.intern(&self.image, name)?;
-        let base = self.bindings.intrinsics[&holder].bits;
         let value = self.bindings.intrinsics[&id].bits;
+        let attributes = if name == "prototype"
+            || matches!(self.vm.native_cell(value), Some(NativeCell::Symbol(_)))
+        {
+            0
+        } else {
+            super::descriptors::WRITABLE | super::descriptors::CONFIGURABLE
+        };
+        self.intrinsic_property(holder, key, value, attributes);
+        Ok(())
+    }
+
+    pub(super) fn intrinsic_property(&mut self, holder: u32, key: u32, value: u64, attributes: u8) {
+        let base = self.bindings.intrinsics[&holder].bits;
         let registry = &mut self.vm.native_cells;
         if registry
             .members
@@ -27,20 +39,11 @@ impl Instance<'_> {
         {
             registry.added_keys.entry(base).or_default().push(key);
         }
-        let attributes = if name == "prototype"
-            || matches!(self.vm.native_cell(value), Some(NativeCell::Symbol(_)))
-        {
-            0
-        } else {
-            super::descriptors::WRITABLE | super::descriptors::CONFIGURABLE
-        };
-        self.vm
-            .native_cells
+        registry
             .descriptors
             .entry(base)
             .or_default()
             .insert(key, attributes);
-        Ok(())
     }
 
     pub(super) fn bind_intrinsics(&mut self) -> Result<(), String> {
@@ -57,8 +60,10 @@ impl Instance<'_> {
         self.layout.words[self.layout.base + 0x3338 / 8] = enumerator.bits;
         self.bindings.host_roots.push(enumerator);
         self.bind_array_iterators()?;
+        self.bind_iterator_helpers()?;
         self.bind_string_iterators()?;
         self.bind_collection_iterators()?;
+        self.bind_collection_methods()?;
         self.bind_collection_tags()?;
         self.bind_generators()?;
         self.bind_typed()?;

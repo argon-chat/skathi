@@ -1,7 +1,7 @@
 use super::*;
 use std::ops::Range;
 
-pub(super) const ATOMS: V = BASE + 1_000_000;
+pub(super) const ATOMS: V = BASE + super::gc::MAX_IMAGE_CELLS as V;
 pub(super) const END: V = ATOMS + 4_000_000;
 
 #[derive(Default)]
