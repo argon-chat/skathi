@@ -1,0 +1,268 @@
+use super::{dec_f64, NativeCell};
+use crate::aot::entry::tests::fixture;
+
+fn numbers(source: &str, expected: &[f64]) {
+    fixture(source, |m, f| {
+        // SAFETY: the fixture creates its own local buffers and returns a plain numeric array.
+        let result = unsafe { m.call(f, &[]) }.unwrap();
+        m.collect(true);
+        let Some(NativeCell::Array(a)) = m.vm.native_cell(result.bits) else {
+            panic!("Expected an array result");
+        };
+        let actual: Vec<_> = a.elements().map(|x| dec_f64(x).unwrap()).collect();
+        assert_eq!(actual, expected);
+    });
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_buffer_data_view_direct_access() {
+    numbers(
+        r#"() {
+        const b = new ArrayBuffer(16);
+        const t = new Uint8Array(b);
+        const d = new DataView(b, 1, 13);
+        d.setUint16(0,0x1234);
+        d.setFloat64(2,-13.5,true);
+        d.setInt8(10,-1);
+        return [b.byteLength,d.byteLength,d.byteOffset,d.getUint16(0,true),
+            t[1],t[2],d.getFloat64(2,true),d.getInt8(10),t[11],
+            ArrayBuffer.isView(t)?1:0,ArrayBuffer.isView(d)?1:0,ArrayBuffer.isView(b)?1:0];
+    }"#,
+        &[
+            16.,
+            13.,
+            1.,
+            0x3412 as f64,
+            18.,
+            52.,
+            -13.5,
+            -1.,
+            255.,
+            1.,
+            1.,
+            0.,
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_buffer_data_view_dynamic_access() {
+    fixture(
+        r#"(set:string, get:string, x:number) {
+        const d = new DataView(new ArrayBuffer(12),1);
+        d[set](1,x,true);
+        return d[get](1,true);
+    }"#,
+        |m, f| {
+            for (ty, x, expected) in [
+                ("Int8", 255., -1.),
+                ("Uint8", -1., 255.),
+                ("Int16", -4., -4.),
+                ("Uint16", -1., 65535.),
+                ("Int32", 2_147_483_648., -2_147_483_648.),
+                ("Uint32", -1., 4294967295.),
+                ("Float16", 1.00048828125, 1.),
+                ("Float32", 1.125, 1.125),
+                ("Float64", 1.1, 1.1),
+            ] {
+                let set = m.string(&format!("set{ty}")).unwrap();
+                let get = m.string(&format!("get{ty}")).unwrap();
+                // SAFETY: all accesses are inside the eleven-byte view.
+                let value =
+                    unsafe { m.call(f, &[set, get, crate::aot::Value::number(x)]) }.unwrap();
+                assert_eq!(value.as_number(), Some(expected), "{ty}");
+                m.collect(true);
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_buffer_big_int_roundtrip() {
+    fixture(
+        r#"(write:string,read:string,x:string) {
+        const d = new DataView(new ArrayBuffer(10),1);
+        d[write](1,BigInt(x),true);
+        return d[read](1,true).toString();
+    }"#,
+        |m, f| {
+            for (write, read, x, expected) in [
+                ("setBigInt64", "getBigUint64", "-1", "18446744073709551615"),
+                (
+                    "setBigUint64",
+                    "getBigInt64",
+                    "9223372036854775808",
+                    "-9223372036854775808",
+                ),
+            ] {
+                let args = [write, read, x].map(|s| m.string(s).unwrap());
+                // SAFETY: the eight-byte range ends exactly at the end of the view.
+                let value = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(m.text(&value).unwrap(), expected);
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_buffer_resize_tracks_aliases_and_detach() {
+    numbers(
+        r#"() {
+        const b = new ArrayBuffer(8,{maxByteLength:16});
+        const a = new Uint8Array(b,1);
+        const t = new Uint16Array(b,2,2);
+        a[0]=42; a[4]=17;
+        b.resize(3);
+        const lengths = [a.length,t.length];
+        b.resize(12);
+        const n = [a.length,t.length,a[4],t.byteOffset,b.maxByteLength];
+        const copy = b.slice(1,3);
+        const moved = b.transfer(10);
+        const fixed = moved.transferToFixedLength(4);
+        return [lengths[0],lengths[1],n[0],n[1],n[2],n[3],n[4],b.detached?1:0,b.byteLength,a.length,t.length,
+            moved.detached?1:0, fixed.resizable?1:0, fixed.byteLength,new Uint8Array(fixed)[1],new Uint8Array(copy)[0]];
+    }"#,
+        &[
+            2., 0., 11., 2., 0., 2., 16., 1., 0., 0., 0., 1., 0., 4., 42., 42.,
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_typed_copy_sort_subarray_and_with() {
+    numbers(
+        r#"() {
+        const a = new Uint8Array([30,2,1,7,5]);
+        const b = a.subarray(0,3);
+        a.set(b,1);
+        const snapshot = a.slice();
+        b.copyWithin(1,0,2);
+        const changed = a.with(-1,260).toReversed().toSorted();
+        const sorted = a.sort((x,y)=>y-x);
+        return [snapshot[0],snapshot[1],snapshot[2],snapshot[3],snapshot[4],
+            changed[0],changed[1],changed[2],changed[4],sorted[0],sorted[3],sorted[4],b[1]];
+    }"#,
+        &[30., 30., 2., 1., 5., 1., 4., 30., 30., 30., 5., 1., 30.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_typed_traversal_and_iterator() {
+    numbers(
+        r#"() {
+        const a = new Uint8Array([2,4,6,8]);
+        const b = a.map((v,i)=>v+i).filter(v=>v>4);
+        const it = b.entries();
+        const first = it.next().value!;
+        return [b.length, b.at(-1), b.reduce((x,y)=>x+y,0),b.findLastIndex(x=>x<10),
+            first[0], first[1], b.values().next().value, b.keys().next().value,
+            b.indexOf(8), b.lastIndexOf(5),b.some(v=>v>10)?1:0,b.every(v=>v>4)?1:0];
+    }"#,
+        &[3., 11., 24., 1., 0., 5., 5., 0., 1., 0., 1., 1.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_typed_buffer_remains_alive_after_gc() {
+    fixture(
+        "() { return new Uint8Array([1,2,3,4]).subarray(1,3); }",
+        |m, f| {
+            // SAFETY: the result is a two-element view over a four-byte allocation.
+            let view = unsafe { m.call(f, &[]) }.unwrap();
+            let handle = m.vm.host_value(view.bits).unwrap();
+            m.collect(true);
+            assert_eq!(m.vm.aot_typed_get(handle, 0).and_then(dec_f64), Some(2.));
+            assert_eq!(m.vm.aot_typed_get(handle, 1).and_then(dec_f64), Some(3.));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_uint8_dynamic_codecs_roundtrip() {
+    fixture(
+        r#"(from:string, to:string, text:string) {
+            const bytes = Uint8Array[from](text, {alphabet:"base64url"});
+            return bytes[to]({alphabet:"base64url",omitPadding:true});
+        }"#,
+        |m, f| {
+            for (from, to, input, expected) in [
+                ("fromHex", "toBase64", "FBff", "-_8"),
+                ("fromBase64", "toHex", "  - _8=\n", "fbff"),
+                ("fromBase64", "toHex", "YQ", "61"),
+                ("fromHex", "toBase64", "", ""),
+            ] {
+                let args = [from, to, input].map(|s| m.string(s).unwrap());
+                // SAFETY: the fixture decodes into a fresh, bounded Uint8Array.
+                let result = unsafe { m.call(f, &args) }.unwrap();
+                m.collect(true);
+                assert_eq!(m.text(&result).unwrap(), expected);
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_uint8_set_from_partial_chunks_and_offset_view() {
+    fixture(
+        r#"() {
+            const bytes = new Uint8Array(7);
+            const part = bytes.subarray(1,6);
+            const x = part.setFromHex("FFeeddccbbAA");
+            const y = part.setFromBase64("Y WJjZA", {lastChunkHandling:"stop-before-partial"});
+            const z = part.subarray(3).setFromBase64("YWJj");
+            return [x.read,x.written,y.read,y.written,z.read,z.written,bytes.toHex(),part.toBase64()].join("|");
+        }"#,
+        |m, f| {
+            // SAFETY: all writes are bounded by the view, which shares storage with the result source.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(
+                m.text(&result).unwrap(),
+                "10|5|5|3|0|0|00616263ccbb00|YWJjzLs="
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_typed_from_and_of() {
+    numbers(
+        r#"() {
+            const a = Uint8Array.of(256, -1, 3.5);
+            const b = Uint16Array.from(a, (value, i) => value * 2 + i);
+            return [a[0], a[1], a[2], b[0], b[1], b[2]];
+        }"#,
+        &[0., 255., 3., 0., 511., 8.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_view_arguments_follow_numeric_coercion() {
+    numbers(
+        r#"() {
+            const box = (value:number) => ({valueOf: () => value}) as unknown as number;
+            const one = box(1);
+            const b = new ArrayBuffer(box(5));
+            const bytes = new Uint8Array(b, one);
+            const data = new DataView(b, one);
+            const val = box(259);
+            data.setUint16(one,val,true);
+            const n = data.getUint16(one,true);
+            bytes.fill(val,one,2);
+            bytes.set([val],3);
+            const copy = bytes.with(one, box(4));
+            return [bytes.length, bytes.byteOffset, n, bytes[0],bytes[1],bytes[2],bytes[3],copy[1]];
+        }"#,
+        &[4., 1., 259., 0., 3., 1., 3., 4.],
+    );
+}

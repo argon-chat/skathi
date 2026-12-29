@@ -12,6 +12,8 @@ pub(super) const WRITABLE: u8 = 1;
 pub(super) const ENUMERABLE: u8 = 2;
 pub(super) const CONFIGURABLE: u8 = 4;
 const DEFAULT: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
+// RegExpObject::m_regExpAndFlags carries lastIndex writability for inline stores.
+const LAST_INDEX_READ_ONLY: u64 = 1;
 const FLAGS: [(&str, u8); 3] = [
     ("writable", WRITABLE),
     ("enumerable", ENUMERABLE),
@@ -458,6 +460,13 @@ impl Description {
                 return Ok(success);
             }
         }
+        if after & WRITABLE == 0
+            && let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base)
+            && Header::kind(o[0]) == ty::REG_EXP_OBJECT
+            && c.layout.name(&c.image, key).as_deref() == Some("lastIndex")
+        {
+            o[2] |= LAST_INDEX_READ_ONLY;
+        }
         match c.vm.native_cell_mut(base) {
             Some(NativeCell::Object(o)) => {
                 if after != DEFAULT {
@@ -762,6 +771,11 @@ fn restrict(c: &mut Calls<'_>, base: u64, requested: Integrity) -> Result<(), St
         }
         Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::FINAL_OBJECT => {
             c.layout.guard_stores(o)?
+        }
+        Some(NativeCell::Object(o))
+            if Header::kind(o[0]) == ty::REG_EXP_OBJECT && requested == Integrity::Frozen =>
+        {
+            o[2] |= LAST_INDEX_READ_ONLY;
         }
         Some(NativeCell::Array(a)) => a.restrict(requested),
         _ => {}

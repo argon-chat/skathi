@@ -80,6 +80,12 @@ fn at(
             }
         }
         suspended_iteration_kind::PROTOCOL => done = table == TRUE,
+        suspended_iteration_kind::MATCHES => {
+            let unicode =
+                get(c, position, "unicode")? == TRUE || get(c, position, "unicodeSets")? == TRUE;
+            iterator = strings::match_iterator(c, position, subject, true, unicode)?;
+            next = TRUE;
+        }
         _ => return Err("Unknown AOT suspended iteration kind.".into()),
     }
     if matches!(next, TRUE | FALSE) || dec_f64(next).is_some() {

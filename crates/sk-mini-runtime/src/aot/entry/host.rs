@@ -16,6 +16,9 @@ pub(super) const GETTER: u32 = 1 << 24;
 const SETTER: u32 = 2 << 24;
 const VALUE: u32 = 3 << 24;
 
+#[cfg(test)]
+mod tests;
+
 struct Binding {
     constructor: Value,
     receiver: Words,

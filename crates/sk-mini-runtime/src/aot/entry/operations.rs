@@ -151,6 +151,7 @@ pub(in crate::aot) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     super::symbols::install(slots);
     super::module::install(slots);
     super::promises::install(slots);
+    super::regexp::install(slots);
     slots[op::STOP_AT_NATIVE_RESULT] = invalid_result as *const ();
     super::objects::install(slots);
     super::proxy::install(slots);
@@ -165,6 +166,7 @@ pub(in crate::aot) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     super::typed::install(slots);
     super::uri::install(slots);
     super::json::install(slots);
+    super::date::install(slots);
     super::errors::install(slots);
     super::numbers::install(slots);
     super::collections::install(slots);

@@ -69,6 +69,10 @@ impl Header {
         Self::new(32, 0, ty::JS_PROMISE, 0x40)
     }
 
+    pub(super) fn regexp() -> Self {
+        Self::new(19, 0, ty::REG_EXP_OBJECT, 0x40)
+    }
+
     pub(super) fn enumerator() -> Self {
         Self::new(18, 0, ty::CELL, 0)
     }
@@ -568,6 +572,7 @@ pub(crate) struct Registry {
     pub(super) weak_refs: HashSet<u64>,
     pub(crate) finalizers: HashMap<u64, Finalizer>,
     pub(super) suspended: HashMap<u64, super::entry::suspend::Frame>,
+    pub(super) formatters: HashMap<u64, super::entry::Formatter>,
     roots: HashMap<u64, Weak<()>>,
     pub(super) private: HashMap<u64, Vec<PrivateField>>,
     pub(super) prototypes: HashMap<u64, u64>,
@@ -636,6 +641,7 @@ impl Registry {
         self.weak_refs.remove(&bits);
         self.finalizers.remove(&bits);
         self.suspended.remove(&bits);
+        self.formatters.remove(&bits);
     }
     pub(crate) fn sweep_finalizers(&mut self, live: impl Fn(V) -> bool, mut queue: impl FnMut(V)) {
         for (&bits, registry) in &mut self.finalizers {

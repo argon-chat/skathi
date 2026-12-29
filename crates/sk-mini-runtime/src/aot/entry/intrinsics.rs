@@ -62,6 +62,7 @@ impl Instance<'_> {
         self.bind_collection_tags()?;
         self.bind_generators()?;
         self.bind_typed()?;
+        self.bind_intl()?;
 
         self.bind_math()?;
         self.bind_uri()?;
@@ -152,7 +153,9 @@ impl Calls<'_> {
             }
             super::arrays::ARRAY_ITERATOR_NEXT => super::arrays::next(self, receiver),
             super::arrays::ITERATOR_IDENTITY => Ok(receiver),
-            super::strings::STRING_NEXT => super::strings::next(self, id, receiver),
+            super::strings::STRING_NEXT | super::strings::MATCH_NEXT => {
+                super::strings::next(self, id, receiver)
+            }
             js::IS_FINITE | js::IS_NA_N | js::PARSE_FLOAT | js::PARSE_INT => {
                 super::numbers::intrinsic(self, id, args)
             }

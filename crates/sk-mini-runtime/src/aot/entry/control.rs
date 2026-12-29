@@ -7,6 +7,8 @@ use crate::aot::{
     abi::{builtin, op},
     cell::NativeCell,
 };
+#[cfg(test)]
+mod tests;
 
 type Ptr = *const *const RuntimeTable;
 const EVAL_DISABLED: &str = "JavaScript source evaluation is disabled in mini. Compile the code ahead of time or use sk build --aot.";

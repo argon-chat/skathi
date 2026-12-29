@@ -143,20 +143,26 @@ impl JsBigInt {
                 let n = convert(c, args.get(1).copied().unwrap_or(UNDEF), false)?;
                 truncate(n, width as u64, id == js::BIG_INT_AS_INT_N)?
             }
-            js::BIG_INT_PROTO_TO_STRING | js::BIG_INT_PROTO_VALUE_OF => {
+            js::BIG_INT_PROTO_TO_LOCALE_STRING
+            | js::BIG_INT_PROTO_TO_STRING
+            | js::BIG_INT_PROTO_VALUE_OF => {
                 let n = get(c, receiver).ok_or("BigInt method requires a BigInt receiver.")?;
                 if id == js::BIG_INT_PROTO_VALUE_OF {
                     return Ok(receiver);
                 }
-                let radix = if first == UNDEF {
-                    10
+                let text = if id == js::BIG_INT_PROTO_TO_LOCALE_STRING {
+                    super::locale::number(c, &n.to_string(), args)?
                 } else {
-                    numbers::coerce(c, first)? as u32
+                    let radix = if first == UNDEF {
+                        10
+                    } else {
+                        numbers::coerce(c, first)? as u32
+                    };
+                    if !(2..=36).contains(&radix) {
+                        return Err("BigInt.toString requires a radix from 2 to 36.".into());
+                    }
+                    n.to_str_radix(radix)
                 };
-                if !(2..=36).contains(&radix) {
-                    return Err("BigInt.toString requires a radix from 2 to 36.".into());
-                }
-                let text = n.to_str_radix(radix);
                 return Ok(c.vm.alloc_native(NativeCell::string(&text))?.bits);
             }
             _ => return Err("Unknown AOT BigInt method.".into()),

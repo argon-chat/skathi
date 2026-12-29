@@ -138,8 +138,17 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    fn raw_aliases_and_constructor_identities_match_the_pinned_table() {
+    fn pinned_table_has_no_unbound_entries() {
         let table = RuntimeTable::default();
+        let missing: Vec<_> = table
+            .handlers
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_null())
+            .map(|(i, _)| entry_label(i))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(table.registered_entries(), ENTRY_COUNT);
         for &(raw, operation) in super::super::abi::RAW_ENTRIES {
             assert_eq!(table.handlers[raw], table.handlers[operation]);
         }
