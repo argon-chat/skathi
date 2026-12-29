@@ -2,9 +2,19 @@
 
 use proc_macro::TokenStream;
 
+mod aot;
 mod data;
 mod direct;
 mod module;
+
+/// Links a mini runtime class and its Rust methods to the pinned AOT table.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn aot_class(attr: TokenStream, item: TokenStream) -> TokenStream {
+    aot::expand(attr.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Makes an `impl` block a native module: `skathi::Builder::new().module("notes", Notes { … })`.
 ///
