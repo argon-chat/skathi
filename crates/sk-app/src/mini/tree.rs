@@ -8,6 +8,9 @@ pub(super) fn install(instance: &mut Instance<'_>) -> Result<(), String> {
             JsRuntime::from_raw(g).scope(|rt| {
                 rt.install_page_bindings();
                 sk_tree::install(rt);
+                let std =
+                    sk_runtime::host::install_object(g, "__sk_std", redjs::webapi::util::UNDEF);
+                super::isolator::install(g, std);
             })
         });
     }
@@ -29,9 +32,15 @@ pub(super) unsafe fn evaluate(instance: &mut Instance<'_>, module: u32) -> Resul
 fn native_tree_registration_and_mutation() {
     let compiler = std::env::var_os("SK_AOT_COMPILER").expect("Set SK_AOT_COMPILER to sk-aot");
     let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        "../../packages/runtime/src/std/isolator.ts",
+        dir.path().join("isolator.ts"),
+    )
+    .unwrap();
     std::fs::write(
         dir.path().join("entry.ts"),
         r#"
+        import { Isolate, IsolateError, IsolateLevel, IsolateModule, SharedPool, Slot, isolator } from "./isolator";
         declare function __sk_intern(name: string): number;
         declare function __sk_create_root(): number;
         declare function __sk_create_element(tag: number): number;
@@ -47,6 +56,19 @@ fn native_tree_registration_and_mutation() {
             throw new Error("Host advisories must fire once");
         if (history.length !== 1 || typeof __sk_vue_hook !== "function" || customElements.get("x-test") !== undefined)
             throw new Error("Missing page bindings");
+        if ([Isolate, IsolateError, IsolateModule, SharedPool, Slot].some(c => typeof c !== "function"))
+            throw new Error("Missing isolator exports");
+        const support = isolator.supports(IsolateLevel.Low);
+        const isolates = isolator.list();
+        if (support.available !== false || !support.reason || !Array.isArray(isolates) || isolates.length !== 0)
+            throw new Error("Unexpected isolate support");
+        try {
+            new SharedPool({ slots: 1, slotSize: 1 });
+            throw new Error("Unexpected shared pool");
+        } catch (error) {
+            if (!(error instanceof DOMException) || !(error instanceof Error) || !Error.isError(error) ||
+                error.name !== "NotSupportedError" || !error.message) throw error;
+        }
         const root = __sk_create_root();
         const div = __sk_create_element(__sk_intern("div"));
         __sk_insert(div, root, 0);

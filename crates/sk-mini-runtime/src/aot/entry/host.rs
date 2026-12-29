@@ -1,5 +1,6 @@
 use super::{Calls, Header, Instance, NativeCell, RuntimeTable, Value, Vm};
 use crate::aot::abi::{
+    builtin,
     host::{Owner, CELLS, CLASSES, FRESH_ARRAY_METHODS},
     js, ty,
 };
@@ -110,10 +111,12 @@ impl Bindings {
             let mut words = Words::new(4);
             words[0] = Header::promise().bits();
             NativeCell::Host(words, handle)
-        } else if let Some(class) = binding {
-            NativeCell::Host(class.receiver.clone(), handle)
         } else {
-            NativeCell::Host(object.clone(), handle)
+            let mut words = binding.map_or(object, |class| &class.receiver).clone();
+            if vm.is_host_error(handle) {
+                words[0] = Header::with_kind(words[0], ty::ERROR_INSTANCE);
+            }
+            NativeCell::Host(words, handle)
         };
         let bits = vm.alloc_native(cell)?.bits;
         if vm.is_promise_handle(handle) {
@@ -125,6 +128,11 @@ impl Bindings {
             vm.native_cells
                 .prototypes
                 .insert(bits, class.prototype.bits);
+        } else if vm.is_host_error(handle) {
+            vm.native_cells.prototypes.insert(
+                bits,
+                self.intrinsics[&builtin::Error.prototype.unwrap()].bits,
+            );
         }
         vm.native_cells.wrappers.insert(handle, bits);
         Ok(bits)
@@ -326,6 +334,12 @@ impl Instance<'_> {
         let receiver = self.layout.object(Some(class), vec![], &[])?;
         let bits = self.bindings.wrap(&mut self.vm, proto)?;
         let prototype = self.vm.native_cells.root(bits)?;
+        if name == "DOMException" {
+            self.vm.native_cells.prototypes.insert(
+                bits,
+                self.bindings.intrinsics[&builtin::Error.prototype.unwrap()].bits,
+            );
+        }
         self.bindings.prototypes.insert(proto, name);
         let key = self.layout.intern(&self.image, "prototype")?;
         self.vm

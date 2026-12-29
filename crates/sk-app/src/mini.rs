@@ -9,6 +9,7 @@ use std::path::Path;
 #[path = "native_aot/container.rs"]
 #[allow(dead_code)]
 mod container;
+pub(crate) mod isolator;
 #[path = "native_aot/scripts.rs"]
 mod scripts;
 

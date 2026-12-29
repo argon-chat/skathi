@@ -135,12 +135,20 @@ impl Vm {
         }
         self.string(self.text(v))
     }
+    pub(crate) fn is_host_error(&self, value: V) -> bool {
+        matches!(self.cell(value), Some(Cell::Obj(obj)) if obj.error)
+    }
+
     pub(in crate::engine) fn error_object(&mut self, name: &str, msg: String) -> V {
         if (!self.native_cells.active.is_null() || !self.native_cells.owner.is_null())
             && let Ok(error) = crate::aot::entry::image_error(self, name, &msg)
         {
             return error;
         }
+        self.host_error_object(name, msg)
+    }
+
+    fn host_error_object(&mut self, name: &str, msg: String) -> V {
         let proto = self.native(&format!("{name}.prototype"));
         let err = self.object(Some(proto));
         let n = self.string(name.to_owned());
@@ -278,7 +286,12 @@ unsafe extern "C" fn rjs_error_create(g: G, k: u32, p: *const u16, n: usize, out
         3 => "SyntaxError",
         _ => "Error",
     };
-    let e = m.error_object(name, String::from_utf16_lossy(slice(p, n)));
+    // redjs builds DOMException from a bare Error, then sets its host prototype and private slots.
+    let e = if k == 0 && p.is_null() && n == 0 {
+        m.host_error_object(name, String::new())
+    } else {
+        m.error_object(name, String::from_utf16_lossy(slice(p, n)))
+    };
     result(m, e, out)
 }
 #[unsafe(no_mangle)]

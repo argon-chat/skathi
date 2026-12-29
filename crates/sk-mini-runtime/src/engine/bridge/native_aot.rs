@@ -2,6 +2,16 @@ use super::{dec, enc, numeric, Cell, Vm, F, N, T, U, V};
 use crate::aot::cell::NativeCell;
 
 impl Vm {
+    /// Copy a fresh redjs array into the image for return from a native callback.
+    ///
+    /// # Safety
+    /// The callback must own the active mini context and the array must belong to it.
+    pub unsafe fn fresh_array_result(g: *mut std::ffi::c_void, array: u64) -> Result<u64, String> {
+        // SAFETY: the calling host callback holds the live mini context.
+        let vm = unsafe { super::vm(g) };
+        crate::aot::entry::array_result(vm, dec(array)).map(enc)
+    }
+
     pub(crate) fn host_value(&mut self, bits: u64) -> Result<V, String> {
         if !redjs::webapi::util::is_cell(bits) {
             return Ok(dec(bits));

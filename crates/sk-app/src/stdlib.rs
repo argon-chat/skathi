@@ -7,6 +7,8 @@ use sk_runtime::redjs::webapi::domexception;
 use sk_runtime::redjs::webapi::util::*;
 use sk_runtime::{host, JsRuntime};
 
+#[cfg(feature = "mini")]
+use crate::mini::isolator;
 use support::std_fn;
 
 mod app;
@@ -186,7 +188,6 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         );
         if main {
             app::install(g, std);
-            #[cfg(not(feature = "mini"))]
             isolator::install(g, std);
         }
         os::install(g, std);
