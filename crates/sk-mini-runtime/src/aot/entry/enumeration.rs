@@ -69,16 +69,42 @@ pub(super) struct Property {
 }
 
 impl Property {
+    fn id(&self, c: &mut Calls<'_>) -> Result<u32, String> {
+        match self.key {
+            Some(id) => Ok(id),
+            None => c.layout.intern(&c.image, &self.name),
+        }
+    }
+
+    fn js_name(&self, c: &mut Calls<'_>) -> Result<u64, String> {
+        match self.key {
+            Some(id) => c.property_name(id),
+            None => Ok(c.vm.alloc_native(NativeCell::string(&self.name))?.bits),
+        }
+    }
+
     pub(super) fn read(&self, c: &mut Calls<'_>, base: u64) -> Result<Option<u64>, String> {
         let Some(key) = self.key else {
+            if let Some(NativeCell::Array(a)) = c.vm.native_cell(base) {
+                let Ok(index) = self.name.parse::<usize>() else {
+                    return Ok(None);
+                };
+                return Ok(a
+                    .elements()
+                    .nth(index)
+                    .filter(|&v| v != 0 && a.enumerable(index)));
+            }
             if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base) {
                 let key = c.layout.intern(&c.image, &self.name)?;
                 return c.host_get(handle, key);
             }
+            if self.name == "length" {
+                return Ok(None);
+            }
             return Ok(Some(self.value));
         };
         // A preceding getter may have deleted or redefined this property.
-        if !descriptors::is_enumerable(c, base, key) || objects::own(c, base, key)?.is_none() {
+        if !descriptors::property_is_enumerable(c, base, key)? {
             return Ok(None);
         }
         objects::get(c, base, key)
@@ -92,6 +118,31 @@ pub(super) fn properties(
     symbols: bool,
 ) -> Result<Vec<Property>, String> {
     let mut result = Vec::new();
+    if let Some(proxy) = super::proxy::of(c, base) {
+        for key in proxy.keys(c)? {
+            let symbol = c.image.is_symbol(key);
+            if (symbol && !symbols) || (!all && !descriptors::property_is_enumerable(c, base, key)?)
+            {
+                continue;
+            }
+            let name = if symbol {
+                String::new()
+            } else {
+                c.layout.name(&c.image, key).ok_or(INVALID)?
+            };
+            result.push(Property {
+                name,
+                key: Some(key),
+                value: UNDEF,
+            });
+        }
+        return Ok(result);
+    }
+    let base = if matches!(c.vm.native_cell(base), Some(NativeCell::String(_))) {
+        super::boxed::object(c, base)?
+    } else {
+        base
+    };
     let mut keys = match c.vm.native_cell(base) {
         _ if base == c.globals.object.bits => c.globals.keys.clone(),
         Some(NativeCell::Boxed(_)) => {
@@ -140,7 +191,7 @@ pub(super) fn properties(
                     result.push(Property {
                         name: i.to_string(),
                         key: None,
-                        value: v,
+                        value: UNDEF,
                     });
                 }
             }
@@ -172,6 +223,7 @@ pub(super) fn properties(
             NativeCell::Closure(_)
             | NativeCell::Bound(_)
             | NativeCell::Method(..)
+            | NativeCell::WeakCollection(_)
             | NativeCell::Collection(_),
         ) => vec![],
         None if !is_cell(base) && !matches!(base, NULL | UNDEF) => vec![],
@@ -232,7 +284,10 @@ pub(super) enum Form {
 
 pub(super) fn list(c: &mut Calls<'_>, base: u64, form: Form) -> Result<u64, String> {
     let symbols = matches!(form, Form::Symbols | Form::All);
-    let entries = properties(c, base, symbols || matches!(form, Form::Names), symbols)?;
+    let entries = match form {
+        Form::Entries | Form::Values => copy_keys(c, base, false)?,
+        _ => properties(c, base, symbols || matches!(form, Form::Names), symbols)?,
+    };
     let mut values = Vec::with_capacity(entries.len());
     for property in entries {
         if let Some(key) = property.key
@@ -246,10 +301,10 @@ pub(super) fn list(c: &mut Calls<'_>, base: u64, form: Form) -> Result<u64, Stri
         } else if matches!(form, Form::Symbols) {
             continue;
         } else if matches!(form, Form::Keys | Form::Names | Form::All) {
-            values.push(c.vm.alloc_native(NativeCell::string(&property.name))?.bits);
+            values.push(property.js_name(c)?);
         } else if let Some(value) = property.read(c, base)? {
             if matches!(form, Form::Entries) {
-                let key = c.vm.alloc_native(NativeCell::string(&property.name))?.bits;
+                let key = property.js_name(c)?;
                 values.push(array(c, &[key, value])?);
             } else {
                 values.push(value);
@@ -260,22 +315,21 @@ pub(super) fn list(c: &mut Calls<'_>, base: u64, form: Form) -> Result<u64, Stri
 }
 
 pub(super) fn descriptors(c: &mut Calls<'_>, base: u64) -> Result<u64, String> {
+    let base = super::boxed::object(c, base)?;
     let target = c.new_object(c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits)?;
     for prop in properties(c, base, true, true)? {
-        let key = match prop.key {
-            Some(k) => k,
-            None => c.layout.intern(&c.image, &prop.name)?,
-        };
-        let desc =
-            if prop.key.is_none() && matches!(c.vm.native_cell(base), Some(NativeCell::Host(..))) {
-                let name = c.vm.alloc_native(NativeCell::string(&prop.name))?.bits;
-                descriptors::get_own_property_descriptor(c, &[base, name])?
-            } else {
-                descriptors::describe(c, base, key, prop.value)?
-            };
-        descriptors::define_field(c, target, key, desc)?;
+        let key = prop.id(c)?;
+        if let Some(desc) = descriptors::own(c, base, key)? {
+            let value = descriptors::descriptor(c, desc.value, desc.attrs, desc.pair)?;
+            descriptors::define_field(c, target, key, value)?;
+        }
     }
     Ok(target)
+}
+
+fn copy_keys(c: &mut Calls<'_>, base: u64, symbols: bool) -> Result<Vec<Property>, String> {
+    let all = !matches!(c.vm.native_cell(base), Some(NativeCell::Host(..)));
+    properties(c, base, all, symbols)
 }
 
 pub(super) fn define_properties(
@@ -283,14 +337,17 @@ pub(super) fn define_properties(
     target: u64,
     source: u64,
 ) -> Result<u64, String> {
-    for prop in properties(c, source, false, true)? {
-        let key = match prop.key {
-            Some(k) => k,
-            None => c.layout.intern(&c.image, &prop.name)?,
-        };
+    if !super::numbers::is_object(c, target) {
+        return Err("Object.defineProperties requires an object target.".into());
+    }
+    let mut pending = vec![];
+    for prop in copy_keys(c, source, true)? {
         if let Some(value) = prop.read(c, source)? {
-            descriptors::define_from_descriptor(c, target, key, value)?;
+            pending.push((prop.id(c)?, descriptors::read_descriptor(c, value)?));
         }
+    }
+    for (key, desc) in pending {
+        desc.define(c, target, key)?;
     }
     Ok(target)
 }
@@ -309,17 +366,14 @@ pub(super) fn assign(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
         if matches!(source, NULL | UNDEF) {
             continue;
         }
-        for property in properties(c, source, false, true)? {
+        for property in copy_keys(c, source, true)? {
             let Some(value) = property.read(c, source)? else {
                 continue;
             };
             if property.name == "__proto__" {
                 return Err("Object.assign requires the prototype accessor for __proto__.".into());
             }
-            let id = match property.key {
-                Some(key) => key,
-                None => c.layout.intern(&c.image, &property.name)?,
-            };
+            let id = property.id(c)?;
             objects::put(c, target, id, value)?;
         }
     }
@@ -410,11 +464,8 @@ fn copy_fields(
     for &value in keys {
         excluded.push(descriptors::property_key(c, value)?);
     }
-    for property in properties(c, source, false, true)? {
-        let key = match property.key {
-            Some(key) => key,
-            None => c.layout.intern(&c.image, &property.name)?,
-        };
+    for property in copy_keys(c, source, true)? {
+        let key = property.id(c)?;
         if excluded.contains(&key) {
             continue;
         }
@@ -536,15 +587,11 @@ mod for_in {
                 break;
             }
             for prop in properties(c, base, true, false)? {
-                if !seen.insert(prop.name.clone()) {
+                let key = prop.id(c)?;
+                if !seen.insert(key) || !descriptors::property_is_enumerable(c, base, key)? {
                     continue;
                 }
-                if prop.key.map_or(prop.name == "length", |key| {
-                    !descriptors::is_enumerable(c, base, key)
-                }) {
-                    continue;
-                }
-                names.push(c.vm.alloc_native(NativeCell::string(&prop.name))?.bits);
+                names.push(prop.js_name(c)?);
             }
             base = objects::parent(c, base);
         }
@@ -563,28 +610,22 @@ mod for_in {
         base: u64,
         mut position: u64,
     ) -> Result<(u64, u64), String> {
-        let Some(NativeCell::Object(o)) = c.vm.native_cell(enumerator) else {
-            return Err("Expected an AOT property enumerator.".into());
-        };
-        let names = o.get(PREFIX..).ok_or("Invalid AOT property enumerator.")?;
-        while let Some(&name) = names.get(position as usize) {
-            let Some(NativeCell::String(s)) = c.vm.native_cell(name) else {
-                return Err("Invalid enumerated AOT property name.".into());
+        loop {
+            let Some(NativeCell::Object(o)) = c.vm.native_cell(enumerator) else {
+                return Err("Expected an AOT property enumerator.".into());
             };
-            let key = c.layout.intern(&c.image, &s.to_string_lossy())?;
-            let mut current = base;
+            let names = o.get(PREFIX..).ok_or("Invalid AOT property enumerator.")?;
+            let Some(&name) = names.get(position as usize) else {
+                return Ok((0, names.len() as u64));
+            };
+            let key = descriptors::property_key(c, name)?;
+            let mut current = super::super::boxed::object(c, base)?;
             for _ in 0..256 {
                 if current == NULL {
                     break;
                 }
-                if let Some(NativeCell::Array(a)) = c.vm.native_cell(current)
-                    && let Ok(i) = s.to_string_lossy().parse::<usize>()
-                    && a.elements().nth(i).is_some_and(|v| v != 0)
-                {
-                    return Ok((name, position));
-                }
-                if objects::own(c, current, key)?.is_some() {
-                    if descriptors::is_enumerable(c, current, key) {
+                if let Some(desc) = descriptors::own(c, current, key)? {
+                    if desc.attrs & descriptors::ENUMERABLE != 0 {
                         return Ok((name, position));
                     }
                     break;
@@ -593,7 +634,6 @@ mod for_in {
             }
             position += 1;
         }
-        Ok((0, names.len() as u64))
     }
 
     unsafe extern "sysv64" fn enumerate(instance: InstancePtr, base: u64) -> OperationResult {
@@ -656,12 +696,17 @@ mod for_in {
         #[test]
         #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
         fn enumerable_keys_include_inherited_names_once() {
-            fixture("(o: Record<string,number>) { if(o.b<0)return 0;const x=Object.create(o); x.a=5; x.c=7; let n=0; for(const key in x) n+=x[key]; return n; }", |m,f| {
-            let item=m.object(&[("a",Value::number(1.)),("b",Value::number(3.))]).unwrap();
-            // SAFETY: the loop visits a finite chain of ordinary objects.
-            let got=unsafe {m.call(f,&[item])}.unwrap();
-            assert_eq!(got.as_number(),Some(15.));
-        });
+            fixture(
+                "(o: Record<string,number>) { if(o.b<0)return 0;const x=Object.create(o); x.a=5; x.c=7; let n=0; for(const key in x) n+=x[key]; return n; }",
+                |m, f| {
+                    let item = m
+                        .object(&[("a", Value::number(1.)), ("b", Value::number(3.))])
+                        .unwrap();
+                    // SAFETY: the loop visits a finite chain of ordinary objects.
+                    let got = unsafe { m.call(f, &[item]) }.unwrap();
+                    assert_eq!(got.as_number(), Some(15.));
+                },
+            );
         }
     }
 }

@@ -165,7 +165,7 @@ mod methods {
     use super::{
         arrays,
         buffer::{index, range},
-        from_array, from_values, num, numbers, objects, view, Calls, UNDEF, V,
+        checked_length, from_values, numbers, objects, view, Calls, UNDEF, V,
     };
     use crate::aot::abi::js;
     use crate::aot::entry::{keyed, sort};
@@ -193,14 +193,9 @@ mod methods {
         Ok(())
     }
 
-    fn set(
-        c: &mut Calls<'_>,
-        handle: V,
-        len: usize,
-        source: u64,
-        offset: u64,
-    ) -> Result<u64, String> {
+    fn set(c: &mut Calls<'_>, handle: V, source: u64, offset: u64) -> Result<u64, String> {
         let start = index(c, offset)?;
+        let len = checked_length(c, handle)?;
         if matches!(source, UNDEF | NULL) {
             return Err("TypedArray.set requires an array-like source.".into());
         }
@@ -257,20 +252,33 @@ mod methods {
                 let start = bound(arg(1))?;
                 let end = if arg(2) == UNDEF { len } else { bound(arg(2))? };
                 let count = end.saturating_sub(start).min(len - target);
+                if count == 0 {
+                    return Ok(receiver);
+                }
+                let current = checked_length(c, handle)?;
+                let count = count.min(current.saturating_sub(start.max(target)));
                 let copy = values(c, handle, start, count)?;
                 write_values(c, handle, target, &copy)?;
                 Ok(receiver)
             }
-            js::TYPED_ARRAY_PROTO_FILL
-            | js::TYPED_ARRAY_PROTO_REVERSE
+            js::TYPED_ARRAY_PROTO_FILL => {
+                let value = numbers::coerce(c, arg(0))?;
+                let start = arrays::bound(len as i64, numbers::coerce(c, arg(1))? as i64);
+                let end = if arg(2) == UNDEF {
+                    len
+                } else {
+                    arrays::bound(len as i64, numbers::coerce(c, arg(2))? as i64)
+                };
+                let current = checked_length(c, handle)?;
+                for i in start..end.min(current) {
+                    c.vm.buffer_write(handle, i, value);
+                }
+                Ok(receiver)
+            }
+            js::TYPED_ARRAY_PROTO_REVERSE
             | js::TYPED_ARRAY_PROTO_SLICE
             | js::TYPED_ARRAY_PROTO_SUBARRAY => {
                 let result = match id {
-                    js::TYPED_ARRAY_PROTO_FILL => {
-                        let value = num(numbers::coerce(c, arg(0))?);
-                        let [start, end] = range(c, args.get(1..).unwrap_or_default())?;
-                        c.vm.aot_buffer_method("seq.fill", handle, &[value, start, end])?
-                    }
                     js::TYPED_ARRAY_PROTO_REVERSE => {
                         c.vm.aot_buffer_method("seq.reverse", handle, &[])?
                     }
@@ -286,7 +294,7 @@ mod methods {
                 };
                 c.bindings.wrap(c.vm, result)
             }
-            js::TYPED_ARRAY_PROTO_SET => set(c, handle, len, arg(0), arg(1)),
+            js::TYPED_ARRAY_PROTO_SET => set(c, handle, arg(0), arg(1)),
             js::TYPED_ARRAY_PROTO_SORT
             | js::TYPED_ARRAY_PROTO_TO_REVERSED
             | js::TYPED_ARRAY_PROTO_TO_SORTED
@@ -342,11 +350,17 @@ mod methods {
                     }
                     _ => return Err("Unknown TypedArray method.".into()),
                 };
-                let result = arrays::method(c, method, receiver, args)?;
-                if matches!(id, js::TYPED_ARRAY_PROTO_FILTER | js::TYPED_ARRAY_PROTO_MAP) {
-                    from_array(c, k, result, false)
-                } else {
-                    Ok(result)
+                match method {
+                    js::ARRAY_PROTO_FILTER
+                    | js::ARRAY_PROTO_MAP
+                    | js::ARRAY_PROTO_EVERY
+                    | js::ARRAY_PROTO_SOME
+                    | js::ARRAY_PROTO_FOR_EACH
+                    | js::ARRAY_PROTO_REDUCE
+                    | js::ARRAY_PROTO_REDUCE_RIGHT => {
+                        arrays::iterate(c, method, receiver, args, Some(k))
+                    }
+                    _ => arrays::method(c, method, receiver, args),
                 }
             }
         }
@@ -631,8 +645,7 @@ impl TypedArray {
         if id == js::TYPED_ARRAY_OF {
             return from_values(c, k, args);
         }
-        let source = arrays::from(c, args)?;
-        from_array(c, k, source, false)
+        from_source(c, k, args)
     }
 
     #[dispatch]
@@ -668,6 +681,16 @@ const TYPES: [ViewKind; 10] = [
 
 impl Instance<'_> {
     pub(super) fn bind_typed(&mut self) -> Result<(), String> {
+        for id in [
+            js::LINK_TIME_CONSTANT_ARRAY_FROM_FAST_WITHOUT_MAP_FN,
+            js::LINK_TIME_CONSTANT_TYPED_ARRAY_FROM_FAST,
+            js::LINK_TIME_CONSTANT_TYPED_ARRAY_LENGTH,
+            js::LINK_TIME_CONSTANT_IS_TYPED_ARRAY_OUT_OF_BOUNDS,
+        ] {
+            let function = self.native_function(false, crate::engine::U)?;
+            self.bindings.intrinsics.insert(id, function);
+            self.bindings.handlers.insert(id, linked);
+        }
         let width_key = self.layout.intern(&self.image, "BYTES_PER_ELEMENT")?;
         for ViewKind { class, width, .. } in TYPES {
             for id in [class.id, class.prototype.unwrap()] {
@@ -687,6 +710,37 @@ impl Instance<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn linked(c: &mut Calls<'_>, id: u32, _: u64, args: &[u64]) -> Result<u64, String> {
+    let first = args.first().copied().unwrap_or(UNDEF);
+    match id {
+        js::LINK_TIME_CONSTANT_TYPED_ARRAY_LENGTH => {
+            let handle = view(c, first).ok_or("Expected a typed array.")?;
+            Ok(enc_i32(checked_length(c, handle)? as i32))
+        }
+        js::LINK_TIME_CONSTANT_IS_TYPED_ARRAY_OUT_OF_BOUNDS => {
+            let handle = view(c, first).ok_or("Expected a typed array.")?;
+            Ok(enc_bool(c.vm.aot_view_kind(handle).is_none()))
+        }
+        _ => {
+            let source = args.get(1).copied().unwrap_or(UNDEF);
+            if !arrays::default_array_iterator(c, source)? {
+                return Ok(UNDEF);
+            }
+            if id == js::LINK_TIME_CONSTANT_ARRAY_FROM_FAST_WITHOUT_MAP_FN {
+                if first == c.bindings.intrinsics[&js::ARRAY].bits || first == UNDEF {
+                    return arrays::from(c, &[source]);
+                }
+            } else if let Some(row) = TYPES
+                .iter()
+                .find(|r| c.bindings.intrinsics[&r.class.id].bits == first)
+            {
+                return from_array(c, row.kind, source);
+            }
+            Ok(UNDEF)
+        }
     }
 }
 
@@ -780,6 +834,13 @@ pub(super) fn view(c: &Calls<'_>, base: u64) -> Option<V> {
     }
 }
 
+pub(super) fn checked_length(c: &Calls<'_>, handle: V) -> Result<usize, String> {
+    c.vm.aot_view_kind(handle)
+        .and_then(|_| c.vm.items(handle))
+        .map(Vec::len)
+        .ok_or_else(|| "The typed array is detached or out of bounds.".into())
+}
+
 pub(super) fn property(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
     let Some(NativeCell::Host(words, handle)) = c.vm.native_cell(base) else {
         return Ok(None);
@@ -823,9 +884,14 @@ fn allocate(c: &mut Calls<'_>, k: u32, args: &[V]) -> Result<u64, String> {
     c.bindings.wrap(c.vm, handle)
 }
 
-fn from_values(c: &mut Calls<'_>, k: u32, values: &[u64]) -> Result<u64, String> {
-    let bits = allocate(c, k, &[num(values.len() as f64)])?;
+pub(super) fn output(c: &mut Calls<'_>, k: u32, len: usize) -> Result<(u64, V), String> {
+    let bits = allocate(c, k, &[num(len as f64)])?;
     let handle = view(c, bits).ok_or("Missing AOT typed array.")?;
+    Ok((bits, handle))
+}
+
+pub(super) fn from_values(c: &mut Calls<'_>, k: u32, values: &[u64]) -> Result<u64, String> {
+    let (bits, handle) = output(c, k, values.len())?;
     for (i, &v) in values.iter().enumerate() {
         let x = numbers::coerce(c, if v == 0 { UNDEF } else { v })?;
         c.vm.buffer_write(handle, i, x);
@@ -833,19 +899,33 @@ fn from_values(c: &mut Calls<'_>, k: u32, values: &[u64]) -> Result<u64, String>
     Ok(bits)
 }
 
-fn from_array(c: &mut Calls<'_>, k: u32, source: u64, try_only: bool) -> Result<u64, String> {
-    let Some(NativeCell::Array(a)) = c.vm.native_cell(source) else {
-        return Ok(0);
-    };
-    let values = a.elements().collect::<Vec<_>>();
-    if try_only
-        && values
-            .iter()
-            .any(|&v| !matches!(v, 0 | UNDEF) && dec_f64(v).is_none())
-    {
-        return Ok(0);
+fn from_source(c: &mut Calls<'_>, k: u32, args: &[u64]) -> Result<u64, String> {
+    let source = args.first().copied().unwrap_or(UNDEF);
+    let mapper = args.get(1).copied().unwrap_or(UNDEF);
+    let this = args.get(2).copied().unwrap_or(UNDEF);
+    if mapper != UNDEF && !c.callable(mapper) {
+        return Err("TypedArray.from requires a callable mapper.".into());
     }
-    from_values(c, k, &values)
+    let values = arrays::ProtocolIterator::open(c, source)?
+        .map(|iter| iter.collect(c, usize::MAX))
+        .transpose()?;
+    let len = match &values {
+        Some(values) => values.len(),
+        None => arrays::access::length(c, source)?,
+    };
+    let (bits, handle) = output(c, k, len)?;
+    for i in 0..len {
+        let mut item = match &values {
+            Some(values) => values[i],
+            None => arrays::access::element(c, source, i, false)?,
+        };
+        if mapper != UNDEF {
+            item = c.host_call(mapper, this, &[item, enc_i32(i as i32)])?;
+        }
+        let n = numbers::coerce(c, item)?;
+        c.vm.buffer_write(handle, i, n);
+    }
+    Ok(bits)
 }
 
 struct View;
@@ -871,7 +951,6 @@ impl View {
             .kind;
         if let Some(&v) = args.first() {
             match c.vm.native_cell(v) {
-                Some(NativeCell::Array(_)) => return from_array(c, k, v, false),
                 Some(&NativeCell::Host(_, h)) if c.vm.is_buffer(h) => {
                     let values = buffer::view_args(c, h, &args[1..])?;
                     return allocate(c, k, &values);
@@ -887,10 +966,8 @@ impl View {
                     let len = buffer::index(c, v)?;
                     return allocate(c, k, &[num(len as f64)]);
                 }
-                Some(_) => {
-                    let source = arrays::from(c, &[v])?;
-                    return from_array(c, k, source, false);
-                }
+                Some(NativeCell::Array(_)) => return from_array(c, k, v),
+                Some(_) => return from_source(c, k, &[v]),
             }
         }
         allocate(c, k, &[])
@@ -912,10 +989,25 @@ unsafe extern "sysv64" fn new(instance: Ptr, ty: u32, len: f64) -> OperationResu
     result(c, r)
 }
 
+fn from_array(c: &mut Calls<'_>, k: u32, source: u64) -> Result<u64, String> {
+    if arrays::default_array_iterator(c, source)?
+        && let Some(NativeCell::Array(a)) = c.vm.native_cell(source)
+        && a.elements().all(|v| dec_f64(v).is_some() || v == UNDEF)
+    {
+        let values = a.elements().collect::<Vec<_>>();
+        return from_values(c, k, &values);
+    }
+    from_source(c, k, &[source])
+}
+
 unsafe extern "sysv64" fn plain_array(instance: Ptr, source: u64, ty: u32) -> OperationResult {
     // SAFETY: the active image keeps its source array live.
     let c = unsafe { calls(instance) };
-    let r = kind(ty).and_then(|k| from_array(c, k, source, true));
+    let r = if matches!(c.vm.native_cell(source), Some(NativeCell::Array(_))) {
+        kind(ty).and_then(|k| from_array(c, k, source))
+    } else {
+        Ok(0)
+    };
     result(c, r)
 }
 
@@ -974,6 +1066,84 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 mod basic_tests {
     use super::*;
     use crate::aot::entry::{tests::fixture, Value};
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn typed_array_resizes_during_argument_conversion() {
+        fixture(
+            r#"(fill:string, copy:string) {
+                const buf = new ArrayBuffer(2,{maxByteLength:6});
+                const t = new Uint8Array(buf);
+                t[fill](7, {valueOf(){buf.resize(4);return 0;}});
+                const filled = t.join();
+                buf.resize(6);
+                t.set([1,2,3,4,5,6]);
+                t[copy](0, {valueOf(){buf.resize(4);return 3;}});
+                return filled + "|" + t.join();
+            }"#,
+            |m, f| {
+                let args = [m.string("fill").unwrap(), m.string("copyWithin").unwrap()];
+                // SAFETY: the entry accesses a length-tracking view through checked methods.
+                let result = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "7,7,0,0|4,2,3,4");
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn typed_array_detach_invalidates_methods_and_iterators_but_not_callback_count() {
+        fixture(
+            r#"(set:string, values:string, each:string) {
+                const t = new Uint8Array([1,2]);
+                const it = t[values]();
+                it.next();
+                let sum = 0;
+                t[each]((v,i) => { if (!i) t.buffer.transfer(); sum += v === undefined ? 10 : v; });
+                try { it.next(); } catch { sum += 20; }
+                const s = new Uint8Array(2);
+                try { s[set]([7],{valueOf(){s.buffer.transfer();return 0;}}); }
+                catch { sum += 40; }
+                return sum;
+            }"#,
+            |m, f| {
+                let set = m.string("set").unwrap();
+                let each = m.string("forEach").unwrap();
+                for method in ["keys", "values", "entries"] {
+                    let name = m.string(method).unwrap();
+                    // SAFETY: only checked methods access the views after detachment.
+                    let result = unsafe { m.call(f, &[set.clone(), name, each.clone()]) }.unwrap();
+                    assert_eq!(result.bits, enc_i32(71), "{method}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn typed_array_from_and_map_convert_each_result_before_the_next_mapping() {
+        fixture(
+            r#"(map:string, from:string) {
+                let n = 0;
+                const shared = {valueOf(){return n;}};
+                const mapper = (_:number,i:number) => { n = i + 1; return shared as unknown as number; };
+                const a = [1,2];
+                const b = Uint8Array.from(a,mapper);
+                const d = b[map](mapper);
+                const e = Uint8Array[from](a,mapper);
+                const copy = Uint8Array.from(a);
+                a[Symbol.iterator] = () => [9].values();
+                const empty = new Uint8Array({} as ArrayLike<number>);
+                return [b.join(),d.join(),e.join(),copy.join(),new Uint8Array(a).join(),empty.length].join("|");
+            }"#,
+            |m, f| {
+                let keys = [m.string("map").unwrap(), m.string("from").unwrap()];
+                // SAFETY: each output is a fresh owned Uint8Array.
+                let result = unsafe { m.call(f, &keys) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "1,2|1,2|1,2|1,2|9|0");
+            },
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
@@ -1050,7 +1220,10 @@ mod basic_tests {
                 let Some(NativeCell::Array(a)) = m.vm.native_cell(result.bits) else {
                     panic!("Expected an array result");
                 };
-                assert_eq!(a.elements().collect::<Vec<_>>(), [0,4,0,6,6,0].map(enc_i32));
+                assert_eq!(
+                    a.elements().collect::<Vec<_>>(),
+                    [0, 4, 0, 6, 6, 0].map(enc_i32)
+                );
             },
         );
     }

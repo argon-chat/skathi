@@ -1,4 +1,4 @@
-use super::super::{collections, keyed, objects, proxy, Header, Instance};
+use super::super::{collections, descriptors, errors, objects, typed, Header, Instance};
 use super::{
     access, calls, enc_bool, enc_i32, make, Array, Calls, NativeCell, RuntimeTable, UNDEF,
 };
@@ -18,28 +18,31 @@ pub(super) const VALUES: u32 = 1;
 pub(super) const ENTRIES: u32 = 2;
 
 pub(in crate::aot::entry) struct ProtocolIterator {
-    object: u64,
-    next: u64,
+    pub(in crate::aot::entry) object: u64,
+    pub(in crate::aot::entry) next: u64,
 }
 
 impl ProtocolIterator {
-    pub(super) fn open(c: &mut Calls<'_>, source: u64) -> Result<Option<Self>, String> {
-        let method = match c.vm.native_cell(source) {
-            Some(NativeCell::Host(_, h)) if c.vm.items(*h).is_none() => {
-                let Some(method) = c.vm.host_property(Some(*h), "\0s0")? else {
-                    return Ok(None);
-                };
+    pub(in crate::aot::entry) fn open(
+        c: &mut Calls<'_>,
+        source: u64,
+    ) -> Result<Option<Self>, String> {
+        let symbol = c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits;
+        let key = descriptors::property_key(c, symbol)?;
+        let method = if let Some(method) = objects::get(c, source, key)? {
+            method
+        } else if let Some(&NativeCell::Host(_, h)) = c.vm.native_cell(source)
+            && typed::view(c, source).is_none()
+        {
+            if let Some(method) = c.vm.host_property(Some(h), "\0s0")? {
                 c.bindings.wrap(c.vm, method)?
+            } else if c.vm.items(h).is_some() {
+                c.bindings.intrinsics[&js::ARRAY_PROTO_VALUES].bits
+            } else {
+                return Ok(None);
             }
-            Some(cell @ NativeCell::Object(_)) if !is_iterator(cell) => {
-                let symbol = c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits;
-                keyed::read(c, source, symbol)?
-            }
-            _ if proxy::of(c, source).is_some() => {
-                let symbol = c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits;
-                keyed::read(c, source, symbol)?
-            }
-            _ => return Ok(None),
+        } else {
+            return Ok(None);
         };
         if matches!(method, UNDEF | super::NULL) {
             return Ok(None);
@@ -76,6 +79,18 @@ impl ProtocolIterator {
         if self.next == c.bindings.intrinsics[&ARRAY_ITERATOR_NEXT].bits {
             return array_step(c, self.object);
         }
+        if let Some(cell @ NativeCell::Object(o)) = c.vm.native_cell(self.object)
+            && collections::is_iterator(cell)
+        {
+            let id = if Header::kind(o[0]) == ty::JS_MAP_ITERATOR {
+                js::MAP_ITERATOR_PROTO_NEXT
+            } else {
+                js::SET_ITERATOR_PROTO_NEXT
+            };
+            if self.next == c.bindings.intrinsics[&id].bits {
+                return collections::step(c, self.object);
+            }
+        }
         let record = c.host_call(self.next, self.object, &[])?;
         if !super::super::numbers::is_object(c, record) {
             return Err("Iterator.next must return an object.".into());
@@ -86,6 +101,35 @@ impl ProtocolIterator {
         }
         let value = c.layout.intern(&c.image, "value")?;
         Ok(Some(objects::get(c, record, value)?.unwrap_or(UNDEF)))
+    }
+
+    pub(in crate::aot::entry) fn close_after_error(&self, c: &mut Calls<'_>) {
+        let original = errors::take_exception(c).ok();
+        let _ = self.close(c);
+        let _ = errors::take_exception(c);
+        if let Some(value) = original {
+            errors::throw(c, value);
+        }
+    }
+
+    pub(in crate::aot::entry) fn collect(
+        &self,
+        c: &mut Calls<'_>,
+        limit: usize,
+    ) -> Result<Vec<u64>, String> {
+        let mut values = Vec::new();
+        while values.len() < limit {
+            let Some(value) = self.step(c)? else {
+                return Ok(values);
+            };
+            if values.len() >= 1_000_000 {
+                self.close_after_error(c);
+                return Err("Iterable exceeds the mini array budget.".into());
+            }
+            values.push(value);
+        }
+        self.close(c)?;
+        Ok(values)
     }
 }
 
@@ -181,21 +225,6 @@ fn is_array_iterator(cell: &NativeCell) -> bool {
     matches!(cell, NativeCell::Object(words) if words.len() == 5 && Header::kind(words[0]) == ty::JS_ARRAY_ITERATOR)
 }
 
-pub(super) fn is_iterator(cell: &NativeCell) -> bool {
-    is_array_iterator(cell) || collections::is_iterator(cell)
-}
-
-pub(super) fn step(c: &mut Calls<'_>, receiver: u64) -> Result<Option<u64>, String> {
-    if c.vm
-        .native_cell(receiver)
-        .is_some_and(collections::is_iterator)
-    {
-        collections::step(c, receiver)
-    } else {
-        array_step(c, receiver)
-    }
-}
-
 fn array_step(c: &mut Calls<'_>, receiver: u64) -> Result<Option<u64>, String> {
     let Some(NativeCell::Object(words)) =
         c.vm.native_cell(receiver).filter(|v| is_array_iterator(v))
@@ -206,12 +235,18 @@ fn array_step(c: &mut Calls<'_>, receiver: u64) -> Result<Option<u64>, String> {
     if index < 0 {
         return Ok(None);
     }
-    let done = index as usize >= access::length(c, source)?;
+    let len = if let Some(handle) = typed::view(c, source) {
+        typed::checked_length(c, handle)?
+    } else {
+        access::length(c, source)?
+    };
+    let done = index as usize >= len;
     let Some(NativeCell::Object(words)) = c.vm.native_cell_mut(receiver) else {
         return Err("Missing array iterator.".into());
     };
     words[2] = enc_i32(if done { -1 } else { index + 1 });
     if done {
+        words[3] = UNDEF;
         return Ok(None);
     }
     if kind == KEYS {
@@ -284,11 +319,16 @@ mod tests {
                     ("values", UNDEF, enc_i32(9)),
                     ("keys", enc_i32(0), enc_i32(1)),
                 ] {
-                    let sparse = m.vm.alloc_native(NativeCell::Array(Array::new(&[0]).unwrap())).unwrap();
+                    let sparse =
+                        m.vm.alloc_native(NativeCell::Array(Array::new(&[0]).unwrap()))
+                            .unwrap();
                     let key = m.string(name).unwrap();
                     // SAFETY: this entry appends integers to a rooted array and reads iterator results.
                     let result = unsafe { m.call(f, &[sparse, key]) }.unwrap();
-                    assert_eq!(elements(m, &result), [first, FALSE, second, FALSE, UNDEF, TRUE, TRUE]);
+                    assert_eq!(
+                        elements(m, &result),
+                        [first, FALSE, second, FALSE, UNDEF, TRUE, TRUE]
+                    );
                 }
             },
         );
@@ -311,7 +351,10 @@ mod tests {
                     let Some(NativeCell::Array(pair)) = m.vm.native_cell(words[index]) else {
                         panic!("Missing entry");
                     };
-                    assert_eq!(pair.elements().collect::<Vec<_>>(), [enc_i32(index as i32), value]);
+                    assert_eq!(
+                        pair.elements().collect::<Vec<_>>(),
+                        [enc_i32(index as i32), value]
+                    );
                 }
             },
         );

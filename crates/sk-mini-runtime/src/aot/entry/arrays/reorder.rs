@@ -2,7 +2,7 @@ use super::super::{keyed, numbers, sort};
 use super::{access, bound, enc_i32, of, Calls, UNDEF};
 use crate::aot::abi::js;
 
-fn store(c: &mut Calls<'_>, base: u64, i: usize, value: u64) -> Result<(), String> {
+pub(super) fn store(c: &mut Calls<'_>, base: u64, i: usize, value: u64) -> Result<(), String> {
     let key = enc_i32(i as i32);
     if value == 0 {
         keyed::remove(c, base, key, true).map(|_| ())

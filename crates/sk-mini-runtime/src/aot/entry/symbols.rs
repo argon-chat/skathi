@@ -290,6 +290,7 @@ impl Calls<'_> {
             SYMBOL | REGISTER => {
                 let registered = id == REGISTER;
                 let label = if registered || arg != UNDEF {
+                    let arg = super::numbers::primitive(self, arg, "string")?;
                     Some(self.primitive_units(arg)?)
                 } else {
                     None

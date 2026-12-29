@@ -193,9 +193,9 @@ mod ops {
      InstanceOf=>{let proto=m.get(b,"prototype");let mut value=a;
      for _ in 0..64{if let Some(p)=m.cell(value).and_then(Cell::object).and_then(|o|o.proto){if p==proto{return T}value=p}else{break}}
      F},
-     Iterator=>if m.items(a).is_some(){m.alloc(Cell::Iter(a,0))}else{let iter=m.get(a,"\0s0");m.call(iter,a,&[])},
-     Resume=>{let Some(Cell::Iter(seq,i))=m.cell_mut(a)else{let f=m.get(a,"next");let rec=m.call(f,a,&[]);let done=m.get(rec,"done");let value=m.get(rec,"value");return m.array(vec![done,value])};
-     let (seq,i)=(*seq,{*i+=1;*i-1});let v=m.items(seq).and_then(|xs|xs.get(i).copied());m.array(vec![boolean(v.is_none()),v.unwrap_or(U)])},
+     Iterator=>if m.items(a).is_some(){m.sequence_iterator(a,"values")}else{let iter=m.get(a,"\0s0");m.call(iter,a,&[])},
+     Resume=>{let Some(v)=m.iterator_next(a)else{let f=m.get(a,"next");let rec=m.call(f,a,&[]);let done=m.get(rec,"done");let value=m.get(rec,"value");return m.array(vec![done,value])};
+     m.array(vec![boolean(v.is_none()),v.unwrap_or(U)])},
      At=>m.items(a).and_then(|xs|xs.get(b as usize).copied()).unwrap_or(U),
     }
 }
@@ -326,6 +326,13 @@ struct Object {
     attrs: BTreeMap<String, u32>,
     proto: Option<V>,
 }
+#[derive(Clone, Copy)]
+enum IterMode {
+    Keys,
+    Values,
+    Entries,
+}
+
 enum Cell {
     Aot(crate::aot::cell::NativeCell),
     Proxy(V, V),
@@ -338,7 +345,7 @@ enum Cell {
     List(Vec<V>),
     Func(usize, Vec<V>, Object),
     Native(String),
-    Iter(V, usize),
+    Iter(V, usize, IterMode),
     Map(Vec<(V, V)>),
     Typed(Vec<V>, String),
 }
@@ -765,14 +772,7 @@ impl Vm {
             N | F => 0.,
             T => 1.,
             _ if numeric(v) => f64::from_bits(v),
-            _ => {
-                let s = self.text(v);
-                if s.trim().is_empty() {
-                    0.
-                } else {
-                    s.trim().parse().unwrap_or(f64::NAN)
-                }
-            }
+            _ => crate::aot::entry::parse_number(&self.text(v)),
         }
     }
     pub(crate) fn truth(&self, v: V) -> bool {
@@ -789,7 +789,18 @@ impl Vm {
         if numeric(a) && numeric(b) {
             return f64::from_bits(a) == f64::from_bits(b);
         }
-        a == b || self.str_ref(a).is_some_and(|s| Some(s) == self.str_ref(b))
+        if a == b {
+            return true;
+        }
+        let (Some(left), Some(right)) = (self.str_ref(a), self.str_ref(b)) else {
+            return false;
+        };
+        match (self.bridge.strings.get(&a), self.bridge.strings.get(&b)) {
+            (Some(l), Some(r)) => l == r,
+            (Some(l), None) => l.iter().copied().eq(right.encode_utf16()),
+            (None, Some(r)) => r.iter().copied().eq(left.encode_utf16()),
+            (None, None) => left == right,
+        }
     }
     fn invoke(&mut self, id: usize, arguments: &[V], managed: bool) -> V {
         if self.failed() {
@@ -820,7 +831,7 @@ impl Vm {
             U
         }
     }
-    fn raise(&mut self, v: V) -> V {
+    pub(crate) fn raise(&mut self, v: V) -> V {
         if !self.failed() {
             self.thrown = Some(v);
             self.fail(self.text(v));

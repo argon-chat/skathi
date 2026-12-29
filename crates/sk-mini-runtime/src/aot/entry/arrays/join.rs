@@ -1,4 +1,4 @@
-use super::super::{objects, Header};
+use super::super::{numbers, objects, Header};
 use super::{access, Calls, NativeCell, NULL, UNDEF};
 use crate::aot::abi::js;
 #[cfg(test)]
@@ -15,67 +15,45 @@ fn append(out: &mut Vec<u16>, units: &[u16]) -> Result<(), String> {
     Ok(())
 }
 
-fn convert(
-    c: &mut Calls<'_>,
-    v: u64,
-    path: &mut Vec<u64>,
-    out: &mut Vec<u16>,
-) -> Result<(), String> {
-    match c.vm.native_cell(v) {
-        Some(NativeCell::Array(_)) => render(c, v, UNDEF, path, out),
-        Some(NativeCell::Object(_)) => {
-            let key = c.layout.intern(&c.image, "toString")?;
-            if let Some(method) = objects::get(c, v, key)? {
-                let result = c.host_call(method, v, &[])?;
-                append(out, &c.primitive_units(result)?)
-            } else {
-                append(out, &"[object Object]".encode_utf16().collect::<Vec<_>>())
-            }
-        }
-        _ => append(out, &c.primitive_units(v)?),
-    }
+fn convert(c: &mut Calls<'_>, v: u64) -> Result<Vec<u16>, String> {
+    let value = numbers::primitive(c, v, "string")?;
+    c.primitive_units(value)
 }
 
-fn render(
-    c: &mut Calls<'_>,
-    receiver: u64,
-    separator: u64,
-    path: &mut Vec<u64>,
-    out: &mut Vec<u16>,
-) -> Result<(), String> {
-    if path.contains(&receiver) {
-        return Ok(());
-    }
-    if path.len() >= 64 {
-        return Err("Array.join nesting is too deep.".into());
-    }
-    path.push(receiver);
+fn render(c: &mut Calls<'_>, receiver: u64, separator: u64) -> Result<u64, String> {
     let length = access::length(c, receiver)?;
-    let mut units = Vec::new();
+    let units;
     let separator = if separator == UNDEF {
         COMMA
     } else {
-        convert(c, separator, path, &mut units)?;
+        units = convert(c, separator)?;
         units.as_slice()
     };
+    let mut out = Vec::new();
     for i in 0..length {
         if i != 0 {
-            append(out, separator)?;
+            append(&mut out, separator)?;
         }
         let value = access::element(c, receiver, i, false)?;
         if !matches!(value, 0 | NULL | UNDEF) {
-            convert(c, value, path, out)?;
+            append(&mut out, &convert(c, value)?)?;
         }
     }
-    path.pop();
-    Ok(())
+    let text = FlatString::from_utf16(Header::string(), out.into_iter());
+    Ok(c.vm.alloc_native(NativeCell::String(text))?.bits)
 }
 
 pub(super) fn join(c: &mut Calls<'_>, receiver: u64, separator: u64) -> Result<u64, String> {
-    let mut units = Vec::new();
-    render(c, receiver, separator, &mut Vec::new(), &mut units)?;
-    let text = FlatString::from_utf16(Header::string(), units.into_iter());
-    Ok(c.vm.alloc_native(NativeCell::String(text))?.bits)
+    if c.vm.native_cells.joining.contains(&receiver) {
+        return Ok(c.vm.alloc_native(NativeCell::string(""))?.bits);
+    }
+    if c.vm.native_cells.joining.len() >= 64 {
+        return Err("Array.join nesting is too deep.".into());
+    }
+    c.vm.native_cells.joining.push(receiver);
+    let result = render(c, receiver, separator);
+    c.vm.native_cells.joining.pop();
+    result
 }
 
 pub(super) fn locale(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {

@@ -1,6 +1,8 @@
 use super::super::{
-    descriptors, objects, operations::calls, Calls, OperationResult, RuntimeTable, ENTRY_COUNT,
-    UNDEF,
+    descriptors::{self, CONFIGURABLE, WRITABLE},
+    objects,
+    operations::calls,
+    Calls, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
 };
 use crate::aot::abi::op;
 use redjs::webapi::util::NULL;
@@ -19,29 +21,26 @@ struct Access {
     strict_or_slot: u64,
 }
 
-pub(super) fn protected(c: &Calls<'_>, target: u64, key: u32) -> Result<bool, String> {
-    Ok(
-        (!descriptors::configurable(c, target, key) || !descriptors::extensible(c, target))
-            && objects::own(c, target, key)?.is_some(),
-    )
+pub(super) fn protected(c: &mut Calls<'_>, target: u64, key: u32) -> Result<bool, String> {
+    let Some(desc) = descriptors::own(c, target, key)? else {
+        return Ok(false);
+    };
+    Ok(desc.attrs & CONFIGURABLE == 0 || !super::extensible(c, target)?)
 }
 
 pub(super) fn validate_get(
-    c: &Calls<'_>,
+    c: &mut Calls<'_>,
     target: u64,
     key: u32,
     answer: u64,
 ) -> Result<u64, String> {
-    if !descriptors::configurable(c, target, key)
-        && let Some(value) = objects::own(c, target, key)?
+    if let Some(desc) = descriptors::own(c, target, key)?
+        && desc.attrs & CONFIGURABLE == 0
     {
-        let valid = if let Some([get, _]) = descriptors::accessor(c, target, key) {
+        let valid = if let Some([get, _]) = desc.pair {
             get != UNDEF || answer == UNDEF
         } else {
-            !matches!(
-                descriptors::write_mode(c, target, key)?,
-                descriptors::Write::Blocked
-            ) || c.equal(value, answer, true)
+            desc.attrs & WRITABLE != 0 || c.equal(desc.value, answer, true)
         };
         if !valid {
             return Err("Proxy get trap contradicts a non-configurable property.".into());
@@ -51,7 +50,7 @@ pub(super) fn validate_get(
 }
 
 pub(super) fn validate_has(
-    c: &Calls<'_>,
+    c: &mut Calls<'_>,
     target: u64,
     key: u32,
     answer: u64,
@@ -64,7 +63,7 @@ pub(super) fn validate_has(
 }
 
 pub(super) fn validate_set(
-    c: &Calls<'_>,
+    c: &mut Calls<'_>,
     target: u64,
     key: u32,
     value: u64,
@@ -72,13 +71,12 @@ pub(super) fn validate_set(
 ) -> Result<bool, String> {
     let ok = c.truthy(answer);
     if ok
-        && !descriptors::configurable(c, target, key)
-        && let Some(previous) = objects::own(c, target, key)?
-        && matches!(
-            descriptors::write_mode(c, target, key)?,
-            descriptors::Write::Blocked
-        )
-        && (descriptors::accessor(c, target, key).is_some() || !c.equal(value, previous, true))
+        && let Some(desc) = descriptors::own(c, target, key)?
+        && desc.attrs & CONFIGURABLE == 0
+        && match desc.pair {
+            Some([_, setter]) => setter == UNDEF,
+            None => desc.attrs & WRITABLE == 0 && !c.equal(value, desc.value, true),
+        }
     {
         return Err("Proxy set trap contradicts a non-configurable property.".into());
     }

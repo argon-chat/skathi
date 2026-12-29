@@ -619,6 +619,16 @@ impl Vm {
         Rc::try_unwrap(b).ok()
     }
     // A native call can mutate any byte it borrowed, including bytes aliased by other views.
+    pub(super) fn sync_pinned_buffers(&mut self) {
+        if self.bridge.buffers.pinned.is_empty() {
+            return;
+        }
+        for bytes in self.bridge.buffers.pinned.values() {
+            bytes.dirty.set(true);
+        }
+        self.sync_buffers();
+    }
+
     pub(crate) fn sync_buffers(&mut self) {
         let bufs = &self.bridge.buffers;
         for (&v, view) in &bufs.views {
@@ -977,6 +987,25 @@ impl Vm {
         }
         Some(info)
     }
+}
+
+#[test]
+fn pinned_writes_are_visible_inside_the_next_host_callback() {
+    unsafe extern "sysv64" fn read(g: G, frame: G) -> u64 {
+        // SAFETY: red_call supplies this VM's context and call frame.
+        let (m, receiver) = unsafe { (vm(g), redjs::webapi::util::cf_this(frame)) };
+        enc(m.get(dec(receiver), "0"))
+    }
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let view = m.aot_typed_new(2, &[num(1.)]).unwrap();
+    let held = m.pin_aot_typed(view).unwrap().unwrap();
+    m.sync_buffers();
+    // SAFETY: the pinned one-byte view is live until this VM is dropped.
+    unsafe { held.data.cast::<u8>().write(73) };
+    assert_eq!(
+        m.red_call(U, view, &[], U, read as *const () as usize),
+        num(73.)
+    );
 }
 
 fn data_view_method(name: &str) -> Option<(bool, u32)> {

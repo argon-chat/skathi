@@ -16,12 +16,14 @@ mod globals {
 
     type InstancePtr = *const *const RuntimeTable;
 
-    fn missing(c: &Calls<'_>, key: u32) -> String {
+    pub(super) fn missing(c: &mut Calls<'_>, key: u32) -> String {
         let name = c
             .layout
             .name(&c.image, key)
             .unwrap_or_else(|| key.to_string());
-        format!("ReferenceError: {name} is not defined.")
+        let message = format!("{name} is not defined.");
+        super::super::errors::raise(c, crate::aot::abi::builtin::ReferenceError.id, &message);
+        message
     }
 
     unsafe extern "sysv64" fn get<const TYPEOF: bool>(
@@ -157,9 +159,16 @@ mod globals {
                         assert!(c
                             .run_native(|p| get::<false>(p.cast(), key, 0).value)
                             .is_err());
+                        let error = crate::aot::entry::errors::take_exception(c)?;
+                        let proto = c.bindings.intrinsics
+                            [&crate::aot::abi::builtin::ReferenceError.prototype.unwrap()]
+                            .bits;
+                        assert_eq!(objects::parent(c, error), proto);
                         assert!(c
                             .run_native(|p| set::<true>(p.cast(), key, 0, enc_i32(1)))
                             .is_err());
+                        let error = crate::aot::entry::errors::take_exception(c)?;
+                        assert_eq!(objects::parent(c, error), proto);
                         c.run_native(|p| set::<false>(p.cast(), key, 0, enc_i32(2)))?;
                         for step in [
                             global_step::FIND_DUPLICATE,
@@ -314,10 +323,7 @@ unsafe extern "sysv64" fn read(
             match super::objects::get(c, c.globals.object.bits, key)? {
                 Some(bits) => Ok(bits),
                 None if record & 0xa000_0000 != 0x8000_0000 => Ok(UNDEF),
-                None => Err(format!(
-                    "Missing AOT global binding {}.",
-                    c.image.identifier(key).unwrap_or_else(|| key.to_string())
-                )),
+                None => Err(globals::missing(c, key)),
             }
         })
         .unwrap_or_else(|e| c.fail(e));
@@ -337,9 +343,9 @@ unsafe extern "sysv64" fn write<const SLOPPY: bool>(
     if let Err(e) = binding(&c.image, index).and_then(|record| {
         let key = record & 0x0fff_ffff;
         if !SLOPPY && record & (1 << 31) != 0 && c.globals.get(key).is_none() {
-            return Err("Cannot write an undeclared AOT global in strict mode.".into());
+            return Err(globals::missing(c, key));
         }
-        super::objects::put(c, c.globals.object.bits, key, value)
+        super::objects::assign(c, c.globals.object.bits, key, value, !SLOPPY)
     }) {
         c.fail(e);
     }

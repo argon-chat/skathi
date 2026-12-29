@@ -43,6 +43,9 @@ fn step(c: &mut Calls<'_>, id: u32, receiver: u64) -> Result<Option<u64>, String
         return Err("Expected a matching string iterator receiver.".into());
     }
     let (index, input) = (o[2] as i32, o[3]);
+    if index < 0 {
+        return Ok(None);
+    }
     let Some(NativeCell::String(s)) = c.vm.native_cell(input) else {
         return Err("Invalid string iterator.".into());
     };
@@ -58,6 +61,7 @@ fn step(c: &mut Calls<'_>, id: u32, receiver: u64) -> Result<Option<u64>, String
     };
     o[2] = enc_i32(end);
     if end < 0 {
+        o[3] = redjs::webapi::util::UNDEF;
         return Ok(None);
     }
     super::part(c, input, index, end).map(Some)

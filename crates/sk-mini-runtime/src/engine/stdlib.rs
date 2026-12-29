@@ -1,5 +1,35 @@
 use super::*;
 impl Vm {
+    pub(crate) fn sequence_iterator(&mut self, source: V, key: &str) -> V {
+        let mode = match key {
+            "keys" => IterMode::Keys,
+            "entries" => IterMode::Entries,
+            _ => IterMode::Values,
+        };
+        self.alloc(Cell::Iter(source, 0, mode))
+    }
+
+    pub(super) fn iterator_next(&mut self, iterator: V) -> Option<Option<V>> {
+        let &Cell::Iter(source, index, mode) = self.cell(iterator)? else {
+            return None;
+        };
+        let item = self.items(source).and_then(|xs| xs.get(index)).copied();
+        let Some(Cell::Iter(source, cursor, _)) = self.cell_mut(iterator) else {
+            unreachable!()
+        };
+        let Some(value) = item else {
+            *source = U;
+            return Some(None);
+        };
+        *cursor += 1;
+        let key = num(index as f64);
+        Some(Some(match mode {
+            IterMode::Keys => key,
+            IterMode::Values => value,
+            IterMode::Entries => self.array(vec![key, value]),
+        }))
+    }
+
     pub(super) fn literal(&self, i: V) -> String {
         self.text(self.literals[i as usize])
     }
@@ -26,8 +56,12 @@ impl Vm {
         if let Some(x) = self.buffer_get(v, key) {
             return x;
         }
-        if matches!(self.cell(v), Some(Cell::Iter(..))) && key == "next" {
-            return self.native("Iterator.prototype.next");
+        if matches!(self.cell(v), Some(Cell::Iter(..))) {
+            match key {
+                "next" => return self.native("Iterator.prototype.next"),
+                "\0s0" => return self.native("Iterator.prototype.iterator"),
+                _ => {}
+            }
         }
         if key == "\0s0" && self.items(v).is_some() {
             return self.native("Array.prototype.values");
@@ -435,7 +469,10 @@ impl Vm {
                 self.string(s)
             }
             "Number.isFinite" => boolean(numeric(a) && self.number(a).is_finite()),
-            "Array.isArray" => boolean(matches!(self.cell(a), Some(Cell::List(_)))),
+            "Array.isArray" => boolean(matches!(
+                self.cell(a),
+                Some(Cell::List(_) | Cell::Aot(crate::aot::cell::NativeCell::Array(_)))
+            )),
             "Object.assign" => {
                 for &src in args.iter().skip(1) {
                     if let Some(o) = self.cell(src).and_then(Cell::object) {
@@ -511,20 +548,16 @@ impl Vm {
                     this,
                     &[],
                 );
-                self.alloc(Cell::Iter(list, 0))
+                self.sequence_iterator(list, "values")
             }
             "Map.prototype.set" => self.map_call("set", this, args),
             "Set.prototype.add" => self.map_call("set", this, &[a, a]),
-            "Array.prototype.values" => self.alloc(Cell::Iter(this, 0)),
+            "Array.prototype.values" => self.sequence_iterator(this, "values"),
+            "Iterator.prototype.iterator" => this,
             "Iterator.prototype.next" => {
-                let Some(Cell::Iter(list, i)) = self.cell_mut(this) else {
+                let Some(next) = self.iterator_next(this) else {
                     return Some(self.fail("Invalid iterator"));
                 };
-                let (list, i) = (*list, {
-                    *i += 1;
-                    *i - 1
-                });
-                let next = self.items(list).and_then(|xs| xs.get(i).copied());
                 let o = self.object(None);
                 self.set(o, "done", boolean(next.is_none()));
                 self.set(o, "value", next.unwrap_or(U));

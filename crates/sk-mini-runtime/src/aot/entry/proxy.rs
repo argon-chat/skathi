@@ -1,5 +1,9 @@
 use super::{
-    classes, intrinsics::OBJECT_PROTOTYPE, objects, Array, Calls, Header, NativeCell, UNDEF,
+    classes,
+    descriptors::{self, Own, CONFIGURABLE, ENUMERABLE, WRITABLE},
+    enumeration,
+    intrinsics::OBJECT_PROTOTYPE,
+    objects, Array, Calls, Header, NativeCell, UNDEF,
 };
 use crate::aot::{abi::ty, cell::Words};
 use redjs::webapi::util::NULL;
@@ -76,6 +80,7 @@ fn is_object(c: &Calls<'_>, value: u64) -> bool {
         Some(NativeCell::Object(o)) => Header::kind(o[0]) >= ty::OBJECT,
         Some(
             NativeCell::Array(_)
+            | NativeCell::Boxed(_)
             | NativeCell::Host(..)
             | NativeCell::Collection(_)
             | NativeCell::WeakCollection(_)
@@ -87,7 +92,7 @@ fn is_object(c: &Calls<'_>, value: u64) -> bool {
     }
 }
 
-fn constructible(c: &Calls<'_>, target: u64) -> bool {
+pub(super) fn constructible(c: &Calls<'_>, target: u64) -> bool {
     if let Some(registration) = c
         .bindings
         .dispatch
@@ -97,6 +102,7 @@ fn constructible(c: &Calls<'_>, target: u64) -> bool {
         return registration.construct.is_some();
     }
     match c.vm.native_cell(target) {
+        Some(NativeCell::Bound(o)) => o[4] != 0 && constructible(c, o[4]),
         Some(NativeCell::Method(o, _)) => Header::kind(o[0]) == ty::INTERNAL_FUNCTION,
         Some(NativeCell::Closure(f)) => {
             f.word() >> 63 != 0
@@ -178,18 +184,34 @@ pub(super) fn checked_target(c: &Calls<'_>, mut value: u64) -> Result<u64, Strin
     Ok(value)
 }
 
+pub(super) fn extensible(c: &mut Calls<'_>, mut base: u64) -> Result<bool, String> {
+    let mut answers = vec![];
+    while let Some(p) = of(c, base) {
+        if let Some(method) = p.method(c, "isExtensible")? {
+            let result = c.host_call(method, p.handler, &[p.target])?;
+            answers.push(c.truthy(result));
+        }
+        base = p.target;
+    }
+    let actual = descriptors::extensible(c, base);
+    if answers.iter().any(|&v| v != actual) {
+        return Err("Proxy isExtensible trap contradicts its target.".into());
+    }
+    Ok(actual)
+}
+
 pub(super) fn on_write(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Option<Proxy>, String> {
     for _ in 0..256 {
         if let Some(proxy) = of(c, base) {
             return Ok(Some(proxy));
         }
-        let Some(&next) = c.vm.native_cells.prototypes.get(&base) else {
-            return Ok(None);
-        };
-        if next == NULL || objects::own(c, base, key)?.is_some() {
+        if objects::own(c, base, key)?.is_some() {
             return Ok(None);
         }
-        base = next;
+        base = objects::parent(c, base);
+        if base == NULL {
+            return Ok(None);
+        }
     }
     Err("AOT prototype chain is cyclic or too long.".into())
 }
@@ -198,17 +220,112 @@ fn property(c: &mut Calls<'_>, key: u32) -> Result<u64, String> {
     if let Some(&symbol) = c.vm.native_cells.symbols.get(&key) {
         return Ok(symbol);
     }
-    if key < 0x8000_0000 {
-        return c.property_name(key);
-    }
-    let text = c
-        .layout
-        .name(&c.image, key)
-        .ok_or("Unknown AOT Proxy key.")?;
-    Ok(c.vm.alloc_native(NativeCell::string(&text))?.bits)
+    c.property_name(key)
 }
 
 impl Proxy {
+    pub(super) fn descriptor(&self, c: &mut Calls<'_>, key: u32) -> Result<Option<Own>, String> {
+        let reported = self.trap(c, "getOwnPropertyDescriptor", key, &[])?;
+        if let Some(value) = reported
+            && value != UNDEF
+            && !is_object(c, value)
+        {
+            return Err(
+                "Proxy getOwnPropertyDescriptor must return an object or undefined.".into(),
+            );
+        }
+        self.check_depth(c)?;
+        c.depth += 1;
+        let current = descriptors::own(c, self.target, key);
+        c.depth -= 1;
+        let current = current?;
+        let Some(reported) = reported else {
+            return Ok(current);
+        };
+        if reported == UNDEF {
+            if let Some(desc) = current
+                && (desc.attrs & CONFIGURABLE == 0 || !extensible(c, self.target)?)
+            {
+                return Err("Proxy getOwnPropertyDescriptor hid a protected property.".into());
+            }
+            return Ok(None);
+        }
+        let extensible = extensible(c, self.target)?;
+        let desc = Own::from_trap(c, reported)?;
+        let valid = match current {
+            None => extensible && desc.attrs & CONFIGURABLE != 0,
+            Some(old) if old.attrs & CONFIGURABLE != 0 => desc.attrs & CONFIGURABLE != 0,
+            Some(old) => {
+                (old.attrs ^ desc.attrs) & (ENUMERABLE | CONFIGURABLE | WRITABLE) == 0
+                    && old.pair == desc.pair
+                    && (old.pair.is_some()
+                        || old.attrs & WRITABLE != 0
+                        || c.equal(old.value, desc.value, true))
+            }
+        };
+        if !valid {
+            return Err("Proxy getOwnPropertyDescriptor contradicts its target.".into());
+        }
+        Ok(Some(desc))
+    }
+
+    pub(super) fn keys(&self, c: &mut Calls<'_>) -> Result<Vec<u32>, String> {
+        let Some(method) = self.method(c, "ownKeys")? else {
+            return self.target_keys(c);
+        };
+        let list = c.host_call(method, self.handler, &[self.target])?;
+        let mut keys = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for item in super::arguments::values(c, list)? {
+            if !matches!(
+                c.vm.native_cell(item),
+                Some(NativeCell::String(_) | NativeCell::Symbol(_))
+            ) {
+                return Err("Proxy ownKeys trap must return only strings and symbols.".into());
+            }
+            let key = descriptors::property_key(c, item)?;
+            if !seen.insert(key) {
+                return Err("Proxy ownKeys trap returned a duplicate key.".into());
+            }
+            keys.push(key);
+        }
+        let extensible = extensible(c, self.target)?;
+        let actual = self.target_keys(c)?;
+        for key in actual {
+            let desc = descriptors::own(c, self.target, key)?;
+            if !seen.remove(&key)
+                && (!extensible || desc.is_some_and(|d| d.attrs & CONFIGURABLE == 0))
+            {
+                return Err("Proxy ownKeys trap omitted a protected key.".into());
+            }
+        }
+        if !extensible && !seen.is_empty() {
+            return Err("Proxy ownKeys trap added a key to a non-extensible target.".into());
+        }
+        Ok(keys)
+    }
+
+    fn target_keys(&self, c: &mut Calls<'_>) -> Result<Vec<u32>, String> {
+        self.check_depth(c)?;
+        c.depth += 1;
+        let props = enumeration::properties(c, self.target, true, true);
+        c.depth -= 1;
+        props?
+            .into_iter()
+            .map(|p| match p.key {
+                Some(key) => Ok(key),
+                None => c.layout.intern(&c.image, &p.name),
+            })
+            .collect()
+    }
+
+    fn check_depth(&self, c: &Calls<'_>) -> Result<(), String> {
+        if c.depth >= 64 {
+            return Err("Maximum AOT Proxy lookup depth exceeded.".into());
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.handler == NULL {
             Err(REVOKED.into())
@@ -283,9 +400,7 @@ impl Proxy {
         let id = c.layout.intern(&c.image, name)?;
         // The handler's prototype may itself be a proxy. Guard this lookup before
         // entering JS, where the normal callback depth limit takes over.
-        if c.depth >= 64 {
-            return Err("Maximum AOT Proxy lookup depth exceeded.".into());
-        }
+        self.check_depth(c)?;
         c.depth += 1;
         let method = objects::resolve(c, self.handler, id, true, self.handler);
         c.depth -= 1;

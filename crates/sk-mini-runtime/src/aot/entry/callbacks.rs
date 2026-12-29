@@ -1,12 +1,61 @@
 use super::{Calls, Instance, NativeCell, Vm};
+use crate::aot::abi::js;
 use crate::engine::V;
 
+fn with_host_frame<T>(
+    vm: &mut Vm,
+    f: impl FnOnce(&mut Calls<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    with_frame(vm, |c| {
+        let result = f(c);
+        if result.is_err()
+            && let Ok(bits) = super::errors::take_exception(c)
+        {
+            let reason = c.vm.host_value(bits)?;
+            c.vm.raise(reason);
+        }
+        result
+    })
+}
+
+pub(crate) fn throw_host(vm: &mut Vm, reason: V) -> Result<(), String> {
+    with_frame(vm, |c| {
+        let bits = c.bindings.wrap(c.vm, reason)?;
+        super::errors::throw(c, bits);
+        Ok(())
+    })
+}
+
+pub(crate) fn image_error(vm: &mut Vm, name: &str, message: &str) -> Result<V, String> {
+    with_frame(vm, |c| {
+        let id = c
+            .bindings
+            .constructors
+            .values()
+            .find(|r| {
+                r.spec.name == name && (r.spec.id == js::ERROR || r.spec.parent == Some(js::ERROR))
+            })
+            .ok_or("Unknown native error class.")?
+            .spec
+            .id;
+        let bits = super::errors::make(c, id, message)?;
+        c.vm.host_value(bits)
+    })
+}
+
+pub(crate) fn coerce_string(vm: &mut Vm, bits: u64) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let text = super::strings::text(c, bits)?;
+        c.vm.host_value(text)
+    })
+}
+
 pub(crate) fn dispatch(vm: &mut Vm, callee: u64, this: V, args: &[V]) -> Result<V, String> {
-    with_frame(vm, |c| c.redjs_call(callee, this, args))
+    with_host_frame(vm, |c| c.redjs_call(callee, this, args))
 }
 
 pub(crate) fn construct(vm: &mut Vm, callee: u64, args: &[V]) -> Result<V, String> {
-    with_frame(vm, |c| {
+    with_host_frame(vm, |c| {
         let args = args
             .iter()
             .map(|&v| c.bindings.wrap(c.vm, v))
@@ -34,16 +83,42 @@ pub(crate) fn plain_object(vm: &mut Vm, receiver: u64) -> bool {
     .unwrap_or(false)
 }
 
+fn symbol(c: &Calls<'_>, name: &str) -> Option<u64> {
+    let id = match name {
+        "\0s0" => js::SYMBOL_ITERATOR,
+        "\0s1" => js::SYMBOL_TO_STRING_TAG,
+        "\0s2" => js::SYMBOL_ASYNC_ITERATOR,
+        "\0s3" => js::SYMBOL_HAS_INSTANCE,
+        _ => return None,
+    };
+    Some(c.bindings.intrinsics[&id].bits)
+}
+
+fn property_key(c: &mut Calls<'_>, name: &str) -> Result<u32, String> {
+    if let Some(bits) = symbol(c, name) {
+        super::descriptors::property_key(c, bits)
+    } else {
+        c.layout.intern(&c.image, name)
+    }
+}
+
+fn property_value(c: &mut Calls<'_>, name: &str) -> Result<u64, String> {
+    match symbol(c, name) {
+        Some(bits) => Ok(bits),
+        None => Ok(c.vm.alloc_native(NativeCell::string(name))?.bits),
+    }
+}
+
 pub(crate) fn has_property(
     vm: &mut Vm,
     receiver: u64,
     name: &str,
     own: bool,
 ) -> Result<bool, String> {
-    with_frame(vm, |c| {
-        let key = c.layout.intern(&c.image, name)?;
+    with_host_frame(vm, |c| {
+        let key = property_key(c, name)?;
         if own {
-            Ok(super::objects::own(c, receiver, key)?.is_some())
+            Ok(super::descriptors::own(c, receiver, key)?.is_some())
         } else {
             super::objects::has(c, receiver, key)
         }
@@ -51,7 +126,7 @@ pub(crate) fn has_property(
 }
 
 pub(crate) fn own_keys(vm: &mut Vm, receiver: u64) -> Result<Vec<String>, String> {
-    with_frame(vm, |c| {
+    with_host_frame(vm, |c| {
         Ok(super::enumeration::properties(c, receiver, false, false)?
             .into_iter()
             .map(|p| p.name)
@@ -61,12 +136,13 @@ pub(crate) fn own_keys(vm: &mut Vm, receiver: u64) -> Result<Vec<String>, String
 
 pub(crate) fn own_data(vm: &mut Vm, receiver: u64, name: &str) -> Result<Option<V>, String> {
     with_frame(vm, |c| {
-        let key = c.layout.intern(&c.image, name)?;
-        if super::descriptors::accessor(c, receiver, key).is_some() {
+        if super::proxy::of(c, receiver).is_some() {
             return Ok(None);
         }
-        super::objects::own(c, receiver, key)?
-            .map(|bits| c.vm.host_value(bits))
+        let key = property_key(c, name)?;
+        super::descriptors::own(c, receiver, key)?
+            .filter(|d| d.pair.is_none())
+            .map(|d| c.vm.host_value(d.value))
             .transpose()
     })
 }
@@ -89,13 +165,9 @@ pub(crate) fn proxy_target(vm: &mut Vm, receiver: u64) -> Option<V> {
 }
 
 pub(crate) fn read_property(vm: &mut Vm, receiver: u64, name: &str) -> Result<V, String> {
-    with_frame(vm, |c| {
-        let key = if name == "\0s0" {
-            c.bindings.intrinsics[&crate::aot::abi::js::SYMBOL_ITERATOR].clone()
-        } else {
-            c.vm.alloc_native(NativeCell::string(name))?
-        };
-        let bits = super::keyed::read(c, receiver, key.bits)?;
+    with_host_frame(vm, |c| {
+        let key = property_value(c, name)?;
+        let bits = super::keyed::read(c, receiver, key)?;
         c.vm.host_value(bits)
     })
 }
@@ -106,12 +178,40 @@ pub(crate) fn write_property(
     name: &str,
     value: V,
 ) -> Result<(), String> {
-    with_frame(vm, |c| {
-        let key = c.vm.alloc_native(NativeCell::string(name))?;
+    with_host_frame(vm, |c| {
+        let key = property_value(c, name)?;
         let value = c.bindings.wrap(c.vm, value)?;
-        super::keyed::write(c, receiver, key.bits, value, true)?;
+        super::keyed::write(c, receiver, key, value, true)?;
         c.vm.native_store(receiver);
         Ok(())
+    })
+}
+
+pub(crate) fn define_property(
+    vm: &mut Vm,
+    receiver: u64,
+    name: &str,
+    value: V,
+    attributes: u32,
+    pair: Option<[V; 2]>,
+) -> Result<(), String> {
+    with_host_frame(vm, |c| {
+        let key = property_key(c, name)?;
+        let value = c.bindings.wrap(c.vm, value)?;
+        let pair = match pair {
+            Some([get, set]) => Some([c.bindings.wrap(c.vm, get)?, c.bindings.wrap(c.vm, set)?]),
+            None => None,
+        };
+        super::descriptors::define_native(c, receiver, key, value, !(attributes as u8), pair)?;
+        c.vm.native_store(receiver);
+        Ok(())
+    })
+}
+
+pub(crate) fn delete_property(vm: &mut Vm, receiver: u64, name: &str) -> Result<bool, String> {
+    with_host_frame(vm, |c| {
+        let key = property_key(c, name)?;
+        super::objects::delete(c, receiver, key, false)
     })
 }
 

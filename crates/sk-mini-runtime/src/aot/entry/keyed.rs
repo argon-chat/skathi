@@ -5,7 +5,7 @@ use super::{
 use crate::aot::abi::js;
 use crate::aot::abi::op;
 use crate::aot::string::FlatString;
-use redjs::webapi::util::{dec_f64, enc_bool, enc_i32, FALSE, NULL, TRUE, UNDEF};
+use redjs::webapi::util::{dec_f64, enc_bool, enc_i32, NULL, UNDEF};
 
 type InstancePtr = *const *const RuntimeTable;
 
@@ -13,7 +13,6 @@ enum Key {
     Index(usize),
     Length,
     Named(u32),
-    Missing,
 }
 
 pub(super) fn read_length(c: &Calls<'_>, base: u64) -> Option<u64> {
@@ -79,71 +78,64 @@ fn array_index(s: &FlatString) -> Option<usize> {
     (index < u32::MAX as usize).then_some(index)
 }
 
-fn key(c: &mut Calls<'_>, base: u64, property: u64, create: bool) -> Result<Key, String> {
-    if c.vm.native_cell(base).is_none()
-        && redjs::webapi::util::dec_f64(base).is_none()
-        && !matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE)
-    {
-        return Err("Expected an object or string for computed AOT property access.".into());
+fn key(c: &mut Calls<'_>, base: u64, property: u64) -> Result<Key, String> {
+    if matches!(base, NULL | UNDEF) {
+        return Err("Cannot read a property of null or undefined.".into());
     }
-    let indexed = read_length(c, base).is_some();
-    let name = match c.vm.native_cell(property) {
-        Some(NativeCell::Symbol(o)) => return Ok(Key::Named(o[9] as u32)),
-        Some(NativeCell::BigInt(o)) => super::bigint::read(o).to_string(),
-        Some(NativeCell::String(s)) => {
-            if indexed && let Some(index) = array_index(s) {
-                return Ok(Key::Index(index));
-            }
-            s.try_text()
-                .ok_or("Unpaired surrogate in an AOT property name.")?
+    let property = super::numbers::primitive(c, property, "string")?;
+    if read_length(c, base).is_some() {
+        if let Some(NativeCell::String(s)) = c.vm.native_cell(property)
+            && let Some(i) = array_index(s)
+        {
+            return Ok(Key::Index(i));
         }
-        Some(_) => return Err("Object and symbol keys need AOT property-key conversion.".into()),
-        None => match property {
-            TRUE => "true".into(),
-            FALSE => "false".into(),
-            NULL => "null".into(),
-            UNDEF => "undefined".into(),
-            _ => {
-                let n = dec_f64(property).ok_or("Unsupported computed AOT property name.")?;
-                if indexed && n == n as u32 as f64 && n < u32::MAX as f64 {
-                    return Ok(Key::Index(n as usize));
-                }
-                if n.fract() != 0. || n.abs() > 9007199254740991. {
-                    return Err("Expected a safe integer or string AOT property key.".into());
-                }
-                (n as i64).to_string()
-            }
+        if let Some(n) = dec_f64(property)
+            && n == n as u32 as f64
+            && n < u32::MAX as f64
+        {
+            return Ok(Key::Index(n as usize));
+        }
+    }
+    let key = super::descriptors::property_key(c, property)?;
+    Ok(
+        if read_length(c, base).is_some()
+            && c.layout.name(&c.image, key).as_deref() == Some("length")
+        {
+            Key::Length
+        } else {
+            Key::Named(key)
         },
-    };
-    if indexed && name == "length" {
-        return Ok(Key::Length);
-    }
-    if create
-        || super::proxy::of(c, base).is_some()
-        || c.vm.native_cells.prototypes.contains_key(&base)
-    {
-        c.layout.intern(&c.image, &name).map(Key::Named)
-    } else {
-        Ok(c.layout
-            .lookup(&c.image, &name)
-            .map_or(Key::Missing, Key::Named))
-    }
+    )
 }
 
 pub(super) fn has(c: &mut Calls<'_>, base: u64, property: u64, own: bool) -> Result<bool, String> {
-    if !own && matches!(c.vm.native_cell(base), Some(NativeCell::String(_))) {
+    if !own && !super::numbers::is_object(c, base) {
         return Err("The right-hand side of in must be an object.".into());
     }
-    match key(c, base, property, false)? {
-        Key::Missing => Ok(false),
-        Key::Index(index) => match c.vm.native_cell(base) {
-            Some(NativeCell::Array(a)) => Ok(a.elements().nth(index).is_some_and(|v| v != 0)),
-            Some(NativeCell::String(s)) => Ok(index < s.len() as usize),
-            _ => Err("Invalid indexed AOT receiver.".into()),
-        },
-        Key::Length => Ok(true),
-        Key::Named(id) if own => Ok(objects::own(c, base, id)?.is_some()),
-        Key::Named(id) => objects::has(c, base, id),
+    let base = if own {
+        super::boxed::object(c, base)?
+    } else {
+        base
+    };
+    let id = match key(c, base, property)? {
+        Key::Index(index) => {
+            if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
+                && a.elements().nth(index).is_some_and(|v| v != 0)
+            {
+                return Ok(true);
+            }
+            if own {
+                return Ok(false);
+            }
+            c.layout.intern(&c.image, &index.to_string())?
+        }
+        Key::Length => return Ok(true),
+        Key::Named(id) => id,
+    };
+    if own {
+        Ok(super::descriptors::own(c, base, id)?.is_some())
+    } else {
+        objects::has(c, base, id)
     }
 }
 
@@ -153,8 +145,7 @@ pub(super) fn remove(
     property: u64,
     strict: bool,
 ) -> Result<bool, String> {
-    match key(c, base, property, false)? {
-        Key::Missing => Ok(true),
+    match key(c, base, property)? {
         Key::Index(index) if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) => {
             delete_index(c, base, index, strict)
         }
@@ -170,23 +161,7 @@ pub(super) fn remove(
 }
 
 pub(super) fn read(c: &mut Calls<'_>, base: u64, property: u64) -> Result<u64, String> {
-    let value = match key(c, base, property, false)? {
-        Key::Missing => None,
-        Key::Index(index) => match c.vm.native_cell(base) {
-            Some(NativeCell::Array(a)) => a.elements().nth(index).filter(|v| *v != 0),
-            Some(NativeCell::String(s)) => {
-                let Some(unit) = s.unit(index) else {
-                    return Ok(UNDEF);
-                };
-                let string = FlatString::from_utf16(Header::string(), std::iter::once(unit));
-                Some(c.vm.alloc_native(NativeCell::String(string))?.bits)
-            }
-            _ => return Err("Invalid indexed AOT receiver.".into()),
-        },
-        Key::Length => read_length(c, base),
-        Key::Named(id) => objects::get(c, base, id)?,
-    };
-    Ok(value.unwrap_or(UNDEF))
+    read_with_receiver(c, base, property, base)
 }
 
 pub(super) fn write(
@@ -196,29 +171,8 @@ pub(super) fn write(
     value: u64,
     strict: bool,
 ) -> Result<(), String> {
-    if matches!(c.vm.native_cell(base), Some(NativeCell::String(_))) {
-        return if strict {
-            Err("Cannot write a property of a primitive string.".into())
-        } else {
-            Ok(())
-        };
-    }
-    match key(c, base, property, true)? {
-        Key::Missing => Err("Missing computed AOT property name.".into()),
-        Key::Index(index) => {
-            if !set_index(c, base, index, value)? && strict {
-                return Err("Cannot write to a restricted array index.".into());
-            }
-            Ok(())
-        }
-        Key::Length => {
-            if !set_length(c, base, value)? && strict {
-                return Err("Cannot change a restricted array length.".into());
-            }
-            Ok(())
-        }
-        Key::Named(id) => objects::assign(c, base, id, value, strict),
-    }
+    let id = super::descriptors::property_key(c, property)?;
+    objects::assign(c, base, id, value, strict)
 }
 
 pub(super) fn reflect(c: &mut Calls<'_>, id: u32, args: &[u64]) -> Result<u64, String> {
@@ -247,12 +201,34 @@ fn read_with_receiver(
     property: u64,
     receiver: u64,
 ) -> Result<u64, String> {
-    if receiver != base
-        && let Key::Named(id) = key(c, base, property, false)?
-    {
-        return Ok(objects::resolve(c, base, id, true, receiver)?.unwrap_or(UNDEF));
-    }
-    read(c, base, property)
+    let id = match key(c, base, property)? {
+        Key::Index(index) => {
+            match c.vm.native_cell(base) {
+                Some(NativeCell::Array(a)) => {
+                    if let Some(v) = a.elements().nth(index).filter(|v| *v != 0) {
+                        return Ok(v);
+                    }
+                }
+                Some(NativeCell::String(s)) => {
+                    if let Some(unit) = s.unit(index) {
+                        let string =
+                            FlatString::from_utf16(Header::string(), std::iter::once(unit));
+                        return Ok(c.vm.alloc_native(NativeCell::String(string))?.bits);
+                    }
+                }
+                _ => return Err("Invalid indexed AOT receiver.".into()),
+            }
+            c.layout.intern(&c.image, &index.to_string())?
+        }
+        Key::Length => return Ok(read_length(c, base).unwrap_or(UNDEF)),
+        Key::Named(id) => id,
+    };
+    let value = if receiver == base {
+        objects::get(c, base, id)?
+    } else {
+        objects::resolve(c, base, id, true, receiver)?
+    };
+    Ok(value.unwrap_or(UNDEF))
 }
 
 fn set_with_receiver(
@@ -262,12 +238,8 @@ fn set_with_receiver(
     value: u64,
     receiver: u64,
 ) -> Result<bool, String> {
-    match key(c, base, property, true)? {
-        Key::Named(id) => objects::set(c, base, id, value, receiver),
-        Key::Index(i) if receiver == base => set_index(c, base, i, value),
-        Key::Length if receiver == base => set_length(c, base, value),
-        _ => Err("AOT indexed Reflect.set requires the target as receiver.".into()),
-    }
+    let id = super::descriptors::property_key(c, property)?;
+    objects::set(c, base, id, value, receiver)
 }
 
 unsafe extern "sysv64" fn get_with_this(
@@ -406,7 +378,7 @@ unsafe extern "sysv64" fn leaf_write(
         && let Some(index) = array_index(s)
         && let Some(NativeCell::Array(a)) = c.vm.native_cell_mut(base)
         && a.kind() == crate::aot::array::Kind::Boxed
-        && index < a.len()
+        && a.elements().nth(index).is_some_and(|v| v != 0)
         && a.put(index, value).is_ok()
     {
         return 2;

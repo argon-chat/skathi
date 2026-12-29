@@ -7,10 +7,15 @@ impl Vm {
             return Ok(dec(bits));
         }
         match self.native_cell(bits) {
-            Some(NativeCell::String(s)) => Ok(self.string(s.to_string_lossy())),
+            Some(NativeCell::String(s)) => match s.wide() {
+                Some(units) => Ok(self.owned_utf16_string(units.into())),
+                None => Ok(self.string(s.to_string_lossy())),
+            },
             Some(NativeCell::Host(_, v) | NativeCell::Method(_, v)) if *v != U => Ok(*v),
             Some(
                 NativeCell::Object(_)
+                | NativeCell::BigInt(_)
+                | NativeCell::Boxed(_)
                 | NativeCell::Method(..)
                 | NativeCell::Array(_)
                 | NativeCell::Symbol(_)
@@ -29,6 +34,9 @@ impl Vm {
     fn host_result(&mut self, v: V) -> Result<V, String> {
         if self.failed() {
             let error = self.take_exception();
+            if !self.native_cells.active.is_null() {
+                crate::aot::entry::throw_host(self, error)?;
+            }
             Err(self.text(error))
         } else {
             Ok(v)
@@ -138,7 +146,10 @@ impl Vm {
 
     pub(crate) fn host_primitive(&mut self, value: V) -> Result<Option<u64>, String> {
         if let Some(text) = self.str_ref(value) {
-            let string = NativeCell::string(text);
+            let string = match self.bridge.strings.get(&value) {
+                Some(units) => NativeCell::string16(units),
+                None => NativeCell::string(text),
+            };
             Ok(Some(self.alloc_native(string)?.bits))
         } else if numeric(value) || matches!(value, U | T | F | N) {
             Ok(Some(enc(value)))
@@ -303,4 +314,46 @@ impl Vm {
         let result = self.set(target, name, value);
         self.host_result(result).map(|_| ())
     }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn host_throws_preserve_native_identity_and_error_type() {
+    use super::{vm, Object, G};
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+
+    unsafe extern "sysv64" fn raise(g: G, frame: G) -> u64 {
+        // SAFETY: the module supplies one rooted argument in the current redjs frame.
+        unsafe {
+            redjs::glue::rjs_throw(g, redjs::webapi::util::cf_arg(frame, 0));
+        }
+        enc(U)
+    }
+
+    let bytes = compile(
+        r#"
+        declare const __SK_AOT_HOST__: { raise: (reason: unknown) => void };
+        const marker = new TypeError("marker");
+        try { __SK_AOT_HOST__.raise(marker); }
+        catch (e) { globalThis.caught = e === marker && e instanceof TypeError ? 1 : 0; }
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: the host callback runs synchronously on the pinned module.
+    unsafe {
+        let host = vm(m.context());
+        let function = host.alloc(Cell::Host(
+            raise as *const () as usize,
+            0,
+            Object::default(),
+        ));
+        host.define_data(host.global, "raise", function, 0);
+        m.import_global("raise").unwrap();
+        m.evaluate(1).unwrap();
+    }
+    assert_eq!(m.global("caught").and_then(|v| v.as_number()), Some(1.));
 }

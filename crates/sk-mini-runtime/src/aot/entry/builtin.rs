@@ -178,7 +178,12 @@ impl Instance<'_> {
             }
             self.bindings.intrinsics.insert(class.id, global);
             if let Some(proto) = class.prototype {
-                let prototype = if class.id == js::ARRAY {
+                let prototype = if proto == js::FUNCTION_PROTOTYPE {
+                    let function = self.native_function(false, crate::engine::U)?;
+                    self.bindings.dispatch.insert(function.bits, proto);
+                    self.bindings.handlers.insert(proto, |_, _, _, _| Ok(UNDEF));
+                    function
+                } else if class.id == js::ARRAY {
                     self.array(&[])?
                 } else {
                     self.object(&[])?
@@ -187,7 +192,13 @@ impl Instance<'_> {
                 self.member(class.id, "prototype", proto)?;
             }
             for m in class.methods.iter().filter(|m| m.alias.is_none()) {
-                if let Some(handler) = registration.handler(m.id) {
+                let handler: Option<Handler> =
+                    if !m.prototype && m.id & GETTER != 0 && m.symbol == Some(js::SYMBOL_SPECIES) {
+                        Some(|_, _, receiver, _| Ok(receiver))
+                    } else {
+                        registration.handler(m.id)
+                    };
+                if let Some(handler) = handler {
                     let function = self.native_function(false, crate::engine::U)?;
                     self.bindings.dispatch.insert(function.bits, m.id);
                     self.bindings.handlers.insert(m.id, handler);
@@ -195,6 +206,10 @@ impl Instance<'_> {
                 }
             }
         }
+        self.vm.native_cells.prototypes.insert(
+            self.bindings.intrinsics[&js::FUNCTION_PROTOTYPE].bits,
+            self.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits,
+        );
         self.bind_symbols()?;
         // Parents and aliases can reference a later class in the compiler table.
         for registration in classes {

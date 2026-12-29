@@ -6,7 +6,6 @@ use crate::aot::weak::{WeakCollection, WeakKind};
 use redjs::webapi::util::enc_bool;
 
 use crate::aot::abi::builtin;
-use redjs::webapi::util::NULL;
 
 struct WeakMap;
 #[skathi_macros::aot_class(WeakMap)]
@@ -77,23 +76,12 @@ impl WeakSet {
 
 fn construct(c: &mut Calls<'_>, kind: WeakKind, args: &[u64]) -> Result<u64, String> {
     let target = create(c, kind)?;
-    if let Some(&source) = args.first()
-        && !matches!(source, NULL | UNDEF)
-    {
-        for entry in super::arrays::iterable(c, source)? {
-            if kind == WeakKind::Set {
-                call(c, kind, "add", target, &[entry])?;
-            } else {
-                if !super::numbers::is_object(c, entry) {
-                    return Err("WeakMap expects key-value entries.".into());
-                }
-                let key = super::keyed::read(c, entry, redjs::webapi::util::enc_i32(0))?;
-                let value = super::keyed::read(c, entry, redjs::webapi::util::enc_i32(1))?;
-                call(c, kind, "set", target, &[key, value])?;
-            }
-        }
-    }
-    Ok(target)
+    super::collections::populate(
+        c,
+        target,
+        kind == WeakKind::Map,
+        args.first().copied().unwrap_or(UNDEF),
+    )
 }
 
 fn validate_key(c: &Calls<'_>, key: u64) -> Result<(), String> {

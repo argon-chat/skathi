@@ -15,7 +15,7 @@ pub(super) fn flatten(
     let depth = if map || first == UNDEF {
         1
     } else {
-        numbers::number(c, first)? as usize
+        numbers::coerce(c, first)? as usize
     };
     let this = args.get(1).copied().unwrap_or(UNDEF);
     access::species(c, receiver)?;

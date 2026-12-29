@@ -17,7 +17,7 @@ pub(in crate::aot::entry) fn length(c: &mut Calls<'_>, base: u64) -> Result<usiz
     }
     let key = c.layout.intern(&c.image, "length")?;
     let value = objects::get(c, base, key)?.unwrap_or(UNDEF);
-    let len = position(value)?.max(0) as usize;
+    let len = position(c, value)?.max(0) as usize;
     if len > 1_000_000 {
         return Err("Array-like receiver exceeds the mini array budget.".into());
     }
@@ -44,22 +44,15 @@ pub(in crate::aot::entry) fn element(
             if value != 0 {
                 return Ok(value);
             }
-            if let Some(key) = c.layout.lookup(&c.image, &index.to_string())
-                && let Some(inherited) = objects::get(c, base, key)?
-            {
-                return Ok(inherited);
-            }
-            Ok(if check { 0 } else { UNDEF })
         }
-        Some(NativeCell::String(_)) => keyed::read(c, base, enc_i32(index as i32)),
-        _ => {
-            let key = c.layout.intern(&c.image, &index.to_string())?;
-            if check && !objects::has(c, base, key)? {
-                return Ok(0);
-            }
-            Ok(objects::get(c, base, key)?.unwrap_or(UNDEF))
-        }
+        Some(NativeCell::String(_)) => return keyed::read(c, base, enc_i32(index as i32)),
+        _ => {}
     }
+    let key = c.layout.intern(&c.image, &index.to_string())?;
+    if check && !objects::has(c, base, key)? {
+        return Ok(0);
+    }
+    Ok(objects::get(c, base, key)?.unwrap_or(UNDEF))
 }
 
 pub(super) fn is_array(c: &Calls<'_>, source: u64) -> bool {
@@ -86,12 +79,14 @@ pub(super) fn spreadable(c: &mut Calls<'_>, source: u64) -> Result<bool, String>
 }
 
 pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
-    if proxy::of(c, base).is_some() && is_array(c, base) {
+    if is_array(c, base) {
         let key = c.layout.intern(&c.image, "constructor")?;
         if let Some(ctor) = objects::get(c, base, key)?
             && ctor != UNDEF
-            && ctor != c.bindings.intrinsics[&js::ARRAY].bits
         {
+            if !super::super::numbers::is_object(c, ctor) {
+                return Err("The array constructor must be an object.".into());
+            }
             let symbol = c.bindings.intrinsics[&js::SYMBOL_SPECIES].bits;
             let species = keyed::read(c, ctor, symbol)?;
             if !matches!(species, UNDEF | super::NULL)
@@ -106,7 +101,7 @@ pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
 
 pub(super) fn at(c: &mut Calls<'_>, base: u64, index: u64) -> Result<u64, String> {
     let len = length(c, base)? as i64;
-    let mut i = position(index)?;
+    let mut i = position(c, index)?;
     if i < 0 {
         i += len;
     }

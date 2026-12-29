@@ -15,7 +15,7 @@ pub(crate) mod builtin;
 mod callbacks;
 mod concat;
 mod promises;
-pub(crate) use promises::array_result;
+pub(crate) use promises::{array_result, AsyncArray};
 pub(super) mod suspend;
 pub(crate) use suspend::resume;
 mod json;
@@ -24,6 +24,7 @@ mod bigint;
 mod boxed;
 mod math;
 mod numbers;
+pub(crate) use numbers::parse_number;
 mod proxy;
 mod side;
 mod sort {
@@ -103,8 +104,9 @@ mod sort {
     }
 }
 pub(crate) use callbacks::{
-    construct, dispatch, has_property, own_data, own_keys, plain_object, proxy_target,
-    read_property, write_property,
+    coerce_string, construct, define_property, delete_property, dispatch, has_property,
+    image_error, own_data, own_keys, plain_object, proxy_target, read_property, throw_host,
+    write_property,
 };
 mod constants;
 mod control;
@@ -293,6 +295,9 @@ mod instanceof {
         }
         let key = c.layout.intern(&c.image, "prototype")?;
         let proto = objects::get(c, constructor, key)?.ok_or("Missing constructor prototype.")?;
+        if !super::numbers::is_object(c, proto) {
+            return Err("The constructor prototype must be an object.".into());
+        }
         Ok(inherits(c, value, proto))
     }
 
@@ -398,8 +403,6 @@ unsafe fn invoke(
             "push r11",
             "mov r11, [r13]",
             "mov [r11 + {saved}], rsp",
-            "test r9, r9",
-            "jz 3f",
             "sub rsp, 96",
             "movups xmm0, [r9 + 32]",
             "movups xmm1, [r9 + 48]",
@@ -413,7 +416,6 @@ unsafe fn invoke(
             "movups [rsp + 48], xmm3",
             "movups [rsp + 64], xmm4",
             "movups [rsp + 80], xmm5",
-            "3:",
             "call r12",
             "mov r11, [r13]",
             "mov rsp, [r11 + {saved}]",
@@ -429,7 +431,7 @@ unsafe fn invoke(
             inlateout("rax") receiver => result,
             in("r8") callee,
             in("r10") argc,
-            in("r9") if argc > 4 { values.as_ptr() } else { std::ptr::null() },
+            in("r9") values.as_ptr(),
             in("rdi") values[0],
             in("rsi") values[1],
             in("rdx") values[2],
@@ -645,7 +647,6 @@ impl Calls<'_> {
         if word & (1 << 62) == 0
             || (!constructing && word >> 63 != 0)
             || argc > 15
-            || (argc <= 4 && 15 - ((word >> 58) as usize & 15) > 4)
             || !(1..self.image.executable().len()).contains(&pc)
         {
             return Err("Unsupported AOT callback entry or arity.".into());
@@ -750,4 +751,4 @@ mod uri;
 mod weak_map;
 pub(super) use operations::install;
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

@@ -7,6 +7,7 @@ use crate::aot::cell::Words;
 use crate::aot::{range, word, PROGRAM_TABLES};
 
 mod access;
+pub(super) use access::resolved_own;
 mod extension {
     use super::{
         calls, fields, layout, references, shape, word, Image, InstancePtr, NativeCell, Slot,
@@ -367,7 +368,12 @@ pub(super) fn index(c: &Calls<'_>, key: u32) -> Option<usize> {
 pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
     c.vm.native_cells.check_lifetime(base)?;
     if proxy::of(c, base).is_some() {
-        return Err("AOT Proxy property descriptors are unavailable.".into());
+        return Err("Proxy property lookup requires a checked descriptor operation.".into());
+    }
+    if let Some(handle) = super::typed::view(c, base)
+        && let Some(i) = descriptors::typed_index(c, key)
+    {
+        return Ok(c.vm.aot_typed_get(handle, i));
     }
     if base == c.globals.object.bits {
         return Ok(c.globals.get(key));
@@ -591,18 +597,6 @@ pub(super) fn set(
         base = p.target;
     }
     let destination = proxy::checked_target(c, receiver)?;
-    if matches!(c.vm.native_cell(destination), Some(NativeCell::Array(_)))
-        && let Some(i) = index(c, key)
-    {
-        return super::keyed::set_index(c, destination, i, value);
-    }
-    if matches!(
-        c.vm.native_cell(base),
-        Some(NativeCell::Array(_) | NativeCell::String(_))
-    ) && c.layout.name(&c.image, key).as_deref() == Some("length")
-    {
-        return super::keyed::set_length(c, destination, value);
-    }
     if c.layout.lookup(&c.image, "__proto__") == Some(key) && own(c, base, key)?.is_none() {
         let mut ancestor = parent(c, base);
         for _ in 0..256 {
@@ -626,29 +620,28 @@ pub(super) fn set(
             ancestor = parent(c, ancestor);
         }
     }
-    match descriptors::write_mode(c, base, key)? {
+    match descriptors::write_mode_for(c, base, key, destination)? {
         descriptors::Write::Store => {}
         descriptors::Write::Setter(setter) => {
             return c.host_call(setter, receiver, &[value]).map(|_| true);
         }
         descriptors::Write::Blocked => return Ok(false),
     }
-    if destination != base {
-        if !matches!(c.vm.native_cell(destination), Some(NativeCell::Object(_))) {
-            return Err("Expected an ordinary AOT Reflect.set receiver.".into());
+    base = destination;
+    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
+        if let Some(i) = index(c, key) {
+            return super::keyed::set_index(c, base, i, value);
         }
-        // Reflect.set already resolved the target. Only the receiver's own descriptor matters.
-        if own(c, destination, key)?.is_none() {
-            if !descriptors::extensible(c, destination) {
-                return Ok(false);
-            }
-        } else if !matches!(
-            descriptors::write_mode(c, destination, key)?,
-            descriptors::Write::Store
-        ) {
-            return Ok(false);
+        if c.layout.name(&c.image, key).as_deref() == Some("length") {
+            return super::keyed::set_length(c, base, value);
         }
-        base = destination;
+    }
+    if let Some(handle) = super::typed::view(c, base)
+        && let Some(i) = descriptors::typed_index(c, key)
+    {
+        let n = super::numbers::coerce(c, value)?;
+        c.vm.buffer_write(handle, i, n);
+        return Ok(true);
     }
     if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
         && own(c, base, key)?.is_none()
@@ -855,7 +848,8 @@ unsafe extern "sysv64" fn get_cached(
 unsafe extern "sysv64" fn has_own(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the receiver is looked up only in this instance's registry.
     let c = unsafe { calls(instance) };
-    let value = own(c, base, key)
+    let value = super::boxed::object(c, base)
+        .and_then(|base| descriptors::own(c, base, key))
         .map(|v| u64::from(v.is_some()))
         .unwrap_or_else(|e| c.fail(e));
     OperationResult {
@@ -867,9 +861,13 @@ unsafe extern "sysv64" fn has_own(instance: InstancePtr, base: u64, key: u32) ->
 unsafe extern "sysv64" fn in_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the receiver is looked up only in this instance's registry.
     let c = unsafe { calls(instance) };
-    let value = has(c, base, key)
-        .map(u64::from)
-        .unwrap_or_else(|e| c.fail(e));
+    let value = if super::numbers::is_object(c, base) {
+        has(c, base, key)
+    } else {
+        Err("The right-hand side of in must be an object.".into())
+    }
+    .map(u64::from)
+    .unwrap_or_else(|e| c.fail(e));
     OperationResult {
         value,
         exception: 0,

@@ -103,31 +103,13 @@ pub(super) fn convert(c: &mut Calls<'_>, value: Option<u64>) -> Result<u64, Stri
     let Some(value) = value else {
         return string(c, vec![]);
     };
-    let primitive = match c.vm.native_cell(value) {
-        Some(NativeCell::String(_)) => return Ok(value),
-        Some(NativeCell::Symbol(s)) => return Ok(s[3]),
-        None => value,
-        Some(_) => {
-            let mut answer = None;
-            for name in ["toString", "valueOf"] {
-                let key = c.layout.intern(&c.image, name)?;
-                if let Some(method) = super::objects::get(c, value, key)?
-                    && c.callable(method)
-                {
-                    let result = c.host_call(method, value, &[])?;
-                    match c.vm.native_cell(result) {
-                        Some(NativeCell::String(_)) => return Ok(result),
-                        None => {
-                            answer = Some(result);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            answer.ok_or("Cannot convert this AOT object to a primitive string.")?
-        }
-    };
+    if let Some(NativeCell::Symbol(s)) = c.vm.native_cell(value) {
+        return Ok(s[3]);
+    }
+    let primitive = super::numbers::primitive(c, value, "string")?;
+    if matches!(c.vm.native_cell(primitive), Some(NativeCell::String(_))) {
+        return Ok(primitive);
+    }
     string(c, c.primitive_units(primitive)?)
 }
 

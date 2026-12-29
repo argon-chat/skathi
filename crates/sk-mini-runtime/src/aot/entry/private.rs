@@ -83,7 +83,13 @@ fn access(
     let mut inline = None;
     let mut current = None;
     match vm.native_cell(object) {
-        None | Some(NativeCell::String(_) | NativeCell::ClassToken(_)) => {
+        None
+        | Some(
+            NativeCell::String(_)
+            | NativeCell::Symbol(_)
+            | NativeCell::BigInt(_)
+            | NativeCell::ClassToken(_),
+        ) => {
             return Err("A private field needs an object receiver.".into());
         }
         Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::COMPILED_OBJECT => {
@@ -124,10 +130,10 @@ fn access(
         Action::Has => return Ok(enc_bool(current.is_some())),
         Action::Get => return current.ok_or_else(|| "The object lacks this private field.".into()),
         Action::Set(_) if current.is_none() => {
-            return Err("Cannot write an absent private field.".into())
+            return Err("Cannot write an absent private field.".into());
         }
         Action::Define(_) if current.is_some() => {
-            return Err("Cannot define a private field twice.".into())
+            return Err("Cannot define a private field twice.".into());
         }
         Action::Set(value) | Action::Define(value) => value,
     };

@@ -39,8 +39,7 @@ impl Vm {
         if let Some(len) = self.items(receiver).map(Vec::len) {
             self.scoped_roots(args, |m| m.array_method(receiver, len, key, args, managed))
         } else {
-            let text = self.text(receiver);
-            self.string_method(text, key, args)
+            self.string_method(receiver, key, args)
         }
     }
 
@@ -273,38 +272,20 @@ impl Vm {
             "at" => offset(self.number(arg(0)) as isize, len)
                 .map(|i| self.items(receiver).unwrap()[i])
                 .unwrap_or(U),
-            "entries" | "keys" | "values" => {
-                let mut out = Vec::with_capacity(len);
-                for i in 0..len {
-                    let v = self.items(receiver).unwrap()[i];
-                    let idx = num(i as f64);
-                    out.push(match key {
-                        "entries" => self.array(vec![idx, v]),
-                        "keys" => idx,
-                        _ => v,
-                    });
-                }
-                self.array(out)
-            }
+            "entries" | "keys" | "values" => self.sequence_iterator(receiver, key),
             _ => self.fail(format!("Unsupported array method {key}")),
         }
     }
 
-    fn utf16_string(&mut self, s: &[u16]) -> V {
-        match String::from_utf16(s) {
-            Ok(text) => self.string(text),
-            Err(_) => self.fail("Isolated UTF-16 surrogate is unsupported"),
-        }
-    }
-
-    fn string_method(&mut self, text: String, key: &str, args: &[V]) -> V {
+    fn string_method(&mut self, receiver: V, key: &str, args: &[V]) -> V {
+        let text = self.text(receiver);
         let arg = |i: usize| args.get(i).copied().unwrap_or(U);
         let trim = |c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{0085}';
         match key {
             "trim" => self.string(text.trim_matches(trim).into()),
             "trimEnd" => self.string(text.trim_end_matches(trim).into()),
             "trimStart" => self.string(text.trim_start_matches(trim).into()),
-            "toString" | "valueOf" => self.string(text),
+            "toString" | "valueOf" => receiver,
             "toUpperCase" => self.string(text.to_uppercase()),
             "toLowerCase" => self.string(text.to_lowercase()),
             "split" => {
@@ -318,12 +299,12 @@ impl Vm {
                     return self.array(out);
                 }
                 if arg(0) == U {
-                    out.push(self.string(text));
+                    out.push(receiver);
                     return self.array(out);
                 }
                 let sep = self.text(arg(0));
                 if sep.is_empty() {
-                    for unit in text.encode_utf16().take(limit) {
+                    for unit in self.text_units(receiver).into_iter().take(limit) {
                         if out.len() >= MAX_ITEMS {
                             return self.fail("String.split result is too large");
                         }
@@ -358,34 +339,34 @@ impl Vm {
             }
             "padStart" | "padEnd" => {
                 let length = self.number(arg(0)) as usize;
-                let count = length.saturating_sub(text.encode_utf16().count());
+                let source = self.text_units(receiver);
+                let count = length.saturating_sub(source.len());
                 if count == 0 {
-                    return self.string(text);
+                    return receiver;
                 }
                 let pattern = if arg(1) == U {
-                    " ".to_owned()
+                    vec![32]
                 } else {
-                    self.text(arg(1))
+                    self.text_units(arg(1))
                 };
                 if pattern.is_empty() {
-                    return self.string(text);
+                    return receiver;
                 }
                 if count > MAX_STRING {
                     return self.fail("Invalid padding length");
                 }
-                let units: Vec<_> = pattern.encode_utf16().cycle().take(count).collect();
-                let Ok(pad) = String::from_utf16(&units) else {
-                    return self.fail("Cannot split a UTF-16 pair in padding");
-                };
-                self.string(if key == "padStart" {
-                    pad + &text
+                let pad = pattern.into_iter().cycle().take(count);
+                let units = source.into_iter();
+                let result = if key == "padStart" {
+                    pad.chain(units).collect::<Vec<_>>()
                 } else {
-                    text + &pad
-                })
+                    units.chain(pad).collect()
+                };
+                self.utf16_string(&result)
             }
             "startsWith" | "endsWith" | "includes" | "indexOf" | "lastIndexOf" => {
-                let source = text.encode_utf16().collect::<Vec<_>>();
-                let query = self.text(arg(0)).encode_utf16().collect::<Vec<_>>();
+                let source = self.text_units(receiver);
+                let query = self.text_units(arg(0));
                 let len = source.len();
                 let pos = self.number(arg(1));
                 let at = if key == "endsWith" && arg(1) == U || key == "lastIndexOf" && pos.is_nan()
@@ -419,7 +400,7 @@ impl Vm {
                 }
             }
             "charAt" | "charCodeAt" | "at" | "slice" | "substring" => {
-                let source = text.encode_utf16().collect::<Vec<_>>();
+                let source = self.text_units(receiver);
                 let len = source.len();
                 let start = self.number(arg(0)) as isize;
                 if key == "slice" || key == "substring" {

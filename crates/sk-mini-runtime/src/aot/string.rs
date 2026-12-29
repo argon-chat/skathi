@@ -3,6 +3,7 @@ use crate::aot::abi::op;
 use std::mem::offset_of;
 
 mod leaf;
+pub(super) use leaf::find_units;
 
 const BUFFER_OWNED: u32 = 1;
 const IS_8_BIT: u32 = 1 << 2;
@@ -116,6 +117,13 @@ impl FlatString {
         match &self.characters {
             Characters::Latin1(s) => Some(s.iter().copied().map(char::from).collect()),
             Characters::Utf16(s) => String::from_utf16(s).ok(),
+        }
+    }
+
+    pub(crate) fn wide(&self) -> Option<&[u16]> {
+        match &self.characters {
+            Characters::Latin1(_) => None,
+            Characters::Utf16(s) => Some(s),
         }
     }
 

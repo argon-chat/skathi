@@ -131,6 +131,34 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn namespace_exports_are_writable_descriptors_but_reject_writes() {
+        let bytes = compile_files(
+            "entry.ts",
+            r#"
+            import * as ns from "./other.ts";
+            const d = Object.getOwnPropertyDescriptor(ns, "x");
+            globalThis.flags = (d?.writable ? 1 : 0) + (d?.enumerable ? 2 : 0) + (d?.configurable ? 4 : 0);
+            globalThis.integrity = (Object.isSealed(ns) ? 1 : 0) + (Object.isFrozen(ns) ? 2 : 0);
+            globalThis.set = Reflect.set(ns, "x", 2) ? 1 : 0;
+            globalThis.define = Reflect.defineProperty(ns, "x", {value: 2}) ? 1 : 0;
+            globalThis.result = ns.x;
+            "#,
+            &[("other.ts", "export let x = 1;")],
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: both modules belong to this pinned instance.
+        unsafe {
+            m.context();
+            m.evaluate(1).unwrap();
+        }
+        let actual = ["flags", "integrity", "set", "define", "result"]
+            .map(|k| m.global(k).and_then(|v| v.as_number()));
+        assert_eq!(actual, [3., 1., 0., 0., 1.].map(Some));
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn loader_slots_follow_the_current_instance() {
         let bytes = compile_files(
             "entry.ts",

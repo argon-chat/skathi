@@ -2,7 +2,7 @@ use super::*;
 use crate::aot::MATH_TANH;
 use std::{env, fs, process};
 
-pub(super) fn compile(source: &str) -> Vec<u8> {
+pub(crate) fn compile(source: &str) -> Vec<u8> {
     compile_named("entry.ts", source)
 }
 
@@ -49,8 +49,198 @@ pub(in crate::aot) fn fixture(source: &str, body: impl FnOnce(&mut Instance<'_>,
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn missing_stack_arguments_keep_actual_count() {
+    fixture(
+        "(a,b,c,d,e,f) { return arguments.length * 10 + (e === undefined ? 1 : e) + (f === undefined ? 2 : f); }",
+        |m, f| {
+            for count in 0..=6 {
+                let args = vec![Value::number(4.); count];
+                // SAFETY: this boxed entry only reads its parameters and the argument count.
+                let result = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(
+                    result.as_number(),
+                    Some([3., 13., 23., 33., 43., 56., 68.][count])
+                );
+            }
+        },
+    );
+}
+
+fn check_script(source: &str) {
+    let bytes = compile(source);
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    // SAFETY: the test module runs synchronously with a live image and instance.
+    unsafe { m.evaluate(1) }.unwrap_or_else(|e| panic!("{e}: {source}"));
+    let result = m.global("result").unwrap();
+    assert_eq!(result.as_bool(), Some(true), "{source}");
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn constructor_and_function_prototypes() {
+    check_script(
+        r#"
+        class C extends null {}
+        const f = Function.prototype;
+        const species = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+        globalThis.result = typeof f === 'function' && f() === undefined &&
+            Object.getPrototypeOf(f) === Object.prototype && Object.getPrototypeOf(C.prototype) === null &&
+            Array[Symbol.species] === Array && species?.get?.call(Map) === Map;
+    "#,
+    );
+    check_script(
+        r#"
+        const Bound = Array.bind(null, 2);
+        const a = Reflect.construct(Bound, []);
+        const o = Reflect.construct(Object, [], Object.bind(null));
+        globalThis.result = a.length === 2 && Array.isArray(a) && Object.getPrototypeOf(o) === Object.prototype;
+    "#,
+    );
+    check_script(
+        r#"
+        function F() { return 1n; }
+        function G() {}
+        G.prototype = [];
+        const a = Reflect.construct(F, [], G);
+        const proto = G.prototype;
+        G.prototype = 1;
+        const b = Reflect.construct(F, [], G);
+        const test = Function.prototype[Symbol.hasInstance];
+        let caught = false;
+        try { test.call(G, {}); } catch { caught = true; }
+        globalThis.result = caught && !test.call(G, 1) && Object.getPrototypeOf(a) === proto &&
+            Object.getPrototypeOf(b) === Object.prototype;
+    "#,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn string_coercions_and_iterator_completion() {
+    check_script(
+        r#"
+        const x = { [Symbol.toPrimitive](hint) { return hint === 'string' ? '10' : 2; } };
+        const n = x as unknown as number;
+        const s = x as unknown as string;
+        const splitter = { [Symbol.split](s, limit) { return s === x && limit === x; } };
+        const iter = 'a'[Symbol.iterator]();
+        globalThis.result = parseInt(s, n) === 2 && parseFloat(s) === 10 && Symbol(s).description === '10' &&
+            String({ toString() { return 42n; } }) === '42' && String.fromCharCode(n).charCodeAt(0) === 2 &&
+            String.fromCodePoint(n).codePointAt(0) === 2 && 'abc'.charAt(n) === 'c' &&
+            'abc'.slice(n) === 'c' && 'abc'.indexOf('a', n) === -1 && 'a'.padStart(3, s) === '10a' &&
+            Reflect.apply(String.prototype.split, x, [splitter, x]) && iter.next().value === 'a' &&
+            iter.next().done && iter.next().done;
+    "#,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn json_keys_and_uris_preserve_lone_surrogates() {
+    check_script(
+        r#"
+        const a = String.fromCharCode(0xd800);
+        const b = String.fromCharCode(0xd801);
+        const text = '{"\\ud800":1,"\\ud801":2}';
+        const obj = JSON.parse(text, (key, value) => key === a ? 3 : value);
+        const proxy = new Proxy({ x: 1 }, { ownKeys() { return []; } });
+        globalThis.result = obj[a] === 3 && obj[b] === 2 && Object.keys(obj)[0] === a &&
+            JSON.stringify(obj) === '{"\\ud800":3,"\\ud801":2}' && JSON.stringify(proxy) === '{}' &&
+            decodeURI(a + '%41') === a + 'A' && decodeURIComponent('%2F' + b) === '/' + b;
+    "#,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn collection_adders_consume_one_entry_at_a_time() {
+    check_script(
+        r#"
+        const key = {};
+        let closed = 0, step = 0;
+        function* pairs() {
+            const pair = {0: key, 1: "first"};
+            yield pair;
+            pair[1] = "last";
+        }
+        function* invalid() {
+            try { yield 1; step++; } finally { closed++; }
+        }
+        const weak = Reflect.construct(WeakMap, [pairs()]);
+        let failed = false;
+        try { Reflect.construct(WeakSet, [invalid()]); } catch { failed = true; }
+        globalThis.result = failed && closed === 1 && step === 0 && weak.get(key) === "first";
+    "#,
+    );
+    check_script(
+        r#"
+        let closed = 0, step = 0;
+        function* numbers() {
+            try { yield "x"; step++; } finally { closed++; }
+        }
+        function* pairs() {
+            const pair = ["key", "first"];
+            yield pair;
+            pair[1] = "last";
+        }
+        const obj = Reflect.apply(Object.fromEntries, Object, [pairs()]);
+        let failed = false;
+        try { Reflect.apply(Math.sumPrecise, Math, [numbers()]); } catch { failed = true; }
+        globalThis.result = failed && closed === 1 && step === 0 && obj.key === "first";
+    "#,
+    );
+    check_script(
+        r#"
+        let step = 0;
+        const first = { get 0() { return step; }, 1: 'first' };
+        const input = {
+            [Symbol.iterator]() { return this; },
+            next() { step++; return step === 1 ? { value: first } : { done: true }; }
+        };
+        const m = Reflect.construct(Map, [input]);
+        globalThis.result = m.get(1) === 'first';
+    "#,
+    );
+    fixture(
+        r#"(C: SetConstructor) {
+        const add = C.prototype.add;
+        let calls = 0;
+        Object.defineProperty(C.prototype, "add", {value: function (this: Set<number>, v: number) {
+            calls++; return add.call(this, v);
+        }});
+        const s = Reflect.construct(C, [[1, 2, 1]]);
+        return s.size === 2 && calls === 3;
+    }"#,
+        |m, f| {
+            let ctor = m.bindings.intrinsics[&crate::aot::abi::builtin::Set.id].clone();
+            // SAFETY: the fixture installs a temporary adder on its own Set prototype.
+            assert_eq!(unsafe { m.call(f, &[ctor]) }.unwrap().as_bool(), Some(true));
+        },
+    );
+    check_script(
+        r#"
+        const m = new Map([[1, 'a'], [2, 'b'], [1, 'c']]);
+        globalThis.result = m.size === 2 && m.get(1) === 'c';
+    "#,
+    );
+    check_script(
+        r#"
+        const entries = Array.from({length: 1024}, (_, i) => [i % 700, i] as const);
+        const map = new Map(entries);
+        let valid = map.size === 700;
+        for (let i = 0; i < 700; i++) valid = valid && map.get(i) === (i < 324 ? i + 700 : i);
+        globalThis.result = valid;
+    "#,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_value_entry_calls_math_tanh() {
-    let bytes = compile("export function saturate(x:number,y:number){return Math.tanh(x+y);}\nObject.assign(globalThis,{saturate});");
+    let bytes = compile(
+        "export function saturate(x:number,y:number){return Math.tanh(x+y);}\nObject.assign(globalThis,{saturate});",
+    );
     let image = Image::parse(&bytes).unwrap();
     assert!(image.uses(MATH_TANH));
     let mut entries = value_entries(&image).filter(|entry| entry.parameters == 2);
@@ -531,64 +721,123 @@ fn module_uses_real_document() {
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn boxed_event_arguments_use_the_native_stack() {
-    fixture("(a:number,b:number,c:number,d:number,e:number,f:number,g:number,h:number,i:number,j:number,k:number){return a+e+f+h+k;}",|m,f| {
-        let args = (1..=11).map(|v|Value::number(v.into())).collect::<Vec<_>>();
-        // SAFETY: this entry reads the first register argument and four stacked numbers.
-        let sum = unsafe { m.call(f,&args) }.unwrap();
-        assert_eq!(sum.as_number(),Some(31.));
-    });
+    fixture(
+        "(a:number,b:number,c:number,d:number,e:number,f:number,g:number,h:number,i:number,j:number,k:number){return a+e+f+h+k;}",
+        |m, f| {
+            let args = (1..=11)
+                .map(|v| Value::number(v.into()))
+                .collect::<Vec<_>>();
+            // SAFETY: this entry reads the first register argument and four stacked numbers.
+            let sum = unsafe { m.call(f, &args) }.unwrap();
+            assert_eq!(sum.as_number(), Some(31.));
+        },
+    );
 }
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn standard_methods_visible_through_computed_keys() {
     let groups = [
-        ("Object", "assign getOwnPropertyDescriptor getOwnPropertyDescriptors getOwnPropertyNames getOwnPropertySymbols hasOwn is preventExtensions seal create defineProperties defineProperty freeze getPrototypeOf setPrototypeOf isExtensible isFrozen isSealed keys entries fromEntries values groupBy"),
-        ("Object.prototype", "hasOwnProperty isPrototypeOf propertyIsEnumerable toString valueOf toLocaleString"),
+        (
+            "Object",
+            "assign getOwnPropertyDescriptor getOwnPropertyDescriptors getOwnPropertyNames getOwnPropertySymbols hasOwn is preventExtensions seal create defineProperties defineProperty freeze getPrototypeOf setPrototypeOf isExtensible isFrozen isSealed keys entries fromEntries values groupBy",
+        ),
+        (
+            "Object.prototype",
+            "hasOwnProperty isPrototypeOf propertyIsEnumerable toString valueOf toLocaleString",
+        ),
         ("Array", "isArray from fromAsync of"),
-        ("Array.prototype", "at concat copyWithin fill find findIndex findLast findLastIndex lastIndexOf pop push reverse shift unshift slice sort splice includes indexOf join keys entries values forEach filter flat flatMap map every some reduce reduceRight toReversed toSorted toSpliced with toLocaleString toString"),
+        (
+            "Array.prototype",
+            "at concat copyWithin fill find findIndex findLast findLastIndex lastIndexOf pop push reverse shift unshift slice sort splice includes indexOf join keys entries values forEach filter flat flatMap map every some reduce reduceRight toReversed toSorted toSpliced with toLocaleString toString",
+        ),
         ("String", "fromCharCode fromCodePoint raw"),
-        ("String.prototype", "anchor at big blink bold charAt charCodeAt codePointAt concat endsWith fontcolor fontsize fixed includes indexOf isWellFormed italics lastIndexOf link padEnd padStart repeat slice small split strike sub substr substring sup startsWith toString toWellFormed trim trimStart trimLeft trimEnd trimRight toLowerCase toUpperCase valueOf"),
-        ("Number", "isFinite isInteger isNaN isSafeInteger parseFloat parseInt"),
-        ("Number.prototype", "toExponential toFixed toPrecision toString valueOf"),
+        (
+            "String.prototype",
+            "anchor at big blink bold charAt charCodeAt codePointAt concat endsWith fontcolor fontsize fixed includes indexOf isWellFormed italics lastIndexOf link padEnd padStart repeat slice small split strike sub substr substring sup startsWith toString toWellFormed trim trimStart trimLeft trimEnd trimRight toLowerCase toUpperCase valueOf",
+        ),
+        (
+            "Number",
+            "isFinite isInteger isNaN isSafeInteger parseFloat parseInt",
+        ),
+        (
+            "Number.prototype",
+            "toExponential toFixed toPrecision toString valueOf",
+        ),
         ("Boolean.prototype", "toString valueOf"),
         ("Symbol", "for keyFor"),
         ("Symbol.prototype", "toString valueOf"),
         ("BigInt", "asUintN asIntN"),
         ("BigInt.prototype", "toString valueOf"),
         ("Function.prototype", "apply bind call toString"),
-        ("Math", "abs acos acosh asin asinh atan atanh atan2 ceil cbrt expm1 clz32 cos cosh exp floor fround hypot imul log log1p log2 log10 max min pow random round sign sin sinh sqrt tan tanh trunc f16round"),
+        (
+            "Math",
+            "abs acos acosh asin asinh atan atanh atan2 ceil cbrt expm1 clz32 cos cosh exp floor fround hypot imul log log1p log2 log10 max min pow random round sign sin sinh sqrt tan tanh trunc f16round",
+        ),
         ("JSON", "parse stringify rawJSON isRawJSON"),
-        ("Reflect", "defineProperty deleteProperty apply construct get getOwnPropertyDescriptor getPrototypeOf has isExtensible ownKeys preventExtensions set setPrototypeOf"),
+        (
+            "Reflect",
+            "defineProperty deleteProperty apply construct get getOwnPropertyDescriptor getPrototypeOf has isExtensible ownKeys preventExtensions set setPrototypeOf",
+        ),
         ("Proxy", "revocable"),
-        ("Promise", "all allSettled any race resolve reject withResolvers try"),
+        (
+            "Promise",
+            "all allSettled any race resolve reject withResolvers try",
+        ),
         ("Promise.prototype", "then catch finally"),
         ("Map", "groupBy"),
-        ("Map.prototype", "get set has delete clear entries forEach keys values"),
-        ("Set.prototype", "has add delete difference clear entries forEach intersection isSubsetOf isSupersetOf isDisjointFrom symmetricDifference union values keys"),
+        (
+            "Map.prototype",
+            "get set has delete clear entries forEach keys values",
+        ),
+        (
+            "Set.prototype",
+            "has add delete difference clear entries forEach intersection isSubsetOf isSupersetOf isDisjointFrom symmetricDifference union values keys",
+        ),
         ("WeakMap.prototype", "delete get set has"),
         ("WeakSet.prototype", "delete has add"),
         ("WeakRef.prototype", "deref"),
         ("FinalizationRegistry.prototype", "register unregister"),
         ("ArrayBuffer", "isView"),
-        ("ArrayBuffer.prototype", "slice resize transfer transferToFixedLength"),
-        ("DataView.prototype", "getInt8 setInt8 getUint8 setUint8 getInt16 setInt16 getUint16 setUint16 getInt32 setInt32 getUint32 setUint32 getFloat32 setFloat32 getFloat64 setFloat64 getBigInt64 setBigInt64 getBigUint64 setBigUint64 getFloat16 setFloat16"),
-        ("Uint8Array.prototype", "entries keys values at copyWithin every fill filter find findIndex findLast findLastIndex forEach includes indexOf join lastIndexOf map reverse reduce reduceRight set slice some sort subarray toReversed toSorted with toLocaleString toString"),
+        (
+            "ArrayBuffer.prototype",
+            "slice resize transfer transferToFixedLength",
+        ),
+        (
+            "DataView.prototype",
+            "getInt8 setInt8 getUint8 setUint8 getInt16 setInt16 getUint16 setUint16 getInt32 setInt32 getUint32 setUint32 getFloat32 setFloat32 getFloat64 setFloat64 getBigInt64 setBigInt64 getBigUint64 setBigUint64 getFloat16 setFloat16",
+        ),
+        (
+            "Uint8Array.prototype",
+            "entries keys values at copyWithin every fill filter find findIndex findLast findLastIndex forEach includes indexOf join lastIndexOf map reverse reduce reduceRight set slice some sort subarray toReversed toSorted with toLocaleString toString",
+        ),
         ("Error", "isError"),
         ("Error.prototype", "toString"),
     ];
-    fixture("(type:string,proto:boolean,name:string){const obj=globalThis[type];return typeof (proto?obj.prototype:obj)[name]==='function';}", |m,f|{
-        let mut missing=Vec::new();
-        for (path,names) in groups {
-            let (name,prototype)=path.split_once('.').map_or((path,false),|(name,_)|(name,true));
-            let holder=m.string(name).unwrap();
-            for key in names.split_whitespace(){
-                let args=[holder.clone(),Value::boolean(prototype),m.string(key).unwrap()];
-                // SAFETY: the fixture only looks up properties on the instance's built-in objects.
-                let value=unsafe{m.call(f,&args)}.unwrap_or_else(|e|panic!("{path}.{key}: {e}"));
-                if value.bits!=redjs::webapi::util::TRUE {missing.push(format!("{path}.{key}"));}
+    fixture(
+        "(type:string,proto:boolean,name:string){const obj=globalThis[type];return typeof (proto?obj.prototype:obj)[name]==='function';}",
+        |m, f| {
+            let mut missing = Vec::new();
+            for (path, names) in groups {
+                let (name, prototype) = path
+                    .split_once('.')
+                    .map_or((path, false), |(name, _)| (name, true));
+                let holder = m.string(name).unwrap();
+                for key in names.split_whitespace() {
+                    let args = [
+                        holder.clone(),
+                        Value::boolean(prototype),
+                        m.string(key).unwrap(),
+                    ];
+                    // SAFETY: the fixture only looks up properties on the instance's built-in objects.
+                    let value =
+                        unsafe { m.call(f, &args) }.unwrap_or_else(|e| panic!("{path}.{key}: {e}"));
+                    if value.bits != redjs::webapi::util::TRUE {
+                        missing.push(format!("{path}.{key}"));
+                    }
+                }
             }
-        }
-        assert!(missing.is_empty(), "Missing methods: {missing:?}");
-    });
+            assert!(missing.is_empty(), "Missing methods: {missing:?}");
+        },
+    );
 }

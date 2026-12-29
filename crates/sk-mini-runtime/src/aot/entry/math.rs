@@ -73,53 +73,71 @@ extern "sysv64" fn f16round(n: f64) -> f64 {
     half::f16::from_f64(n).to_f64()
 }
 
-fn sum_precise(values: &[u64]) -> Result<f64, String> {
-    // All finite doubles are integer multiples of 2^-1074. Round only once, after cancellation.
-    let mut total = BigInt::ZERO;
-    let mut special = 0.;
-    let mut negative_zero = true;
-    for &value in values {
+// All finite doubles are integer multiples of 2^-1074. Round only once, after cancellation.
+struct PreciseSum {
+    total: BigInt,
+    special: f64,
+    negative_zero: bool,
+}
+
+impl PreciseSum {
+    fn new() -> Self {
+        Self {
+            total: BigInt::ZERO,
+            special: 0.,
+            negative_zero: true,
+        }
+    }
+    fn add(&mut self, value: u64) -> Result<(), String> {
         let n = dec_f64(value).ok_or("Math.sumPrecise expects an iterable of numbers.")?;
         if !n.is_finite() {
-            special += n;
-            continue;
+            self.special += n;
+            return Ok(());
         }
-        negative_zero &= n.to_bits() == (-0_f64).to_bits();
+        self.negative_zero &= n.to_bits() == (-0_f64).to_bits();
         let bits = n.abs().to_bits();
         let exponent = (bits >> 52) as usize;
         let significand = bits & ((1 << 52) - 1) | (u64::from(exponent != 0) << 52);
         let term = BigInt::from(significand) << exponent.saturating_sub(1);
         if n < 0. {
-            total -= term;
+            self.total -= term;
         } else {
-            total += term;
+            self.total += term;
+        }
+        Ok(())
+    }
+    fn result(self) -> f64 {
+        let Self {
+            total,
+            special,
+            negative_zero,
+        } = self;
+        if special != 0. {
+            return special;
+        }
+        if negative_zero {
+            return -0.;
+        }
+        let abs = total.magnitude();
+        let shift = abs.bits().saturating_sub(53);
+        let mut significand = (abs >> shift).to_u64().unwrap();
+        if shift > 0
+            && abs.bit(shift - 1)
+            && (significand & 1 != 0 || abs.trailing_zeros().unwrap() < shift - 1)
+        {
+            significand += 1;
+        }
+        let magnitude = if shift > 2045 {
+            f64::INFINITY
+        } else {
+            f64::from_bits((shift << 52) + significand)
+        };
+        if total.sign() == Sign::Minus {
+            -magnitude
+        } else {
+            magnitude
         }
     }
-    if special != 0. {
-        return Ok(special);
-    }
-    if negative_zero {
-        return Ok(-0.);
-    }
-    let abs = total.magnitude();
-    let shift = abs.bits().saturating_sub(53);
-    let mut significand = (abs >> shift).to_u64().unwrap();
-    if shift > 0
-        && abs.bit(shift - 1)
-        && (significand & 1 != 0 || abs.trailing_zeros().unwrap() < shift - 1)
-    {
-        significand += 1;
-    }
-    let magnitude = if shift > 2045 {
-        f64::INFINITY
-    } else {
-        f64::from_bits((shift << 52) + significand)
-    };
-    Ok(if total.sign() == Sign::Minus {
-        -magnitude
-    } else {
-        magnitude
-    })
 }
 
 fn many(c: &mut Calls<'_>, id: u32, args: &[u64]) -> Result<f64, String> {
@@ -154,7 +172,11 @@ impl Math {
         let n = match id {
             js::MATH_HYPOT | js::MATH_MAX | js::MATH_MIN => many(c, id, args)?,
             js::MATH_RANDOM => fastrand::f64(),
-            js::MATH_SUM_PRECISE => sum_precise(&arrays::iterable(c, arg(0))?)?,
+            js::MATH_SUM_PRECISE => {
+                let mut sum = PreciseSum::new();
+                arrays::consume(c, arg(0), |_, item| sum.add(item))?;
+                sum.result()
+            }
             _ => {
                 let x = numbers::coerce(c, arg(0))?;
                 match id {
@@ -213,13 +235,11 @@ mod tests {
     #[test]
     fn exact_sums_keep_subnormals_and_round_ties_after_cancellation() {
         let sum = |values: &[f64]| {
-            sum_precise(
-                &values
-                    .iter()
-                    .map(|&v| Value::number(v).bits)
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap()
+            let mut sum = PreciseSum::new();
+            for &value in values {
+                sum.add(Value::number(value).bits).unwrap();
+            }
+            sum.result()
         };
         assert_eq!(sum(&[1e50, 1., -1e50]), 1.);
         assert_eq!(sum(&[f64::MAX, f64::MAX, -f64::MAX]), f64::MAX);

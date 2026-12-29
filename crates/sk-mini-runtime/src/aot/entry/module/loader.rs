@@ -103,6 +103,10 @@ impl<'a> Image<'a> {
 }
 
 impl Calls<'_> {
+    pub(in crate::aot::entry) fn is_namespace(&self, value: u64) -> bool {
+        self.globals.loader.owners.contains_key(&value)
+    }
+
     pub(in crate::aot::entry) fn is_namespace_of(&self, value: u64, module: u32) -> bool {
         self.globals.loader.owners.get(&value) == Some(&module)
     }
@@ -224,13 +228,21 @@ fn get(c: &mut Calls<'_>, target: u64, name: &str) -> ResultOf<u64> {
     Ok(objects::get(c, target, key)?.unwrap_or(UNDEF))
 }
 
+fn file_path(specifier: &str) -> ResultOf<String> {
+    let Some(url) = specifier.strip_prefix("file://") else {
+        return Ok(specifier.to_owned());
+    };
+    let mut path = super::super::uri::decode(url, true)?;
+    if matches!(path.as_bytes(), [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic()) {
+        path.remove(0);
+    }
+    Ok(path)
+}
+
 fn resolve(c: &mut Calls<'_>, specifier: u64, referrer: u32) -> ResultOf<u32> {
     let text = strings::text(c, specifier)?;
     let specifier = String::from_utf16_lossy(&c.primitive_units(text)?).replace('\\', "/");
-    let mut path = specifier
-        .strip_prefix("file://")
-        .unwrap_or(&specifier)
-        .to_owned();
+    let mut path = file_path(&specifier)?;
     if path.starts_with("./") || path.starts_with("../") {
         let origin = c.image.module_path(referrer)?.replace('\\', "/");
         let (directory, _) = origin.rsplit_once('/').unwrap_or(("", ""));

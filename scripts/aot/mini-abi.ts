@@ -206,7 +206,7 @@ function builtinClasses(): string {
     for (const row of rows) {
       if (row.holder !== name && row.holder !== proto?.token) continue;
       if (row.kind === "Constructor" && row.holder === name) continue;
-      const getter = row.kind === "Accessor" && row.holder === proto?.token;
+      const getter = row.kind === "Accessor";
       if (!getter && !["Method", "Function", "Constructor"].includes(row.kind)) continue;
       const symbol = row.symbol ? rows.find((s) => s.holder === "Symbol" && s.name === row.name) : undefined;
       const alias = row.sameObjectAs && tokens.get(row.sameObjectAs);

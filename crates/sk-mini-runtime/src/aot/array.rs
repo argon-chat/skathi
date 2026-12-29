@@ -93,6 +93,7 @@ pub(super) struct IndexAttributes {
 struct Restrictions {
     level: Integrity,
     readonly_length: bool,
+    custom_prototype: bool,
     indices: std::collections::BTreeMap<usize, IndexAttributes>,
 }
 
@@ -148,6 +149,11 @@ impl Array {
     fn restrictions(&mut self) -> &mut Restrictions {
         self.cell.header.guard_indexed_writes();
         self.restrictions.get_or_insert_with(Default::default)
+    }
+
+    pub(super) fn guard_inherited_elements(&mut self) {
+        self.restrictions().custom_prototype = true;
+        self.cell.header.guard_inherited_reads();
     }
 
     pub(super) fn restrict(&mut self, level: Integrity) {
@@ -317,8 +323,11 @@ impl Array {
             *slot = kind.encode(old.boxed(*slot));
         }
         self.cell.header = kind.header();
-        if self.restrictions.is_some() {
+        if let Some(limits) = &self.restrictions {
             self.cell.header.guard_indexed_writes();
+            if limits.custom_prototype {
+                self.cell.header.guard_inherited_reads();
+            }
         }
     }
 

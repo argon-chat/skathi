@@ -256,7 +256,11 @@ impl Field {
     }
 }
 
-pub(super) fn resolved_own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
+pub(in crate::aot::entry) fn resolved_own(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+) -> Result<Option<u64>, String> {
     let result = own(c, base, key);
     if result.is_err()
         && let Ok(o) = object(c, base)

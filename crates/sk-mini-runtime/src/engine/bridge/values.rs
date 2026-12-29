@@ -120,6 +120,10 @@ impl Vm {
         if self.isstr(v) {
             return v;
         }
+        if let Some(Cell::Aot(cell)) = self.cell(v) {
+            return crate::aot::entry::coerce_string(self, cell.address())
+                .unwrap_or_else(|e| self.fail(e));
+        }
         if self.cell(v).and_then(Cell::object).is_some()
             && let Some(f) = self.prop_read(v, "toString")
             && self.callable(f)
@@ -132,6 +136,11 @@ impl Vm {
         self.string(self.text(v))
     }
     pub(in crate::engine) fn error_object(&mut self, name: &str, msg: String) -> V {
+        if (!self.native_cells.active.is_null() || !self.native_cells.owner.is_null())
+            && let Ok(error) = crate::aot::entry::image_error(self, name, &msg)
+        {
+            return error;
+        }
         let proto = self.native(&format!("{name}.prototype"));
         let err = self.object(Some(proto));
         let n = self.string(name.to_owned());
@@ -159,12 +168,7 @@ unsafe extern "C" fn rjs_string8(g: G, p: *const u8, n: usize, out: *mut u64) ->
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rjs_string16(g: G, p: *const u16, n: usize, out: *mut u64) -> i32 {
     let m = vm(g);
-    let units = slice(p, n);
-    let s = m.string(String::from_utf16_lossy(units));
-    if s != U {
-        m.gc.charge(units.len() * 2);
-        m.bridge.strings.insert(s, units.into());
-    }
+    let s = m.utf16_string(slice(p, n));
     result(m, s, out)
 }
 #[unsafe(no_mangle)]
@@ -189,6 +193,26 @@ unsafe extern "C" fn rjs_string_info(g: G, bits: u64, out: *mut ffi::RjsStr) -> 
     0
 }
 impl Vm {
+    pub(crate) fn utf16_string(&mut self, units: &[u16]) -> V {
+        self.owned_utf16_string(units.into())
+    }
+
+    pub(super) fn owned_utf16_string(&mut self, units: Box<[u16]>) -> V {
+        let s = self.string(String::from_utf16_lossy(&units));
+        if s != U {
+            self.gc.charge(units.len() * 2);
+            self.bridge.strings.insert(s, units);
+        }
+        s
+    }
+
+    pub(crate) fn text_units(&self, v: V) -> Vec<u16> {
+        self.bridge
+            .strings
+            .get(&v)
+            .map_or_else(|| self.text(v).encode_utf16().collect(), |s| s.to_vec())
+    }
+
     pub(super) fn string_units(&mut self, v: V) -> &[u16] {
         if !self.bridge.strings.contains_key(&v) {
             let units = self.text(v).encode_utf16().collect::<Vec<_>>();

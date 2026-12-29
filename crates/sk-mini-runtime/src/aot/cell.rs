@@ -91,6 +91,11 @@ impl Header {
         self.indexing |= 0x10;
     }
 
+    pub(super) fn guard_inherited_reads(&mut self) {
+        // IsPristine lets generated stubs skip prototype lookup for holes.
+        self.flags &= !0x40;
+    }
+
     pub(super) fn array() -> Self {
         Self::new(2, 9, ty::ARRAY, 0x48)
     }
@@ -132,6 +137,9 @@ impl Header {
     }
     pub(super) fn host(index: u32) -> Self {
         Self::new(index, 0, ty::OBJECT, 0x40)
+    }
+    pub(super) fn bound_function(index: u32) -> Self {
+        Self::new(index, 0, ty::JS_FUNCTION, 14)
     }
     pub(super) fn method() -> Self {
         Self::new(HOST_FUNCTION, 0, ty::JS_FUNCTION, 14)
@@ -327,6 +335,12 @@ pub(crate) enum NativeCell {
 impl NativeCell {
     pub(crate) fn string(text: &str) -> Self {
         Self::String(FlatString::new(Header::string(), text))
+    }
+    pub(crate) fn string16(units: &[u16]) -> Self {
+        Self::String(FlatString::from_utf16(
+            Header::string(),
+            units.iter().copied(),
+        ))
     }
     pub(crate) fn publish(&mut self) -> u64 {
         match self {
@@ -540,6 +554,7 @@ pub(crate) struct Registry {
     pub(crate) wrappers: HashMap<V, u64>,
     pub(crate) symbols: HashMap<u32, u64>,
     pub(super) raw_json: HashSet<u64>,
+    pub(super) joining: Vec<u64>,
     pub(super) weak_refs: HashSet<u64>,
     pub(crate) finalizers: HashMap<u64, Finalizer>,
     pub(super) suspended: HashMap<u64, super::entry::suspend::Frame>,

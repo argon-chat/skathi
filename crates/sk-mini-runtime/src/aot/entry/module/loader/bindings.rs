@@ -86,6 +86,15 @@ fn file_url(path: &str) -> String {
     url
 }
 
+#[test]
+fn module_file_urls_round_trip() {
+    for path in ["G:/app/тест #1%.js", "/tmp/file with spaces.js"] {
+        assert_eq!(super::file_path(&file_url(path)).unwrap(), path);
+    }
+    assert_eq!(super::file_path("./a%20b").unwrap(), "./a%20b");
+    assert!(super::file_path("file:///bad%xx").is_err());
+}
+
 pub(super) fn resolved_path(c: &mut Calls<'_>, id: u32, as_url: bool) -> ResultOf<u64> {
     let path = c.image.module_path(id)?;
     if as_url && (path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')) {

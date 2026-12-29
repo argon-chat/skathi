@@ -9,7 +9,7 @@ use crate::aot::{
 use redjs::webapi::util::{enc_bool, NULL};
 
 pub(super) const WRITABLE: u8 = 1;
-const ENUMERABLE: u8 = 2;
+pub(super) const ENUMERABLE: u8 = 2;
 pub(super) const CONFIGURABLE: u8 = 4;
 const DEFAULT: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 const FLAGS: [(&str, u8); 3] = [
@@ -114,17 +114,20 @@ pub(super) enum Write {
     Setter(u64),
 }
 
-pub(super) fn write_mode(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Write, String> {
-    let receiver = base;
-    let extensible = extensible(c, base);
-    let store = || {
-        if extensible {
-            Write::Store
-        } else {
-            Write::Blocked
-        }
-    };
+pub(super) fn write_mode(c: &Calls<'_>, base: u64, key: u32) -> Result<Write, String> {
+    write_mode_for(c, base, key, base)
+}
+
+pub(super) fn write_mode_for(
+    c: &Calls<'_>,
+    mut base: u64,
+    key: u32,
+    receiver: u64,
+) -> Result<Write, String> {
     for _ in 0..256 {
+        if c.is_namespace(base) {
+            return Ok(Write::Blocked);
+        }
         if objects::own(c, base, key)?.is_some() {
             if let Some([_, setter]) = accessor(c, base, key) {
                 return Ok(if setter == UNDEF {
@@ -133,41 +136,48 @@ pub(super) fn write_mode(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Write
                     Write::Setter(setter)
                 });
             }
-            return Ok(if attributes(c, base, key) & WRITABLE != 0 {
-                if base == receiver {
-                    Write::Store
-                } else {
-                    store()
-                }
-            } else {
-                Write::Blocked
-            });
+            if attributes(c, base, key) & WRITABLE == 0 {
+                return Ok(Write::Blocked);
+            }
+            if base == receiver {
+                return Ok(Write::Store);
+            }
+            return receiver_store(c, receiver, key);
         }
-        let Some(&next) = c.vm.native_cells.prototypes.get(&base) else {
-            return Ok(store());
-        };
-        if next == NULL {
-            return Ok(store());
+        base = objects::parent(c, base);
+        if base == NULL {
+            return receiver_store(c, receiver, key);
         }
-        base = next;
     }
     Err("AOT prototype chain is cyclic or too long.".into())
 }
 
+fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, String> {
+    let allowed = if !numbers::is_object(c, receiver) || c.is_namespace(receiver) {
+        false
+    } else if objects::own(c, receiver, key)?.is_some() {
+        accessor(c, receiver, key).is_none() && attributes(c, receiver, key) & WRITABLE != 0
+    } else {
+        extensible(c, receiver)
+    };
+    Ok(if allowed {
+        Write::Store
+    } else {
+        Write::Blocked
+    })
+}
+
 pub(super) fn property_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
     let value = numbers::primitive(c, value, "string")?;
-    let name = match c.vm.native_cell(value) {
-        Some(NativeCell::Symbol(o)) => return Ok(o[9] as u32),
-        Some(NativeCell::String(s)) => s
-            .try_text()
-            .ok_or("Unpaired surrogate in an AOT property name.")?,
-        _ => String::from_utf16_lossy(&c.primitive_units(value)?),
-    };
-    c.layout.intern(&c.image, &name)
+    if let Some(NativeCell::Symbol(o)) = c.vm.native_cell(value) {
+        return Ok(o[9] as u32);
+    }
+    let units = c.primitive_units(value)?;
+    c.layout.intern_units(&c.image, &units)
 }
 
 #[derive(Default)]
-struct Description {
+pub(super) struct Description {
     value: Option<u64>,
     getter: Option<u64>,
     setter: Option<u64>,
@@ -183,26 +193,59 @@ impl Description {
         }
     }
 
-    fn define(self, c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
+    pub(super) fn define(self, c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
         self.apply(c, base, key, false)
     }
 
-    fn apply(self, c: &mut Calls<'_>, base: u64, key: u32, reflect: bool) -> Result<u64, String> {
-        let success = if reflect { enc_bool(true) } else { base };
-        let old = objects::own(c, base, key)?;
-        let previous = accessor(c, base, key);
-        let is_data = self.value.is_some() || self.mask & WRITABLE != 0;
-        let is_accessor = self.getter.is_some() || self.setter.is_some();
-        if is_data && is_accessor {
+    fn is_accessor(&self) -> bool {
+        self.getter.is_some() || self.setter.is_some()
+    }
+
+    fn is_data(&self) -> bool {
+        self.value.is_some() || self.mask & WRITABLE != 0
+    }
+
+    fn validate(&self, c: &Calls<'_>) -> Result<(), String> {
+        if self.is_data() && self.is_accessor() {
             return Err("A property descriptor cannot contain both a value or writable flag and an accessor.".into());
         }
-        let pair = if is_accessor || previous.is_some() && !is_data {
-            let [get, set] = previous.unwrap_or([UNDEF; 2]);
-            let pair = [self.getter.unwrap_or(get), self.setter.unwrap_or(set)];
-            if pair.iter().any(|&v| v != UNDEF && !c.callable(v)) {
-                return Err("A property getter or setter must be a function or undefined.".into());
+        if [self.getter, self.setter]
+            .into_iter()
+            .flatten()
+            .any(|v| v != UNDEF && !c.callable(v))
+        {
+            return Err("A property getter or setter must be a function or undefined.".into());
+        }
+        Ok(())
+    }
+
+    fn apply(self, c: &mut Calls<'_>, base: u64, key: u32, reflect: bool) -> Result<u64, String> {
+        self.validate(c)?;
+        let success = if reflect { enc_bool(true) } else { base };
+        if let Some(handle) = super::typed::view(c, base)
+            && let Some(index) = typed_index(c, key)
+        {
+            if self.is_accessor()
+                || self.mask & !self.attrs != 0
+                || c.vm.aot_typed_get(handle, index).is_none()
+            {
+                return if reflect {
+                    Ok(enc_bool(false))
+                } else {
+                    Err("Cannot define this typed array element.".into())
+                };
             }
-            Some(pair)
+            if let Some(value) = self.value {
+                let number = numbers::coerce(c, value)?;
+                c.vm.buffer_write(handle, index, number);
+            }
+            return Ok(success);
+        }
+        let old = objects::own(c, base, key)?;
+        let previous = accessor(c, base, key);
+        let pair = if self.is_accessor() || previous.is_some() && !self.is_data() {
+            let [get, set] = previous.unwrap_or([UNDEF; 2]);
+            Some([self.getter.unwrap_or(get), self.setter.unwrap_or(set)])
         } else {
             None
         };
@@ -223,12 +266,13 @@ impl Description {
                 .unwrap_or(UNDEF)
         };
         if let Some(prev) = old {
-            if before & CONFIGURABLE == 0
-                && (previous != pair
-                    || (before ^ after) & (ENUMERABLE | CONFIGURABLE) != 0
-                    || pair.is_none()
-                        && before & WRITABLE == 0
-                        && (after & WRITABLE != 0 || !c.equal(prev, value, true)))
+            if (c.is_namespace(base) && (before != after || !c.equal(prev, value, true)))
+                || before & CONFIGURABLE == 0
+                    && (previous != pair
+                        || (before ^ after) & (ENUMERABLE | CONFIGURABLE) != 0
+                        || pair.is_none()
+                            && before & WRITABLE == 0
+                            && (after & WRITABLE != 0 || !c.equal(prev, value, true)))
             {
                 if reflect {
                     return Ok(enc_bool(false));
@@ -321,6 +365,7 @@ impl Description {
             Some(
                 NativeCell::Closure(_)
                 | NativeCell::Collection(_)
+                | NativeCell::WeakCollection(_)
                 | NativeCell::Boxed(_)
                 | NativeCell::Bound(_)
                 | NativeCell::Host(..)
@@ -399,6 +444,48 @@ pub(super) fn define_field(
     .map(|_| ())
 }
 
+pub(super) fn define_native(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    value: u64,
+    attrs: u8,
+    pair: Option<[u64; 2]>,
+) -> Result<(), String> {
+    let mask = if pair.is_some() {
+        ENUMERABLE | CONFIGURABLE
+    } else {
+        DEFAULT
+    };
+    Description {
+        value: pair.is_none().then_some(value),
+        getter: pair.map(|p| p[0]),
+        setter: pair.map(|p| p[1]),
+        mask,
+        attrs: attrs & mask,
+    }
+    .define(c, base, key)
+    .map(|_| ())
+}
+
+// Canonical numeric keys that cannot address any element still bypass ordinary properties.
+pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
+    let name = c.layout.name(&c.image, key)?;
+    if name == "-0" {
+        return Some(usize::MAX);
+    }
+    let n: f64 = name.parse().ok()?;
+    let units = c.primitive_units(redjs::webapi::util::enc_f64(n)).ok()?;
+    if !name.encode_utf16().eq(units) {
+        return None;
+    }
+    Some(if n >= 0. && n.fract() == 0. {
+        n as usize
+    } else {
+        usize::MAX
+    })
+}
+
 pub(super) fn reflect_define(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
     let &[base, property, desc, ..] = args else {
         return Err("Reflect.defineProperty requires a target, a name and a descriptor.".into());
@@ -430,7 +517,7 @@ pub(super) fn define_from_descriptor(
     read_descriptor(c, desc)?.define(c, base, key)
 }
 
-fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> {
+pub(super) fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> {
     if !numbers::is_object(c, desc) {
         return Err("Expected a property descriptor object.".into());
     }
@@ -444,7 +531,11 @@ fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> 
         ("set", 0),
     ] {
         let id = c.layout.intern(&c.image, name)?;
-        if let Some(value) = objects::get(c, desc, id)? {
+        if objects::has(c, desc, id)? {
+            let value = objects::get(c, desc, id)?.unwrap_or(UNDEF);
+            if matches!(name, "get" | "set") && value != UNDEF && !c.callable(value) {
+                return Err("A property getter or setter must be a function or undefined.".into());
+            }
             match name {
                 "get" => data.getter = Some(value),
                 "set" => data.setter = Some(value),
@@ -453,6 +544,7 @@ fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> 
             }
         }
     }
+    data.validate(c)?;
     Ok(data)
 }
 
@@ -462,9 +554,43 @@ pub(super) fn get_own_property_descriptor(c: &mut Calls<'_>, args: &[u64]) -> Re
             "Object.getOwnPropertyDescriptor requires a target and a property name.".into(),
         );
     };
+    let base = super::boxed::object(c, base)?;
     let key = property_key(c, property)?;
-    if let Some(value) = objects::own(c, base, key)? {
-        return describe(c, base, key, value);
+    match own(c, base, key)? {
+        Some(desc) => descriptor(c, desc.value, desc.attrs, desc.pair),
+        None => Ok(UNDEF),
+    }
+}
+
+pub(super) struct Own {
+    pub(super) value: u64,
+    pub(super) attrs: u8,
+    pub(super) pair: Option<[u64; 2]>,
+}
+
+impl Own {
+    pub(super) fn from_trap(c: &mut Calls<'_>, value: u64) -> Result<Self, String> {
+        let desc = read_descriptor(c, value)?;
+        Ok(Self {
+            value: desc.value.unwrap_or(UNDEF),
+            attrs: desc.attrs,
+            pair: desc
+                .is_accessor()
+                .then_some([desc.getter.unwrap_or(UNDEF), desc.setter.unwrap_or(UNDEF)]),
+        })
+    }
+}
+
+pub(super) fn own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<Own>, String> {
+    if let Some(proxy) = super::proxy::of(c, base) {
+        return proxy.descriptor(c, key);
+    }
+    if let Some(value) = objects::resolved_own(c, base, key)? {
+        return Ok(Some(Own {
+            value,
+            attrs: attributes(c, base, key),
+            pair: accessor(c, base, key),
+        }));
     }
     if let Some(NativeCell::Host(_, handle)) = c.vm.native_cell(base)
         && let Some(name) = c.layout.name(&c.image, key)
@@ -475,9 +601,18 @@ pub(super) fn get_own_property_descriptor(c: &mut Calls<'_>, args: &[u64]) -> Re
             Some([get, set]) => Some([c.bindings.wrap(c.vm, get)?, c.bindings.wrap(c.vm, set)?]),
             None => None,
         };
-        return descriptor(c, value, attrs, pair);
+        return Ok(Some(Own { value, attrs, pair }));
     }
-    Ok(UNDEF)
+    Ok(None)
+}
+
+pub(super) fn property_is_enumerable(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+) -> Result<bool, String> {
+    let base = super::boxed::object(c, base)?;
+    Ok(own(c, base, key)?.is_some_and(|d| d.attrs & ENUMERABLE != 0))
 }
 
 pub(super) fn describe(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Result<u64, String> {
@@ -486,7 +621,7 @@ pub(super) fn describe(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Re
     descriptor(c, value, attrs, pair)
 }
 
-fn descriptor(
+pub(super) fn descriptor(
     c: &mut Calls<'_>,
     value: u64,
     attrs: u8,
@@ -520,6 +655,9 @@ fn descriptor(
 fn restrict(c: &mut Calls<'_>, base: u64, requested: Integrity) -> Result<(), String> {
     if !numbers::is_object(c, base) || level(c, base) >= requested {
         return Ok(());
+    }
+    if requested == Integrity::Frozen && c.is_namespace(base) {
+        return Err("Cannot freeze a module namespace with exports.".into());
     }
     if requested == Integrity::Frozen
         && super::typed::view(c, base)
@@ -608,7 +746,9 @@ pub(super) fn integrity(c: &mut Calls<'_>, id: u32, base: u64) -> Result<u64, St
         return Err("Reflect requires an object target.".into());
     }
     match id {
-        js::OBJECT_IS_EXTENSIBLE | js::REFLECT_IS_EXTENSIBLE => Ok(enc_bool(extensible(c, base))),
+        js::OBJECT_IS_EXTENSIBLE | js::REFLECT_IS_EXTENSIBLE => {
+            super::proxy::extensible(c, base).map(enc_bool)
+        }
         js::OBJECT_IS_SEALED => meets(c, base, Integrity::Sealed).map(enc_bool),
         js::OBJECT_IS_FROZEN => meets(c, base, Integrity::Frozen).map(enc_bool),
         js::OBJECT_FREEZE => freeze(c, &[base]),
@@ -805,11 +945,7 @@ unsafe extern "sysv64" fn enumerable(
     // SAFETY: the stub supplies a rooted receiver and property name.
     let c = unsafe { calls(instance) };
     let value = property_key(c, property)
-        .and_then(|key| {
-            Ok(u64::from(
-                objects::own(c, base, key)?.is_some() && attributes(c, base, key) & ENUMERABLE != 0,
-            ))
-        })
+        .and_then(|key| property_is_enumerable(c, base, key).map(u64::from))
         .unwrap_or_else(|e| c.fail(e));
     OperationResult {
         value,
@@ -892,6 +1028,159 @@ mod tests {
             let value = unsafe { m.call(f, &[]) }.unwrap_or_else(|e| panic!("{source}: {e}"));
             assert_eq!(m.text(&value).unwrap(), want, "{source}");
         });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn properties_follow_receiver_and_index_restrictions() {
+        assert_text(
+            r#"() {
+                let hit=0;
+                Object.defineProperty(Array.prototype,"x",{set(v){hit=v;}});
+                Object.defineProperty(Function.prototype,"y",{value:1,writable:false});
+                const a=[3], receiver={}, closed=Object.preventExtensions({});
+                const results=[Reflect.set(a,"x",7), hit, Object.hasOwn(a,"x"),
+                    Reflect.set(()=>1,"y",2), Reflect.set(closed,"z",9,receiver),
+                    Reflect.get(receiver,"z"), Reflect.set(a,0,8,receiver),
+                    Reflect.get(receiver,0), a[0]];
+                Object.defineProperty(a,0,{writable:false});
+                const other=[];
+                Object.setPrototypeOf(other,{set 0(v){hit=v;}});
+                other[0]=11;
+                return [...results,Reflect.set(a,0,4,receiver),Reflect.set(a,0,4),a[0],
+                    hit,Reflect.set(other,"0",13),hit,Object.hasOwn(other,0),
+                    Reflect.set(Object.freeze({"0":1}),0,2,other),other.length].join();
+            }"#,
+            "true,7,false,false,true,9,true,8,3,false,false,3,11,true,13,false,false,0",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn typed_definitions_write_through_and_reject_invalid_attributes() {
+        assert_text(
+            r#"() {
+                const a=new Uint8Array(2), b=new Uint8Array(a.buffer);
+                Object.defineProperty(a,"0",{value:7});
+                const v=b[0];
+                b[0]=9;
+                return [v,Reflect.get(a,"0"),Object.getOwnPropertyDescriptor(a,"0")?.value,
+                    Reflect.defineProperty(a,1,{value:259}),b[1],
+                    Reflect.defineProperty(a,2,{value:0}),
+                    Reflect.defineProperty(a,"-0",{value:0}),
+                    Reflect.defineProperty(a,0,{configurable:false}),
+                    Reflect.defineProperty(a,0,{writable:false}),
+                    Reflect.defineProperty(a,0,{enumerable:false}),
+                    Reflect.defineProperty(a,0,{get(){return 0;}})].join();
+            }"#,
+            "7,9,9,true,3,false,false,false,false,false,false",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn enumerable_properties_read_live_indices_and_validate_before_defining() {
+        assert_text(
+            r#"() {
+                const a=[1,2,3], out={set 0(v){a[1]=7; delete a[2];}};
+                Object.assign(out,a);
+                const t={};
+                let errors=0;
+                const invalid=1 as unknown as () => unknown;
+                try { Object.defineProperties(t,{first:{value:1},second:{get:invalid}}); } catch { errors++; }
+                try { Object.defineProperties(1,{}); } catch { errors++; }
+                const b=[1,2,3];
+                Object.defineProperty(b,"0",{enumerable:false});
+                let names="";
+                for (const k in b) { names+=k; Object.defineProperty(b,"2",{enumerable:false}); }
+                return [Reflect.get(out,1),Object.hasOwn(out,2),errors,Object.hasOwn(t,"first"),names].join();
+            }"#,
+            "7,false,2,false,1",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn primitive_keys_and_boxed_receivers_observe_hooks() {
+        assert_text(
+            r#"() {
+                const obj={}, token=Symbol("token");
+                let hint="";
+                const k={ [Symbol.toPrimitive](h:string){hint=h;return token;} } as unknown as PropertyKey;
+                Reflect.set(obj,k,4);
+                for(const n of [1.5,NaN,Infinity,1e22]) Reflect.set(obj,n,3);
+                const p={0:19}, a=[];
+                Object.setPrototypeOf(a,p);
+                return [hint,Object.hasOwn(obj,k),Reflect.get(obj,token),Object.keys(obj).join(":"),
+                    Reflect.get(a,0),a[0],0 in a,Object.hasOwn(a,0),
+                    Object.keys("ab").join(""),Object.values("ab").join(""),
+                    Object.getOwnPropertyNames("ab").join(""),Object.prototype.propertyIsEnumerable.call("ab",0)].join();
+            }"#,
+            "string,true,4,1.5:NaN:Infinity:1e+22,19,19,true,false,01,ab,01length,true",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn primitives_are_not_prototypes_or_in_targets() {
+        assert_text(
+            r#"() {
+                class C { #x=1; static has(o:object) {return #x in o;} }
+                let errors=0;
+                for(const v of [1n,Symbol(),true,1,"text"]) {
+                    const o=v as unknown as object;
+                    try { Object.create(o); } catch { errors++; }
+                    try { const k="nothing" in o; if (k) errors--; } catch { errors++; }
+                    try { C.has(o); } catch { errors++; }
+                }
+                return String(errors);
+            }"#,
+            "15",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn object_tags_and_weak_collection_members() {
+        assert_text(
+            r#"() {
+                const weak=new WeakMap(), set=new WeakSet(), map=new Map();
+                Reflect.set(weak,"a",1);
+                const show=Object.prototype.toString;
+                const name=show.call(map);
+                Object.defineProperty(map,Symbol.toStringTag,{value:0});
+                Object.defineProperty(Number.prototype,Symbol.toStringTag,{get(){return "Custom";}});
+                Object.defineProperty(Boolean.prototype,Symbol.toStringTag,{value:"Bit"});
+                return [Object.keys(weak).join(),Object.keys(set).length,name,show.call(weak),
+                    show.call(set),show.call(map),show.call(1),show.call(false)].join();
+            }"#,
+            "a,0,[object Map],[object WeakMap],[object WeakSet],[object Object],[object Custom],[object Bit]",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn proxies_forward_descriptors_and_validate_inner_traps() {
+        assert_text(
+            r#"() {
+                const target=Object.freeze({x:1});
+                let checks=0, errors=0;
+                const inner=new Proxy(target,{getOwnPropertyDescriptor(t,k) {
+                    checks++; return Reflect.getOwnPropertyDescriptor(t,k);
+                }});
+                const outer=new Proxy(inner,{get(){return 2;},has(){return false;},set(){return true;}});
+                const own=Object.hasOwn(outer,"x");
+                try { Reflect.get(outer,"x"); } catch { errors++; }
+                try { Reflect.has(outer,"x"); } catch { errors++; }
+                try { Reflect.set(outer,"x",2); } catch { errors++; }
+                const box=new Proxy(Object("a"),{});
+                const rev=Proxy.revocable({},{}); rev.revoke();
+                try { Object.getPrototypeOf(rev.proxy); } catch { errors++; }
+                try { Reflect.getPrototypeOf(rev.proxy); } catch { errors++; }
+                return [own,checks,errors,Object.hasOwn(box,0)].join();
+            }"#,
+            "true,4,5,true",
+        );
     }
 
     #[test]

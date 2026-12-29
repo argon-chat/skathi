@@ -154,7 +154,7 @@ fn parse_int(text: &str, radix: i32) -> f64 {
     }
 }
 
-fn parse_number(text: &str) -> f64 {
+pub(crate) fn parse_number(text: &str) -> f64 {
     let text = text.trim_matches(space);
     match text.as_bytes() {
         [] => 0.,
@@ -200,11 +200,12 @@ pub(super) fn intrinsic(c: &mut Calls<'_>, id: u32, args: &[u64]) -> Result<u64,
         }
         return Ok(enc_f64(number(c, value)?));
     }
+    let value = primitive(c, value, "string")?;
     let text = String::from_utf16_lossy(&c.primitive_units(value)?);
     let parsed = match id {
         js::PARSE_FLOAT => decimal(text.trim_start_matches(space), false),
         js::PARSE_INT => {
-            let radix = number(c, args.get(1).copied().unwrap_or(UNDEF))?;
+            let radix = coerce(c, args.get(1).copied().unwrap_or(UNDEF))?;
             parse_int(&text, int32(radix) as i32)
         }
         _ => return Err("Unknown AOT number method.".into()),

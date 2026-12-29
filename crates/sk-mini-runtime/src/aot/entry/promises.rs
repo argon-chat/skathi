@@ -3,7 +3,8 @@ use super::{
 };
 use crate::aot::abi::js;
 use crate::aot::abi::op;
-use crate::engine::V;
+use crate::engine::{U, V};
+use redjs::webapi::util::{enc_i32, NULL};
 
 struct Promise;
 
@@ -62,17 +63,228 @@ fn values(c: &mut Calls<'_>, items: &[u64]) -> Result<V, String> {
 }
 
 pub(super) fn aggregate(c: &mut Calls<'_>, name: &str, source: u64) -> Result<V, String> {
-    let items = match super::arrays::iterable(c, source) {
-        Ok(items) => items,
+    let list = match super::arrays::iterable(c, source).and_then(|items| values(c, &items)) {
+        Ok(list) => list,
         Err(e) => {
             let p = c.vm.promise_new();
-            let error = c.vm.promise_error("TypeError", &e);
+            let error = rejection(c, &e)?;
             c.vm.promise_settle(p, true, error);
             return Ok(p);
         }
     };
-    let list = values(c, &items)?;
     Ok(c.vm.aggregate(name, list))
+}
+
+fn rejection(c: &mut Calls<'_>, error: &str) -> Result<V, String> {
+    let reason = match super::errors::take_exception(c) {
+        Ok(value) => value,
+        Err(_) => super::errors::make(c, crate::aot::abi::builtin::TypeError.id, error)?,
+    };
+    c.vm.host_value(reason)
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Iterator {
+        object: V,
+        next: V,
+        asynchronous: bool,
+    },
+    ArrayLike {
+        object: V,
+        length: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Step,
+    Value,
+    Mapped,
+    Closing(V),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AsyncArray {
+    source: Source,
+    mapper: V,
+    this: V,
+    list: V,
+    phase: Phase,
+}
+
+impl AsyncArray {
+    pub(crate) fn trace(&self, roots: &mut Vec<V>) {
+        roots.extend([self.mapper, self.this, self.list]);
+        match self.source {
+            Source::Iterator { object, next, .. } => roots.extend([object, next]),
+            Source::ArrayLike { object, .. } => roots.push(object),
+        }
+        if let Phase::Closing(reason) = self.phase {
+            roots.push(reason);
+        }
+    }
+
+    fn wait(self, c: &mut Calls<'_>, target: V, bits: u64, phase: Phase) -> Result<(), String> {
+        let item = input(c, bits)?;
+        c.vm.await_array_item(target, item, Self { phase, ..self });
+        Ok(())
+    }
+
+    fn finish(self, c: &mut Calls<'_>, target: V) -> Result<(), String> {
+        let result = wrap_list(c, self.list)?;
+        c.vm.promise_settle(target, false, result);
+        Ok(())
+    }
+
+    fn advance(self, c: &mut Calls<'_>, target: V) -> Result<(), String> {
+        let value = match self.source {
+            Source::Iterator {
+                object,
+                next,
+                asynchronous,
+            } => {
+                let object = c.bindings.wrap(c.vm, object)?;
+                let next = c.bindings.wrap(c.vm, next)?;
+                if asynchronous {
+                    let step = c.host_call(next, object, &[])?;
+                    return self.wait(c, target, step, Phase::Step);
+                }
+                let iterator = super::arrays::ProtocolIterator { object, next };
+                let Some(item) = iterator.step(c)? else {
+                    return self.finish(c, target);
+                };
+                item
+            }
+            Source::ArrayLike { object, length } => {
+                let index = c.vm.items(self.list).unwrap().len();
+                if index == length {
+                    return self.finish(c, target);
+                }
+                let object = c.bindings.wrap(c.vm, object)?;
+                super::arrays::access::element(c, object, index, false)?
+            }
+        };
+        self.wait(c, target, value, Phase::Value)
+    }
+
+    fn accept(self, c: &mut Calls<'_>, target: V, value: V) -> Result<(), String> {
+        if matches!(self.phase, Phase::Step) {
+            let record = c.bindings.wrap(c.vm, value)?;
+            if !super::numbers::is_object(c, record) {
+                return Err("Iterator.next must return an object.".into());
+            }
+            let done = c.layout.intern(&c.image, "done")?;
+            if super::objects::get(c, record, done)?.is_some_and(|v| c.truthy(v)) {
+                return self.finish(c, target);
+            }
+            let key = c.layout.intern(&c.image, "value")?;
+            let item = super::objects::get(c, record, key)?.unwrap_or(UNDEF);
+            return self.wait(c, target, item, Phase::Value);
+        }
+        let index = c.vm.items(self.list).unwrap().len();
+        if index >= 1_000_000 {
+            return Err("Array.fromAsync exceeds the mini array budget.".into());
+        }
+        if matches!(self.phase, Phase::Value) && self.mapper != U {
+            let mapper = c.bindings.wrap(c.vm, self.mapper)?;
+            let this = c.bindings.wrap(c.vm, self.this)?;
+            let item = c.bindings.wrap(c.vm, value)?;
+            let mapped = c.host_call(mapper, this, &[item, enc_i32(index as i32)])?;
+            return self.wait(c, target, mapped, Phase::Mapped);
+        }
+        c.vm.mutate_items(self.list, |v| v.push(value));
+        self.advance(c, target)
+    }
+
+    fn close(self, c: &mut Calls<'_>, target: V, reason: V) -> Result<bool, String> {
+        if let Source::Iterator {
+            object,
+            asynchronous,
+            ..
+        } = self.source
+        {
+            let iterator = c.bindings.wrap(c.vm, object)?;
+            let key = c.layout.intern(&c.image, "return")?;
+            if let Some(method) = super::objects::get(c, iterator, key)?
+                && !matches!(method, UNDEF | NULL)
+            {
+                let record = c.host_call(method, iterator, &[])?;
+                if asynchronous {
+                    self.wait(c, target, record, Phase::Closing(reason))?;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn resume(
+        self,
+        vm: &mut crate::Vm,
+        target: V,
+        result: Result<V, V>,
+    ) -> Result<(), String> {
+        super::callbacks::with_frame(vm, |c| {
+            let reason = match (self.phase, result) {
+                (Phase::Closing(reason), _) => {
+                    c.vm.promise_settle(target, true, reason);
+                    return Ok(());
+                }
+                (_, Err(reason)) => reason,
+                (_, Ok(value)) => match self.accept(c, target, value) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => rejection(c, &error)?,
+                },
+            };
+            if !matches!(self.phase, Phase::Step) {
+                match self.close(c, target, reason) {
+                    Ok(true) => return Ok(()),
+                    Err(_) => {
+                        let _ = super::errors::take_exception(c);
+                    }
+                    Ok(false) => {}
+                }
+            }
+            c.vm.promise_settle(target, true, reason);
+            Ok(())
+        })
+    }
+}
+
+fn async_source(c: &mut Calls<'_>, source: u64) -> Result<Source, String> {
+    if matches!(source, UNDEF | NULL) {
+        return Err("Array.fromAsync requires an iterable or array-like value.".into());
+    }
+    let symbol = c.bindings.intrinsics[&js::SYMBOL_ASYNC_ITERATOR].bits;
+    let key = super::descriptors::property_key(c, symbol)?;
+    let method = match super::objects::get(c, source, key)? {
+        Some(method) => method,
+        None => match c.vm.native_cell(source) {
+            Some(&NativeCell::Host(_, handle)) => {
+                let method = c.vm.host_property(Some(handle), "\0s2")?.unwrap_or(U);
+                c.bindings.wrap(c.vm, method)?
+            }
+            _ => UNDEF,
+        },
+    };
+    let asynchronous = !matches!(method, UNDEF | NULL);
+    let iterator = if asynchronous {
+        let iterator = c.host_call(method, source, &[])?;
+        super::arrays::ProtocolIterator::direct(c, iterator)?
+    } else if let Some(iterator) = super::arrays::ProtocolIterator::open(c, source)? {
+        iterator
+    } else {
+        return Ok(Source::ArrayLike {
+            object: c.vm.host_value(source)?,
+            length: super::arrays::access::length(c, source)?,
+        });
+    };
+    Ok(Source::Iterator {
+        object: c.vm.host_value(iterator.object)?,
+        next: c.vm.host_value(iterator.next)?,
+        asynchronous,
+    })
 }
 
 pub(super) fn from_async(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
@@ -84,31 +296,34 @@ pub(super) fn from_async(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String>
         if mapper != UNDEF && !c.callable(mapper) {
             return Err("Array.fromAsync requires a callable mapper.".into());
         }
-        let array = super::arrays::from(c, &[source])?;
-        let items = super::arrays::iterable(c, array)?;
-        let list = values(c, &items)?;
-        let mapper = c.vm.host_value(mapper)?;
-        let this = c.vm.host_value(this)?;
-        c.vm.start_async_array(p, list, mapper, this);
-        Ok(())
+        AsyncArray {
+            source: async_source(c, source)?,
+            mapper: c.vm.host_value(mapper)?,
+            this: c.vm.host_value(this)?,
+            list: c.vm.array(Vec::new()),
+            phase: Phase::Value,
+        }
+        .advance(c, p)
     })();
     if let Err(e) = result {
-        let error = c.vm.promise_error("TypeError", &e);
+        let error = rejection(c, &e)?;
         c.vm.promise_settle(p, true, error);
     }
     c.bindings.wrap(c.vm, p)
 }
 
 pub(crate) fn array_result(vm: &mut crate::Vm, list: V) -> Result<V, String> {
-    super::callbacks::with_frame(vm, |c| {
-        let values = c.vm.items(list).ok_or("Missing promise results.")?.clone();
-        let bits = values
-            .into_iter()
-            .map(|v| c.bindings.wrap(c.vm, v))
-            .collect::<Result<Vec<_>, _>>()?;
-        let array = super::arrays::of(c, &bits)?;
-        c.vm.host_value(array)
-    })
+    super::callbacks::with_frame(vm, |c| wrap_list(c, list))
+}
+
+fn wrap_list(c: &mut Calls<'_>, list: V) -> Result<V, String> {
+    let values = c.vm.items(list).ok_or("Missing promise results.")?.clone();
+    let bits = values
+        .into_iter()
+        .map(|v| c.bindings.wrap(c.vm, v))
+        .collect::<Result<Vec<_>, _>>()?;
+    let array = super::arrays::of(c, &bits)?;
+    c.vm.host_value(array)
 }
 
 unsafe extern "sysv64" fn all(
@@ -423,10 +638,134 @@ unsafe extern "sysv64" fn start<const VALUE: bool>(p: InstancePtr, value: u64, c
 mod tests {
     use super::*;
     use crate::aot::{
-        entry::{callbacks, tests::fixture},
-        Value,
+        entry::{
+            callbacks,
+            tests::{compile, fixture},
+            Instance,
+        },
+        Image, Value,
     };
-    use redjs::webapi::util::enc_i32;
+
+    fn checkpoint(source: &str, expected: &[(&str, f64)]) {
+        let bytes = compile(source);
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the module and its microtasks run while the owner remains pinned.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            m.collect(true);
+            redjs::web::checkpoint(g);
+        }
+        m.after_wave();
+        for &(name, value) in expected {
+            assert_eq!(
+                m.global(name).and_then(|v| v.as_number()),
+                Some(value),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn from_async_awaits_each_step_value_and_mapper_in_order() {
+        checkpoint(
+            r#"
+            let index = 0;
+            let mapped = 0;
+            const source = {
+                [Symbol.iterator]() { throw 1; },
+                [Symbol.asyncIterator]() {
+                    return { next() {
+                        if (mapped !== index) throw 2;
+                        if (index === 2) return Promise.resolve({done: true});
+                        return Promise.resolve({ done: false, value: Promise.resolve(++index) });
+                    }};
+                }
+            };
+            Array.fromAsync(source, (n, i) => Promise.resolve(Number(n)).then(v => {
+                ++mapped;
+                return v + i;
+            })).then(a => { globalThis.answer = a[0] * 10 + a[1]; },
+                e => { globalThis.answer = e; });
+        "#,
+            &[("answer", 13.)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn from_async_consumes_generators_and_closes_on_mapper_failure() {
+        checkpoint(
+            r#"
+            const marker = {};
+            const source = { async *[Symbol.asyncIterator]() { yield 1; } };
+            Array.fromAsync(source).then(v => { globalThis.generator = v[0]; });
+            let closed = 0;
+            const iterator = { [Symbol.asyncIterator]() {
+                return {
+                    next() { return Promise.resolve({done: false, value: 1}); },
+                    return() { return Promise.resolve(2).then(n => { closed = n; return {done: true, value: n}; }); }
+                };
+            }};
+            Array.fromAsync(iterator, () => Promise.reject(marker))
+                .catch(reason => { globalThis.closed = reason === marker ? closed : 0; });
+        "#,
+            &[("generator", 1.), ("closed", 2.)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn from_async_reads_sync_iterators_and_array_like_values_lazily() {
+        checkpoint(
+            r#"
+            const a = [Promise.resolve(2), 3];
+            const b = { length: 2, 0: 2, 1: 3 };
+            Array.fromAsync(a, n => { a[1] = 4; return n; })
+                .then(v => { globalThis.first = v[0] * 10 + v[1]; });
+            Array.fromAsync(b, n => { b[1] = 5; return n; })
+                .then(v => { globalThis.second = v[0] * 10 + v[1]; });
+        "#,
+            &[("first", 24.), ("second", 25.)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn promises_preserve_thenables_error_brands_and_rejection_identity() {
+        checkpoint(
+            r#"
+            const marker = {};
+            const source = { [Symbol.iterator]() { return { next() { throw marker; } }; } };
+            Promise.all(source).catch(e => { globalThis.first = e === marker ? 1 : 0; });
+            Array.fromAsync(source).catch(e => { globalThis.second = e === marker ? 1 : 0; });
+            Promise.resolve({ then(resolve) { resolve(42); } }).then(x => { globalThis.third = x; });
+            Promise.any([]).catch(e => {
+                globalThis.fourth = e instanceof AggregateError && e.errors.length === 0 ? 1 : 0;
+            });
+            Promise.race(null as unknown as []).catch(e => { globalThis.fifth = e instanceof TypeError ? 1 : 0; });
+            const boxed = new Number(5);
+            Promise.resolve(boxed).then(v => { globalThis.sixth = v === boxed ? 1 : 0; });
+            Promise.resolve(7n).then(v => { globalThis.seventh = v === 7n ? 1 : 0; });
+            Promise.resolve({ get then() { throw marker; } })
+                .catch(e => { globalThis.eighth = e === marker ? 1 : 0; });
+            Promise.resolve("\ud800").then(v => { globalThis.ninth = v.charCodeAt(0); });
+        "#,
+            &[
+                ("first", 1.),
+                ("second", 1.),
+                ("third", 42.),
+                ("fourth", 1.),
+                ("fifth", 1.),
+                ("sixth", 1.),
+                ("seventh", 1.),
+                ("eighth", 1.),
+                ("ninth", 0xd800 as f64),
+            ],
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]

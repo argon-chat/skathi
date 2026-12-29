@@ -3,7 +3,6 @@ use super::{
     ENTRY_COUNT, UNDEF,
 };
 use crate::aot::abi::{js, op, ty};
-use crate::aot::weak::WeakKind;
 use redjs::webapi::util::{dec_f64, FALSE, NULL, TRUE};
 
 pub(super) const FUNCTION_PROTOTYPE: u32 = js::FUNCTION_PROTOTYPE;
@@ -50,6 +49,8 @@ impl Instance<'_> {
         self.bind_errors()?;
         let base = self.bindings.intrinsics[&OBJECT_PROTOTYPE].bits;
         self.vm.native_cells.prototypes.insert(base, NULL);
+        // A zero RealmWords::objectPrototype would match the empty prototype slot of shared structures.
+        self.layout.words[self.layout.base + 0x1cf8 / 8] = base;
         let mut empty = crate::aot::cell::Words::new(8);
         empty[0] = Header::enumerator().bits();
         let enumerator = self.vm.alloc_native(NativeCell::Object(empty))?;
@@ -58,6 +59,7 @@ impl Instance<'_> {
         self.bind_array_iterators()?;
         self.bind_string_iterators()?;
         self.bind_collection_iterators()?;
+        self.bind_collection_tags()?;
         self.bind_generators()?;
         self.bind_typed()?;
 
@@ -68,16 +70,43 @@ impl Instance<'_> {
         }
         Ok(())
     }
+
+    fn bind_collection_tags(&mut self) -> Result<(), String> {
+        let Some(NativeCell::Symbol(words)) = self
+            .vm
+            .native_cell(self.bindings.intrinsics[&js::SYMBOL_TO_STRING_TAG].bits)
+        else {
+            return Err("Missing Symbol.toStringTag.".into());
+        };
+        let key = words[9] as u32;
+        for (prototype, tag) in [
+            (js::MAP_PROTOTYPE, "Map"),
+            (js::SET_PROTOTYPE, "Set"),
+            (WEAK_MAP_PROTOTYPE, "WeakMap"),
+            (WEAK_SET_PROTOTYPE, "WeakSet"),
+        ] {
+            let base = self.bindings.intrinsics[&prototype].bits;
+            let value = self.string(tag)?;
+            let registry = &mut self.vm.native_cells;
+            registry
+                .members
+                .entry(base)
+                .or_default()
+                .insert(key, value.bits);
+            registry.added_keys.entry(base).or_default().push(key);
+            registry
+                .descriptors
+                .entry(base)
+                .or_default()
+                .insert(key, super::descriptors::CONFIGURABLE);
+        }
+        Ok(())
+    }
 }
 
 impl Calls<'_> {
     pub(super) fn new_object(&mut self, proto: u64) -> Result<u64, String> {
-        if proto != NULL
-            && matches!(
-                self.vm.native_cell(proto),
-                None | Some(NativeCell::String(_))
-            )
-        {
+        if proto != NULL && !super::numbers::is_object(self, proto) {
             return Err("Object.create requires an object or null prototype.".into());
         }
         let words = self.layout.object(None, vec![], &[])?;
@@ -139,16 +168,17 @@ impl Calls<'_> {
         let tag = match receiver {
             UNDEF => "Undefined",
             NULL => "Null",
-            TRUE | FALSE => "Boolean",
-            _ if dec_f64(receiver).is_some() => "Number",
             _ => {
+                let receiver = super::boxed::object(self, receiver)?;
                 let symbol = self.bindings.intrinsics[&js::SYMBOL_TO_STRING_TAG].bits;
                 let key = super::descriptors::property_key(self, symbol)?;
                 if let Some(value) = super::objects::get(self, receiver, key)?
                     && let Some(NativeCell::String(text)) = self.vm.native_cell(value)
                 {
-                    let label = format!("[object {}]", text.to_string_lossy());
-                    return Ok(self.vm.alloc_native(NativeCell::string(&label))?.bits);
+                    let mut label = "[object ".encode_utf16().collect::<Vec<_>>();
+                    label.extend((0..text.len() as usize).map(|i| text.unit(i).unwrap()));
+                    label.push(u16::from(b']'));
+                    return super::strings::emit(self, label);
                 }
                 let mut value = receiver;
                 while let Some(p) = super::proxy::of(self, value) {
@@ -156,14 +186,7 @@ impl Calls<'_> {
                 }
                 match self.vm.native_cell(value) {
                     Some(NativeCell::Array(_)) => "Array",
-                    Some(NativeCell::String(_)) => "String",
-                    Some(NativeCell::BigInt(_)) => "BigInt",
                     Some(NativeCell::Boxed(o)) => super::boxed::tag(self, o[2]),
-                    Some(NativeCell::Symbol(_)) => "Symbol",
-                    Some(NativeCell::Collection(o)) if Header::kind(o[0]) == ty::JS_MAP => "Map",
-                    Some(NativeCell::Collection(_)) => "Set",
-                    Some(NativeCell::WeakCollection(w)) if w.kind == WeakKind::Map => "WeakMap",
-                    Some(NativeCell::WeakCollection(_)) => "WeakSet",
                     Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::REG_EXP_OBJECT => {
                         "RegExp"
                     }

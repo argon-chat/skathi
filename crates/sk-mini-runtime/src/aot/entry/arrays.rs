@@ -1,5 +1,6 @@
 use super::{
-    operations::calls, Array, Calls, Header, NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT,
+    numbers, objects, operations::calls, typed, Array, Calls, Header, NativeCell, OperationResult,
+    RuntimeTable, ENTRY_COUNT,
 };
 use crate::aot::abi::{js, op, ty};
 use crate::aot::array::Kind;
@@ -155,103 +156,41 @@ pub(super) fn constructor(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String
     make(c, a)
 }
 
-fn character(s: &crate::aot::string::FlatString, cursor: &mut usize) -> Option<NativeCell> {
-    let first = s.unit(*cursor)?;
-    let second = s
-        .unit(*cursor + 1)
-        .filter(|u| (0xd800..=0xdbff).contains(&first) && (0xdc00..=0xdfff).contains(u));
-    *cursor += 1 + usize::from(second.is_some());
-    Some(NativeCell::String(
-        crate::aot::string::FlatString::from_utf16(
-            Header::string(),
-            std::iter::once(first).chain(second),
-        ),
-    ))
-}
-
 pub(super) fn from(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
-    let mut source = args.first().copied().unwrap_or(UNDEF);
+    let source = args.first().copied().unwrap_or(UNDEF);
     let callback = args.get(1).copied().unwrap_or(UNDEF);
     let this = args.get(2).copied().unwrap_or(UNDEF);
     if callback != UNDEF && !c.callable(callback) {
         return Err("Array.from requires a callable mapper.".into());
     }
-    let protocol_iter = iterator::ProtocolIterator::open(c, source)?;
-    let length = match c.vm.native_cell(source) {
-        _ if protocol_iter.is_some() => None,
-        Some(NativeCell::Array(_) | NativeCell::String(_)) => None,
-        Some(NativeCell::Collection(o)) => {
-            let id = if Header::kind(o[0]) == ty::JS_MAP {
-                js::MAP_PROTO_SYMBOL_ITERATOR
-            } else {
-                js::SET_PROTO_SYMBOL_ITERATOR
-            };
-            source = super::collections::iterator_call(c, id, source)?;
-            None
-        }
-        Some(cell) if iterator::is_iterator(cell) => None,
-        Some(_) => {
-            let key = c.layout.intern(&c.image, "length")?;
-            let len = super::objects::get(c, source, key)?
-                .ok_or("Array.from needs an array, string or array-like object.")?;
-            Some(position(len)?.max(0) as usize)
-        }
-        None => return Err("Array.from needs an array, string or array-like object.".into()),
+    let iter = ProtocolIterator::open(c, source)?;
+    let length = if iter.is_none() {
+        access::length(c, source)?
+    } else {
+        usize::MAX
     };
     let mut values = Vec::new();
-    let mut cursor = 0;
-    loop {
-        let value = match c.vm.native_cell(source) {
-            _ if let Some(iter) = &protocol_iter => {
-                let Some(value) = iter.step(c)? else {
-                    break;
-                };
-                value
-            }
-            Some(NativeCell::Array(a)) => {
-                let Some(v) = a.elements().nth(cursor) else {
-                    break;
-                };
-                cursor += 1;
-                if v == 0 {
-                    UNDEF
-                } else {
-                    v
-                }
-            }
-            Some(NativeCell::String(s)) => {
-                let Some(ch) = character(s, &mut cursor) else {
-                    break;
-                };
-                c.vm.alloc_native(ch)?.bits
-            }
-            Some(cell) if iterator::is_iterator(cell) => {
-                let Some(value) = iterator::step(c, source)? else {
-                    break;
-                };
-                value
-            }
-            _ => {
-                if cursor >= length.unwrap_or_default() {
-                    break;
-                }
-                let name = cursor.to_string();
-                cursor += 1;
-                let key = c.layout.intern(&c.image, &name)?;
-                super::objects::get(c, source, key)?.unwrap_or(UNDEF)
-            }
-        };
-        if values.len() >= 1_000_000 {
-            return Err("Array.from exceeds the mini array budget.".into());
-        }
-        let inputs = [value, enc_i32(values.len() as i32)];
-        values.push(if callback == UNDEF {
+    for i in 0..length {
+        let value = if let Some(iter) = &iter {
+            let Some(value) = iter.step(c)? else {
+                break;
+            };
             value
-        } else if matches!(c.vm.native_cell(callback), Some(NativeCell::Closure(_))) {
-            c.invoke_callback(callback, this, &inputs)?
         } else {
-            c.host_call(callback, this, &inputs)?
-        });
+            access::element(c, source, i, false)?
+        };
+        let mapped = if i >= 1_000_000 {
+            Err("Array.from exceeds the mini array budget.".into())
+        } else if callback == UNDEF {
+            Ok(value)
+        } else {
+            c.host_call(callback, this, &[value, enc_i32(i as i32)])
+        };
+        values.push(mapped.inspect_err(|_| {
+            if let Some(iter) = &iter {
+                iter.close_after_error(c);
+            }
+        })?);
     }
     make(c, Array::new(&values)?)
 }
@@ -296,15 +235,21 @@ pub(super) fn method(
         | js::ARRAY_PROTO_MAP
         | js::ARRAY_PROTO_REDUCE
         | js::ARRAY_PROTO_REDUCE_RIGHT
-        | js::ARRAY_PROTO_SOME => iterate(c, id, receiver, args),
+        | js::ARRAY_PROTO_SOME => iterate(c, id, receiver, args, None),
         js::ARRAY_PROTO_FILL => {
             let len = access::length(c, receiver)?;
-            let start = bound(len as i64, position(arg(1))?);
+            let start = bound(len as i64, position(c, arg(1))?);
             let end = if arg(2) == UNDEF {
                 len
             } else {
-                bound(len as i64, position(arg(2))?)
+                bound(len as i64, position(c, arg(2))?)
             };
+            if !matches!(c.vm.native_cell(receiver), Some(NativeCell::Array(_))) {
+                for i in start..end {
+                    reorder::store(c, receiver, i, arg(0))?;
+                }
+                return Ok(receiver);
+            }
             mutate(c, receiver, |a| {
                 for i in start..end {
                     a.put(i, arg(0))?;
@@ -317,29 +262,29 @@ pub(super) fn method(
         }
         js::ARRAY_PROTO_POP => take(c, receiver, true),
         js::ARRAY_PROTO_PUSH => append(c, receiver, args),
-        js::ARRAY_PROTO_REVERSE => mutate(c, receiver, |a| {
-            a.reverse()?;
-            Ok(receiver)
-        }),
+        js::ARRAY_PROTO_REVERSE => reverse(c, receiver),
         js::ARRAY_PROTO_SHIFT => take(c, receiver, false),
         js::ARRAY_PROTO_SLICE => {
-            let from = position(args.first().copied().unwrap_or(UNDEF))?;
+            let len = access::length(c, receiver)? as i64;
+            let from = position(c, arg(0))?;
             let to = match args.get(1) {
                 None | Some(&UNDEF) => i64::MAX,
-                Some(&v) => position(v)?,
+                Some(&v) => position(c, v)?,
             };
-            slice(c, receiver, from, to)
+            slice_range(c, receiver, bound(len, from), bound(len, to))
         }
         js::ARRAY_PROTO_SPLICE => {
-            let start = position(arg(0))?;
+            let len = access::length(c, receiver)?;
+            let start = position(c, arg(0))?;
             let delete = match args.len() {
                 0 => 0,
                 1 => i64::MAX,
-                _ => position(arg(1))?,
+                _ => position(c, arg(1))?,
             };
             splice(
                 c,
                 receiver,
+                len,
                 start,
                 delete,
                 args.get(2..).unwrap_or_default(),
@@ -364,8 +309,15 @@ fn search(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64
     let needle = args.first().copied().unwrap_or(UNDEF);
     let reverse = id == js::ARRAY_PROTO_LAST_INDEX_OF;
     let includes = id == js::ARRAY_PROTO_INCLUDES;
+    if len == 0 {
+        return Ok(if includes {
+            enc_bool(false)
+        } else {
+            enc_i32(-1)
+        });
+    }
     let offset = match args.get(1) {
-        Some(&v) => position(v)?,
+        Some(&v) => position(c, v)?,
         None if reverse => len - 1,
         None => 0,
     };
@@ -398,7 +350,13 @@ fn search(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64
     })
 }
 
-fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
+pub(super) fn iterate(
+    c: &mut Calls<'_>,
+    id: u32,
+    receiver: u64,
+    args: &[u64],
+    typed_kind: Option<u32>,
+) -> Result<u64, String> {
     let len = access::length(c, receiver)?;
     let callback = args
         .first()
@@ -417,10 +375,17 @@ fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u6
     } else {
         accumulator.unwrap_or(UNDEF)
     };
-    if matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
+    if typed_kind.is_none() && matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
         access::species(c, receiver)?;
     }
-    let mut output = if id == js::ARRAY_PROTO_MAP {
+    let mapped = if id == js::ARRAY_PROTO_MAP
+        && let Some(kind) = typed_kind
+    {
+        Some(typed::output(c, kind, len)?)
+    } else {
+        None
+    };
+    let mut output = if id == js::ARRAY_PROTO_MAP && mapped.is_none() {
         vec![0; len]
     } else {
         vec![]
@@ -432,13 +397,14 @@ fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u6
             c,
             receiver,
             i,
-            !matches!(
-                id,
-                js::ARRAY_PROTO_FIND
-                    | js::ARRAY_PROTO_FIND_INDEX
-                    | js::ARRAY_PROTO_FIND_LAST
-                    | js::ARRAY_PROTO_FIND_LAST_INDEX
-            ),
+            typed_kind.is_none()
+                && !matches!(
+                    id,
+                    js::ARRAY_PROTO_FIND
+                        | js::ARRAY_PROTO_FIND_INDEX
+                        | js::ARRAY_PROTO_FIND_LAST
+                        | js::ARRAY_PROTO_FIND_LAST_INDEX
+                ),
         )?;
         if value == 0 {
             continue;
@@ -459,12 +425,19 @@ fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u6
             js::ARRAY_PROTO_EVERY if !c.truthy(result) => return Ok(enc_bool(false)),
             js::ARRAY_PROTO_FILTER if c.truthy(result) => output.push(value),
             js::ARRAY_PROTO_FIND | js::ARRAY_PROTO_FIND_LAST if c.truthy(result) => {
-                return Ok(value)
+                return Ok(value);
             }
             js::ARRAY_PROTO_FIND_INDEX | js::ARRAY_PROTO_FIND_LAST_INDEX if c.truthy(result) => {
-                return Ok(index)
+                return Ok(index);
             }
-            js::ARRAY_PROTO_MAP => output[i] = result,
+            js::ARRAY_PROTO_MAP => {
+                if let Some((_, handle)) = mapped {
+                    let value = numbers::coerce(c, result)?;
+                    c.vm.buffer_write(handle, i, value);
+                } else {
+                    output[i] = result;
+                }
+            }
             js::ARRAY_PROTO_REDUCE | js::ARRAY_PROTO_REDUCE_RIGHT => accumulator = Some(result),
             js::ARRAY_PROTO_SOME if c.truthy(result) => return Ok(enc_bool(true)),
             _ => {}
@@ -472,7 +445,11 @@ fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u6
     }
     match id {
         js::ARRAY_PROTO_EVERY | js::ARRAY_PROTO_SOME => Ok(enc_bool(id == js::ARRAY_PROTO_EVERY)),
-        js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP => make(c, Array::new(&output)?),
+        js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP => match (mapped, typed_kind) {
+            (Some((bits, _)), _) => Ok(bits),
+            (_, Some(kind)) => typed::from_values(c, kind, &output),
+            _ => make(c, Array::new(&output)?),
+        },
         js::ARRAY_PROTO_FIND_INDEX | js::ARRAY_PROTO_FIND_LAST_INDEX => Ok(enc_i32(-1)),
         js::ARRAY_PROTO_REDUCE | js::ARRAY_PROTO_REDUCE_RIGHT => accumulator
             .ok_or_else(|| "Cannot reduce an empty array without an initial value.".into()),
@@ -480,43 +457,92 @@ fn iterate(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u6
     }
 }
 
+fn replace(
+    c: &mut Calls<'_>,
+    base: u64,
+    len: usize,
+    at: usize,
+    count: usize,
+    values: &[u64],
+) -> Result<u64, String> {
+    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(a)) if a.len() == len) {
+        return mutate(c, base, |a| {
+            a.replace(at, count, values)?;
+            Ok(enc_i32(a.len() as i32))
+        });
+    }
+    let new_len = len - count + values.len();
+    if new_len > 1_000_000 {
+        return Err("Array-like receiver exceeds the mini array budget.".into());
+    }
+    if values.len() < count {
+        for i in at + count..len {
+            let item = access::element(c, base, i, true)?;
+            reorder::store(c, base, i - count + values.len(), item)?;
+        }
+        for i in (new_len..len).rev() {
+            reorder::store(c, base, i, 0)?;
+        }
+    } else if values.len() > count {
+        for i in (at + count..len).rev() {
+            let item = access::element(c, base, i, true)?;
+            reorder::store(c, base, i - count + values.len(), item)?;
+        }
+    }
+    for (i, &item) in values.iter().enumerate() {
+        reorder::store(c, base, at + i, item)?;
+    }
+    let key = c.layout.intern(&c.image, "length")?;
+    let result = enc_i32(new_len as i32);
+    objects::put(c, base, key, result)?;
+    Ok(result)
+}
+
 fn append(c: &mut Calls<'_>, address: u64, values: &[u64]) -> Result<u64, String> {
-    mutate(c, address, |a| {
-        a.replace(a.len(), 0, values)?;
-        Ok(enc_i32(a.len() as i32))
-    })
+    let len = access::length(c, address)?;
+    replace(c, address, len, len, 0, values)
 }
 
 fn prepend(c: &mut Calls<'_>, address: u64, values: &[u64]) -> Result<u64, String> {
-    mutate(c, address, |a| {
-        a.replace(0, 0, values)?;
-        Ok(enc_i32(a.len() as i32))
-    })
+    let len = access::length(c, address)?;
+    replace(c, address, len, 0, 0, values)
 }
 
 fn take(c: &mut Calls<'_>, address: u64, last: bool) -> Result<u64, String> {
-    mutate(c, address, |a| {
-        if a.len() == 0 {
-            return Ok(UNDEF);
+    let len = access::length(c, address)?;
+    let index = if last { len.saturating_sub(1) } else { 0 };
+    let value = if len == 0 {
+        UNDEF
+    } else {
+        access::element(c, address, index, false)?
+    };
+    replace(c, address, len, index, usize::from(len != 0), &[])?;
+    Ok(value)
+}
+
+fn reverse(c: &mut Calls<'_>, base: u64) -> Result<u64, String> {
+    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
+        mutate(c, base, Array::reverse)?;
+    } else {
+        let len = access::length(c, base)?;
+        for low in 0..len / 2 {
+            let high = len - low - 1;
+            let a = access::element(c, base, low, true)?;
+            let b = access::element(c, base, high, true)?;
+            if a != 0 || b != 0 {
+                reorder::store(c, base, low, b)?;
+                reorder::store(c, base, high, a)?;
+            }
         }
-        let index = if last { a.len() - 1 } else { 0 };
-        let value = a.elements().nth(index).filter(|v| *v != 0).unwrap_or(UNDEF);
-        a.replace(index, 1, &[])?;
-        Ok(value)
-    })
-}
-
-fn position(bits: u64) -> Result<i64, String> {
-    match bits {
-        UNDEF | NULL | redjs::webapi::util::FALSE => Ok(0),
-        redjs::webapi::util::TRUE => Ok(1),
-        _ => dec_f64(bits)
-            .map(|n| n as i64)
-            .ok_or_else(|| "Expected a numeric AOT array position.".into()),
     }
+    Ok(base)
 }
 
-fn bound(len: i64, v: i64) -> usize {
+fn position(c: &mut Calls<'_>, bits: u64) -> Result<i64, String> {
+    Ok(numbers::coerce(c, bits)? as i64)
+}
+
+pub(super) fn bound(len: i64, v: i64) -> usize {
     (if v < 0 { (len + v).max(0) } else { v.min(len) }) as usize
 }
 
@@ -546,39 +572,52 @@ fn concat(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String>
 
 fn slice(c: &mut Calls<'_>, address: u64, from: i64, to: i64) -> Result<u64, String> {
     let len = access::length(c, address)? as i64;
-    let start = bound(len, from);
-    let count = bound(len, to).saturating_sub(start);
+    slice_range(c, address, bound(len, from), bound(len, to))
+}
+
+fn slice_range(c: &mut Calls<'_>, address: u64, start: usize, end: usize) -> Result<u64, String> {
     access::species(c, address)?;
-    let array = if let Some(NativeCell::Array(a)) = c.vm.native_cell(address) {
-        let values = a.elements().skip(start).take(count).collect::<Vec<_>>();
-        Array::literal(a.kind(), &values, count | 1)?
-    } else {
-        let values = (start..start + count)
-            .map(|i| access::element(c, address, i, true))
-            .collect::<Result<Vec<_>, _>>()?;
-        Array::new(&values)?
+    let kind = match c.vm.native_cell(address) {
+        Some(NativeCell::Array(a)) => a.kind(),
+        _ => Kind::Boxed,
     };
-    make(c, array)
+    let values = (start..end)
+        .map(|i| access::element(c, address, i, true))
+        .collect::<Result<Vec<_>, _>>()?;
+    make(c, Array::literal(kind, &values, values.len() | 1)?)
 }
 
 fn splice(
     c: &mut Calls<'_>,
     addr: u64,
+    len: usize,
     start: i64,
     delete: i64,
     items: &[u64],
     discard: bool,
 ) -> Result<u64, String> {
-    let len = read(c, addr)?.len();
     let at = bound(len as i64, start);
     let count = (delete.max(0) as usize).min(len - at);
-    let result = if discard {
+    let result = if discard && matches!(c.vm.native_cell(addr), Some(NativeCell::Array(_))) {
         1
     } else {
-        slice(c, addr, at as i64, (at + count) as i64)?
+        slice_range(c, addr, at, at + count)?
     };
-    mutate(c, addr, |a| a.replace(at, count, items))?;
-    Ok(result)
+    replace(c, addr, len, at, count, items)?;
+    Ok(if discard { 1 } else { result })
+}
+
+fn splice_values(
+    c: &mut Calls<'_>,
+    addr: u64,
+    start: u64,
+    del: u64,
+    items: &[u64],
+) -> Result<u64, String> {
+    let len = access::length(c, addr)?;
+    let start = position(c, start)?;
+    let del = position(c, del)?;
+    splice(c, addr, len, start, del, items, false)
 }
 
 fn spread(a: &Array) -> Vec<u64> {
@@ -587,93 +626,26 @@ fn spread(a: &Array) -> Vec<u64> {
         .collect()
 }
 
+pub(super) fn consume(
+    c: &mut Calls<'_>,
+    source: u64,
+    mut visit: impl FnMut(&mut Calls<'_>, u64) -> Result<(), String>,
+) -> Result<(), String> {
+    let iter = ProtocolIterator::open(c, source)?.ok_or("Expected an iterable source.")?;
+    while let Some(value) = iter.step(c)? {
+        visit(c, value).inspect_err(|_| iter.close_after_error(c))?;
+    }
+    Ok(())
+}
+
 pub(super) fn iterable(c: &mut Calls<'_>, source: u64) -> Result<Vec<u64>, String> {
     take_iterable(c, source, usize::MAX)
 }
 
 fn take_iterable(c: &mut Calls<'_>, source: u64, limit: usize) -> Result<Vec<u64>, String> {
-    if let Some(iter) = iterator::ProtocolIterator::open(c, source)? {
-        let mut values = Vec::new();
-        while values.len() < limit {
-            let Some(value) = iter.step(c)? else {
-                return Ok(values);
-            };
-            if values.len() >= 1_000_000 {
-                return Err("Iterable exceeds the mini array budget.".into());
-            }
-            values.push(value);
-        }
-        iter.close(c)?;
-        return Ok(values);
-    }
-    match c.vm.native_cell(source) {
-        Some(NativeCell::Array(a)) => Ok(a
-            .elements()
-            .take(limit)
-            .map(|v| if v == 0 { UNDEF } else { v })
-            .collect()),
-        Some(NativeCell::Host(_, h)) if c.vm.items(*h).is_some() => {
-            let handle = *h;
-            let items = c.vm.items(handle).unwrap();
-            let count = items.len().min(limit);
-            if count > 1_000_000 {
-                return Err("Iterable exceeds the mini array budget.".into());
-            }
-            if super::typed::view(c, source).is_some() {
-                return (0..count)
-                    .map(|i| {
-                        c.vm.aot_typed_get(handle, i)
-                            .ok_or_else(|| "Missing typed array element.".into())
-                    })
-                    .collect();
-            }
-            let items = items[..count].to_vec();
-            items
-                .into_iter()
-                .map(|value| c.bindings.wrap(c.vm, value))
-                .collect()
-        }
-        Some(cell) if iterator::is_iterator(cell) => {
-            let mut values = Vec::new();
-            while values.len() < limit {
-                let Some(value) = iterator::step(c, source)? else {
-                    break;
-                };
-                values.push(value);
-            }
-            Ok(values)
-        }
-        Some(NativeCell::String(_)) => {
-            let mut cursor = 0;
-            let mut values = Vec::new();
-            while values.len() < limit {
-                let Some(NativeCell::String(s)) = c.vm.native_cell(source) else {
-                    break;
-                };
-                let Some(ch) = character(s, &mut cursor) else {
-                    break;
-                };
-                if values.len() >= 1_000_000 {
-                    return Err("String spread exceeds the mini array budget.".into());
-                }
-                values.push(c.vm.alloc_native(ch)?.bits);
-            }
-            Ok(values)
-        }
-        Some(NativeCell::Collection(_)) => {
-            let (map, members) = super::collections::entries(c, source)?;
-            let members = members.take(limit);
-            if !map {
-                return Ok(members.map(|(key, _)| key).collect());
-            }
-            let pairs = members.collect::<Vec<_>>();
-            pairs
-                .into_iter()
-                .map(|(key, value)| make(c, Array::new(&[key, value])?))
-                .collect()
-        }
-        _ => Err("Expected an iterable array, string, Set or Map.".into()),
-    }
+    ProtocolIterator::open(c, source)?
+        .ok_or("Expected an iterable value.")?
+        .collect(c, limit)
 }
 
 fn run(c: &mut Calls<'_>, f: impl FnOnce(&mut Calls<'_>) -> Result<u64, String>) -> u64 {
@@ -699,6 +671,7 @@ macro_rules! op {
 
 mod bulk;
 mod operations;
+pub(super) use operations::default_array_iterator;
 mod prefetch;
 
 op!(value new_array(c, request: u32, ptr: *const u64) {
@@ -787,21 +760,23 @@ op!(value at(c, addr: u64, pos: u64) {
 op!(value splice_items(c, addr: u64, start: i32, del: i32, count: u32, ptr: *const u64) {
     // SAFETY: count bounds the boxed insertions in the calling frame.
     let items = unsafe { arguments(count, ptr)? };
-    splice(c, addr, i64::from(start), i64::from(del), items, false)
+    let len = access::length(c, addr)?;
+    splice(c, addr, len, i64::from(start), i64::from(del), items, false)
 });
 op!(value splice_discard(c, addr: u64, start: i32, del: i32, count: u32, ptr: *const u64) {
     // SAFETY: count bounds the boxed insertions in the calling frame.
     let items = unsafe { arguments(count, ptr)? };
-    splice(c, addr, i64::from(start), i64::from(del), items, true)
+    let len = access::length(c, addr)?;
+    splice(c, addr, len, i64::from(start), i64::from(del), items, true)
 });
 op!(value splice_empty(c, addr: u64, start: u64, del: u64) {
-    splice(c, addr, position(start)?, position(del)?, &[], false)
+    splice_values(c, addr, start, del, &[])
 });
 op!(value splice_one(c, addr: u64, start: u64, del: u64, x: u64) {
-    splice(c, addr, position(start)?, position(del)?, &[x], false)
+    splice_values(c, addr, start, del, &[x])
 });
 op!(value splice_two(c, addr: u64, start: u64, del: u64, x: u64, y: u64) {
-    splice(c, addr, position(start)?, position(del)?, &[x, y], false)
+    splice_values(c, addr, start, del, &[x, y])
 });
 op!(word append_elements(c, addr: u64, src: u64) {
     let values = spread(read(c, src)?);
@@ -851,21 +826,32 @@ op!(word set_len(c, addr: u64, len: u32) {
 op!(value truncate(c, addr: u64, len: u32) {
     mutate(c, addr, |a| { a.set_len(len as usize)?; Ok(addr) })
 });
+fn put_index(
+    c: &mut Calls<'_>,
+    addr: u64,
+    v: u64,
+    index: usize,
+    strict: bool,
+) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, &index.to_string())?;
+    objects::assign(c, addr, key, v, strict)?;
+    Ok(0)
+}
 op!(word put(c, addr: u64, v: u64, index: usize) {
-    mutate(c, addr, |a| { a.put(index, v)?; Ok(0) })
+    put_index(c,addr,v,index,true)
+});
+op!(word put_sloppy(c, addr: u64, v: u64, index: usize) {
+    put_index(c,addr,v,index,false)
 });
 op!(word put_number(c, addr: u64, v: u64, index: usize) {
-    mutate(c, addr, |a| {
-        if dec_f64(v).is_some_and(|x| !x.is_nan()) { a.widen_to_double(); }
-        a.put(index, v)?;
-        Ok(0)
-    })
+    if dec_f64(v).is_some_and(|x| !x.is_nan()) {
+        mutate(c, addr, |a| { a.widen_to_double(); Ok(()) })?;
+    }
+    put_index(c,addr,v,index,true)
 });
 op!(word put_at_number(c, addr: u64, v: u64, index: f64) {
-    if index != (index as u32) as f64 {
-        return Err("Expected a non-negative integer AOT array index.".into());
-    }
-    mutate(c, addr, |a| { a.put(index as usize, v)?; Ok(0) })
+    super::keyed::write(c,addr,enc_f64(index),v,true)?;
+    Ok(0)
 });
 op!(word reserve(c, addr: u64, room: usize) {
     mutate(c, addr, |a| { a.reserve(room)?; Ok(0) })
@@ -897,7 +883,7 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     slots[op::GROW_FILLED_ARRAY] = reserve as *const ();
     slots[op::CONVERT_TO_DOUBLE_STORAGE] = to_doubles as *const ();
     slots[op::ARRAY_PUT_AT_INDEX] = put as *const ();
-    slots[op::ARRAY_PUT_AT_INDEX_IN_SLOPPY_CODE] = put as *const ();
+    slots[op::ARRAY_PUT_AT_INDEX_IN_SLOPPY_CODE] = put_sloppy as *const ();
     slots[op::ARRAY_PUT_NUMBER_AT_INDEX] = put_number as *const ();
     slots[op::ARRAY_PUT_AT_NUMBER] = put_at_number as *const ();
     slots[op::DESTRUCTURE_ITERABLE] = destructure as *const ();
@@ -943,6 +929,91 @@ mod tests {
             panic!("Expected an array result");
         };
         a.elements().collect()
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn borrowed_mutators_move_array_like_properties_and_holes() {
+        fixture(
+            r#"() {
+                const p = Array.prototype;
+                const o = {length: 0};
+                const size = p.push.call(o, 7, 8, 9);
+                const pop = p.pop.call(o);
+                const front = p.unshift.call(o, 1, 2);
+                const shift = p.shift.call(o);
+                delete o[1];
+                p.reverse.call(o);
+                const gap = !(1 in o);
+                const gone = p.splice.call(o, 1, 1, 4, 5);
+                p.fill.call(o, 6, 2, -1);
+                return [size,pop,front,shift,gap,gone.length,0 in gone,o.length,o[0],o[1],o[2],o[3]].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: all mutations target the entry's own plain object.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "3|9|4|1|true|1|false|4|8|4|6|2");
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn array_from_observes_iterators_and_closes_on_mapper_failure() {
+        fixture(
+            r#"(from: string) {
+                let closed = 0;
+                const source = [1,2];
+                source[Symbol.iterator] = () => [7].values();
+                const it = source.values();
+                it.next = () => ({done:true,value:undefined});
+                const other = {
+                    [Symbol.iterator]() { return this; },
+                    next(){ return {value:1, done:false}; },
+                    return(){ closed++; throw 2; }
+                };
+                let reason: unknown;
+                try { Array[from](other, () => { throw 9; }); } catch(e) { reason = e; }
+                return [Array[from](source)[0],Array[from](it).length,Array[from]({}).length,
+                    Array[from]({length:"2"}).length,closed,reason];
+            }"#,
+            |m, f| {
+                let key = m.string("from").unwrap();
+                // SAFETY: the source and mapper execute within the active probe frame.
+                let result = unsafe { m.call(f, &[key]) }.unwrap();
+                assert_eq!(elements(m, &result), [7, 0, 0, 2, 1, 9].map(enc_i32));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn array_methods_observe_positions_prototypes_and_primitive_conversion() {
+        fixture(
+            r#"(slice:string, map:string) {
+                let reads = 0;
+                const a = [,8,,];
+                Object.setPrototypeOf(a,Object.create(Array.prototype,{0:{value:7}}));
+                Object.defineProperty(a,"constructor",{get(){reads++;return Array;}});
+                const b = a[slice]("0","3");
+                const c = a[map](x => x);
+                const depth = {valueOf(){return 1;}} as unknown as number;
+                const inner = [1];
+                inner.toString = () => "x";
+                const item = {toString(){return {};}, valueOf(){return 5;}};
+                const sep = {[Symbol.toPrimitive](hint:string){return hint;}} as unknown as string;
+                const cycle: unknown[] = [];
+                cycle.push(cycle);
+                return [reads,b[0],2 in b,c.at("1"),c.indexOf(7,"1"),
+                        [[4]].flat(depth)[0],[inner,item].join(sep),cycle.join()].join("|");
+            }"#,
+            |m, f| {
+                let args = [m.string("slice").unwrap(), m.string("map").unwrap()];
+                // SAFETY: all prototype overrides belong to local arrays in this image.
+                let result = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "2|7|false|8|-1|4|xstring5|");
+            },
+        );
     }
 
     #[test]
@@ -1057,7 +1128,11 @@ mod tests {
         fixture(
             "(xs:[unknown, unknown][]) { const map = new Map(xs); return [...map.keys(), ...map.values(), ...map]; }",
             |m, f| {
-                assert!(m.image.uses(op::APPEND_MEMBERS) && m.image.uses(op::APPEND_VALUES_OF_MAP) && m.image.uses(op::APPEND_ITERABLE));
+                assert!(
+                    m.image.uses(op::APPEND_MEMBERS)
+                        && m.image.uses(op::APPEND_VALUES_OF_MAP)
+                        && m.image.uses(op::APPEND_ITERABLE)
+                );
                 let a = m.array(&[Value::number(3.), Value::NULL]).unwrap();
                 let b = m.array(&[Value::number(1.), Value::UNDEFINED]).unwrap();
                 let items = m.array(&[a.clone(), b.clone()]).unwrap();
@@ -1282,15 +1357,19 @@ mod tests {
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn native_repeated_push_to_a_profiled_array() {
-        fixture("(x:unknown,y:unknown) { const result = []; result.push(x,y); result.push(x,y); return result; }", |m, f| {
-            for i in 0..64 {
-                // SAFETY: the empty array and two boxed push calls need no iterator or user callbacks.
-                let result = unsafe { m.call(f, &[Value::number(i as f64), Value::NULL]) }.unwrap();
-                m.collect(false);
-                let x = enc_i32(i);
-                assert_eq!(elements(m, &result), [x, NULL, x, NULL]);
-            }
-        });
+        fixture(
+            "(x:unknown,y:unknown) { const result = []; result.push(x,y); result.push(x,y); return result; }",
+            |m, f| {
+                for i in 0..64 {
+                    // SAFETY: the empty array and two boxed push calls need no iterator or user callbacks.
+                    let result =
+                        unsafe { m.call(f, &[Value::number(i as f64), Value::NULL]) }.unwrap();
+                    m.collect(false);
+                    let x = enc_i32(i);
+                    assert_eq!(elements(m, &result), [x, NULL, x, NULL]);
+                }
+            },
+        );
     }
 
     #[test]

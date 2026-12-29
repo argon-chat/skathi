@@ -13,6 +13,10 @@ pub(crate) mod js {
     pub const ASYNC_ITERATOR_PROTOTYPE: u32 = 8;
     pub const GENERATOR_PROTOTYPE: u32 = 53;
     pub const IMPORT_META: u32 = 65;
+    pub const LINK_TIME_CONSTANT_ARRAY_FROM_FAST_WITHOUT_MAP_FN: u32 = 72;
+    pub const LINK_TIME_CONSTANT_IS_TYPED_ARRAY_OUT_OF_BOUNDS: u32 = 76;
+    pub const LINK_TIME_CONSTANT_TYPED_ARRAY_FROM_FAST: u32 = 84;
+    pub const LINK_TIME_CONSTANT_TYPED_ARRAY_LENGTH: u32 = 85;
     pub const MAP_ITERATOR_PROTOTYPE: u32 = 90;
     pub const MODULE_OBJECT: u32 = 94;
     pub const MODULE_REQUIRE: u32 = 95;
@@ -340,6 +344,7 @@ pub(crate) mod builtin {
             Method::new(3989, "fromAsync", false, None, None),
             Method::new(3990, "isArray", false, None, None),
             Method::new(3993, "of", false, None, None),
+            Method::getter(3995, "species", false, Some(4537), None),
             Method::new(5430, "at", true, None, None),
             Method::new(5431, "concat", true, None, None),
             Method::new(5432, "constructor", true, None, Some(793)),
@@ -388,6 +393,7 @@ pub(crate) mod builtin {
         parent: None, prototype_parent: None,
         methods: &[
             Method::new(3996, "isView", false, None, None),
+            Method::getter(4000, "species", false, Some(4537), None),
             Method::getter(5472, "byteLength", true, None, None),
             Method::new(5473, "constructor", true, None, Some(794)),
             Method::getter(5474, "detached", true, None, None),
@@ -565,6 +571,7 @@ pub(crate) mod builtin {
         parent: None, prototype_parent: None,
         methods: &[
             Method::new(4310, "groupBy", false, None, None),
+            Method::getter(4314, "species", false, Some(4537), None),
             Method::new(6123, "clear", true, None, None),
             Method::new(6124, "constructor", true, None, Some(841)),
             Method::new(6125, "delete", true, None, None),
@@ -702,6 +709,7 @@ pub(crate) mod builtin {
             Method::new(4429, "resolve", false, None, None),
             Method::new(4430, "try", false, None, None),
             Method::new(4431, "withResolvers", false, None, None),
+            Method::getter(4432, "species", false, Some(4537), None),
             Method::new(6272, "catch", true, None, None),
             Method::new(6273, "constructor", true, None, Some(858)),
             Method::new(6274, "finally", true, None, None),
@@ -757,6 +765,7 @@ pub(crate) mod builtin {
         global: true, constructor: true,
         parent: None, prototype_parent: None,
         methods: &[
+            Method::getter(4504, "species", false, Some(4537), None),
             Method::new(6420, "add", true, None, None),
             Method::new(6421, "clear", true, None, None),
             Method::new(6422, "constructor", true, None, Some(874)),
@@ -884,6 +893,7 @@ pub(crate) mod builtin {
         methods: &[
             Method::new(2325, "from", false, None, None),
             Method::new(2328, "of", false, None, None),
+            Method::getter(2330, "species", false, Some(4537), None),
             Method::new(5242, "at", true, None, None),
             Method::getter(5243, "buffer", true, None, None),
             Method::getter(5244, "byteLength", true, None, None),

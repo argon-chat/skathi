@@ -125,6 +125,8 @@ pub(super) struct Layout {
     classes: Box<[u64; CLASS_SLOTS]>,
     identifiers: HashMap<Rc<str>, u32>,
     computed_names: Vec<Rc<str>>,
+    wide_ids: HashMap<Rc<[u16]>, u32>,
+    wide_names: HashMap<u32, Rc<[u16]>>,
     structures: Box<Structures>,
     rows: Box<[u32]>,
     last_row: usize,
@@ -226,8 +228,8 @@ impl Layout {
                 super::table::class_info(slot);
         }
         for i in [2, 7, 8] {
-            // Array structures are shared. Always ask the runtime about per-array integrity.
-            structures.0[i][2] = 1 << (32 + 12) | CHECK_INTEGRITY;
+            // Shared structures cannot prove that a hole has no inherited element.
+            structures.0[i][2] = CHECK_INTEGRITY;
         }
         let allocations = range(program, 68 + 5 * 8, 6)
             .ok_or("Invalid AOT allocation table.")?
@@ -318,6 +320,8 @@ impl Layout {
             prototype_structures: Vec::new(),
             identifiers: HashMap::new(),
             computed_names: Vec::new(),
+            wide_ids: HashMap::new(),
+            wide_names: HashMap::new(),
             classes: Box::new([0; CLASS_SLOTS]),
             class_info,
             rows: vec![0; STRUCTURE_COUNT * 2].into_boxed_slice(),
@@ -353,16 +357,42 @@ impl Layout {
         if let Some(key) = self.lookup(image, name) {
             return Ok(key);
         }
+        let text: Rc<str> = name.into();
+        let key = self.push_name(text.clone())?;
+        self.identifiers.insert(text, key);
+        Ok(key)
+    }
+
+    fn push_name(&mut self, text: Rc<str>) -> Result<u32, String> {
         // Dynamic names never enter the image's packed 16-bit property tables.
         let index = u32::try_from(self.computed_names.len())
             .ok()
             .filter(|&n| n < 0x4000_0000)
             .ok_or("Too many computed AOT property names.")?;
-        let key = index | 0x8000_0000;
-        let text: Rc<str> = name.into();
-        self.computed_names.push(text.clone());
-        self.identifiers.insert(text, key);
+        self.computed_names.push(text);
+        Ok(index | 0x8000_0000)
+    }
+
+    pub(super) fn intern_units(&mut self, image: &Image<'_>, units: &[u16]) -> Result<u32, String> {
+        if let Ok(name) = String::from_utf16(units) {
+            return self.intern(image, &name);
+        }
+        if let Some(&key) = self.wide_ids.get(units) {
+            return Ok(key);
+        }
+        // Unpaired surrogates must never alias a literal replacement character.
+        let key = self.push_name(String::from_utf16_lossy(units).into())?;
+        let name: Rc<[u16]> = units.into();
+        self.wide_ids.insert(name.clone(), key);
+        self.wide_names.insert(key, name);
         Ok(key)
+    }
+
+    pub(super) fn name_units(&self, image: &Image<'_>, key: u32) -> Option<Vec<u16>> {
+        if let Some(name) = self.wide_names.get(&key) {
+            return Some(name.to_vec());
+        }
+        Some(self.name(image, key)?.encode_utf16().collect())
     }
 
     pub(super) fn name(&self, image: &Image<'_>, key: u32) -> Option<String> {
@@ -394,6 +424,11 @@ impl Layout {
         .bits();
         object[2..].copy_from_slice(values);
         Ok(object)
+    }
+
+    pub(super) fn bound_function_header(&mut self) -> Result<Header, String> {
+        let index = self.structure(Kind::Host(super::abi::class::BOUND_FUNCTION), vec![])?;
+        Ok(Header::bound_function(index))
     }
 
     pub(super) fn compiled_header(
@@ -564,6 +599,10 @@ impl Layout {
         object: u64,
         parent: u64,
     ) -> Result<(), String> {
+        if let Some(super::cell::NativeCell::Array(a)) = vm.native_cell_mut(object) {
+            a.guard_inherited_elements();
+            return Ok(());
+        }
         let Some(super::cell::NativeCell::Object(o)) = vm.native_cell(object) else {
             return Ok(());
         };

@@ -171,8 +171,8 @@ mod platform {
     #[cold]
     fn unavailable(operation: &str) -> ! {
         eprintln!(
-        "This AOT host cannot use {operation}. Compile the application ahead of time or use a host with JavaScriptCore."
-    );
+            "This AOT host cannot use {operation}. Compile the application ahead of time or use a host with JavaScriptCore."
+        );
         std::process::abort()
     }
 
@@ -1051,7 +1051,7 @@ pub(super) struct Bridge {
     pub(super) buffers: buffers::Buffers,
     pub(super) classes: classes::Classes,
 
-    strings: HashMap<V, Box<[u16]>>,
+    pub(super) strings: HashMap<V, Box<[u16]>>,
     weak: lifetime::WeakState,
     pub(super) side: HashMap<V, Object>,
     async_iterator: V,
@@ -1233,6 +1233,7 @@ impl Vm {
         frame.extend(args.iter().copied().map(enc));
         self.depth += 1;
         self.bridge.calls += 1;
+        self.sync_pinned_buffers();
         // SAFETY: only redjs host_fn callbacks are installed here. Their SysV
         // frame holds the callee, argument count and receiver at offsets 24, 32, 40.
         let r = unsafe {

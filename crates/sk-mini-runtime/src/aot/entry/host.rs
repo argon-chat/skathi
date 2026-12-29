@@ -387,6 +387,7 @@ impl Calls<'_> {
         } else {
             return Err("Function.bind requires a callable receiver.".into());
         }
+        words[0] = self.layout.bound_function_header()?.bits();
         Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
     }
 

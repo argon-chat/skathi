@@ -207,6 +207,9 @@ pub(super) fn apply(
     receiver: u64,
     list: u64,
 ) -> Result<u64, String> {
+    if !c.callable(callee) {
+        return Err("The AOT call target is not a function.".into());
+    }
     let args = optional(c, list)?;
     c.host_call(callee, receiver, &args)
 }
@@ -281,20 +284,19 @@ unsafe extern "sysv64" fn prepend(
 }
 
 fn check_forward(c: &mut Calls<'_>, callee: u64, receiver: u64, list: u64) -> Result<(), String> {
-    let target = match c.bindings.dispatch.get(&callee).copied() {
-        Some(js::FUNCTION_PROTO_APPLY) => {
-            if !c.callable(receiver)
-                || !matches!(list, NULL | UNDEF) && !numbers::is_object(c, list)
-            {
-                optional(c, list)?;
-            }
-            receiver
-        }
-        Some(js::FUNCTION_PROTO_CALL) => receiver,
+    let method = c.bindings.dispatch.get(&callee).copied();
+    let target = match method {
+        Some(js::FUNCTION_PROTO_APPLY | js::FUNCTION_PROTO_CALL) => receiver,
         _ => callee,
     };
     if !c.callable(target) {
         return Err("The AOT call target is not a function.".into());
+    }
+    if method == Some(js::FUNCTION_PROTO_APPLY)
+        && !matches!(list, NULL | UNDEF)
+        && !numbers::is_object(c, list)
+    {
+        return Err("Expected an array-like object for the argument list.".into());
     }
     Ok(())
 }
@@ -445,6 +447,29 @@ mod tests {
         assert_eq!(parameter_count(4, 2).unwrap(), 2);
         assert!(parameter_count(1, 2).is_err());
         assert!(parameter_count(u32::MAX, 0).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn invalid_apply_target_does_not_read_length() {
+        crate::aot::entry::tests::fixture(
+            "() { return {reads:0, get length(){ this.reads++; return 0; }}; }",
+            |m, f| {
+                // SAFETY: the returned object and the synchronous frame share the same owner.
+                let list = unsafe { m.call(f, &[]) }.unwrap();
+                // SAFETY: m stays pinned while accessing the arguments object.
+                unsafe { m.context() };
+                crate::aot::entry::callbacks::with_frame(&mut m.vm, |frame| {
+                    let method = frame.bindings.intrinsics[&js::FUNCTION_PROTO_APPLY].bits;
+                    assert!(check_forward(frame, method, UNDEF, list.bits).is_err());
+                    assert!(apply(frame, UNDEF, NULL, list.bits).is_err());
+                    let key = frame.layout.intern(&frame.image, "reads")?;
+                    assert_eq!(objects::get(frame, list.bits, key)?, Some(enc_i32(0)));
+                    Ok(())
+                })
+                .unwrap();
+            },
+        );
     }
 
     #[test]

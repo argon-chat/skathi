@@ -44,8 +44,15 @@ unsafe extern "sysv64" fn reverse_character<T: Copy + Into<u32>>(
         .unwrap_or(NOT_FOUND)
 }
 
-fn search<T: Eq>(subject: &[T], needle: &[T], position: u32, reverse: bool) -> usize {
-    let Some(last) = subject.len().checked_sub(needle.len()) else {
+pub(in crate::aot) fn find_units<T: Eq>(
+    length: usize,
+    subject: impl Fn(usize) -> T,
+    width: usize,
+    needle: impl Fn(usize) -> T,
+    position: u32,
+    reverse: bool,
+) -> usize {
+    let Some(last) = length.checked_sub(width) else {
         return NOT_FOUND;
     };
     let start = if reverse {
@@ -56,20 +63,55 @@ fn search<T: Eq>(subject: &[T], needle: &[T], position: u32, reverse: bool) -> u
     if start > last {
         return NOT_FOUND;
     }
-    if needle.is_empty() {
+    if width == 0 {
         return start;
     }
-    if reverse {
-        subject[..start + needle.len()]
-            .windows(needle.len())
-            .rposition(|s| s == needle)
-            .unwrap_or(NOT_FOUND)
+    let count = if reverse {
+        start + width
     } else {
-        subject[start..]
-            .windows(needle.len())
-            .position(|s| s == needle)
-            .map_or(NOT_FOUND, |i| start + i)
+        length - start
+    };
+    let pattern = |i| needle(if reverse { width - 1 - i } else { i });
+    let offset = |end| {
+        if reverse {
+            start + width - end
+        } else {
+            start + end - width
+        }
+    };
+    // KMP scans in the requested direction, including overlapping matches.
+    let mut prefix = vec![0; width];
+    let mut matched = 0;
+    for i in 1..width {
+        while matched > 0 && pattern(i) != pattern(matched) {
+            matched = prefix[matched - 1];
+        }
+        matched += usize::from(pattern(i) == pattern(matched));
+        prefix[i] = matched;
     }
+    matched = 0;
+    for i in 0..count {
+        let unit = subject(if reverse { count - 1 - i } else { start + i });
+        while matched > 0 && unit != pattern(matched) {
+            matched = prefix[matched - 1];
+        }
+        matched += usize::from(unit == pattern(matched));
+        if matched == width {
+            return offset(i + 1);
+        }
+    }
+    NOT_FOUND
+}
+
+fn search<T: Eq>(subject: &[T], needle: &[T], position: u32, reverse: bool) -> usize {
+    find_units(
+        subject.len(),
+        |i| &subject[i],
+        needle.len(),
+        |i| &needle[i],
+        position,
+        reverse,
+    )
 }
 
 unsafe extern "sysv64" fn find<T: Eq, const REVERSE: bool>(
@@ -177,6 +219,18 @@ mod tests {
         assert_eq!(search(b"aba", b"", 4, false), NOT_FOUND);
         assert_eq!(search(b"aba", b"a", u32::MAX, true), 0);
         assert_eq!(search(b"aa", b"aaa", 1, true), NOT_FOUND);
+    }
+
+    #[test]
+    fn search_handles_repeated_prefixes_and_overlaps() {
+        let text = vec![b'a'; 524288];
+        let mut needle = vec![b'a'; 262144];
+        needle[262143] = b'b';
+        assert_eq!(search(&text, &needle, 0, false), NOT_FOUND);
+        needle.reverse();
+        assert_eq!(search(&text, &needle, 262144, true), NOT_FOUND);
+        assert_eq!(search(b"ababa", b"aba", 1, false), 2);
+        assert_eq!(search(b"ababa", b"aba", 1, true), 0);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::aot::abi::{js, ty};
 use crate::aot::cell::Header;
-use crate::aot::entry::{keyed, numbers::number, objects};
+use crate::aot::entry::{keyed, numbers::coerce, objects};
 use redjs::webapi::util::{enc_bool, enc_f64, enc_i32, NULL, UNDEF};
 
 pub(in crate::aot::entry) fn text(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
@@ -114,6 +114,7 @@ pub(super) fn pad(
     let fill = if filler == UNDEF {
         vec![32]
     } else {
+        let filler = text(c, filler)?;
         c.primitive_units(filler)?
     };
     if fill.is_empty() {
@@ -164,7 +165,7 @@ impl JsString {
         let raw = objects::get(c, template, key)?.unwrap_or(UNDEF);
         let len = c.layout.intern(&c.image, "length")?;
         let len = objects::get(c, raw, len)?.unwrap_or(UNDEF);
-        let count = number(c, len)? as usize;
+        let count = coerce(c, len)? as usize;
         if count > i32::MAX as usize {
             return Err("String.raw received too many literal segments.".into());
         }
@@ -249,9 +250,21 @@ impl JsString {
             }
             return string(c, receiver).map(|_| receiver);
         }
-        let base = Self::receiver(c, receiver)?;
         let first = args.first().copied().unwrap_or(UNDEF);
         let second = args.get(1).copied().unwrap_or(UNDEF);
+        if id == js::STRING_PROTO_SPLIT
+            && !matches!(receiver, UNDEF | NULL)
+            && !matches!(first, UNDEF | NULL)
+        {
+            let symbol = c.bindings.intrinsics[&js::SYMBOL_SPLIT].bits;
+            let key = super::super::descriptors::property_key(c, symbol)?;
+            if let Some(split) = objects::get(c, first, key)?
+                && !matches!(split, NULL | UNDEF)
+            {
+                return c.host_call(split, first, &[receiver, second]);
+            }
+        }
+        let base = Self::receiver(c, receiver)?;
         match id {
             js::STRING_PROTO_CONCAT => {
                 let mut output = c.primitive_units(base)?;
@@ -294,7 +307,7 @@ impl JsString {
             | js::STRING_PROTO_CHAR_AT
             | js::STRING_PROTO_CHAR_CODE_AT
             | js::STRING_PROTO_CODE_POINT_AT => {
-                let mut i = number(c, first)? as i32;
+                let mut i = coerce(c, first)? as i32;
                 let s = string(c, base)?;
                 if id == js::STRING_PROTO_AT && i < 0 {
                     i += s.len() as i32;
@@ -319,11 +332,11 @@ impl JsString {
             js::STRING_PROTO_SLICE | js::STRING_PROTO_SUBSTR | js::STRING_PROTO_SUBSTRING => {
                 let len = string(c, base)?.len() as i32;
                 let bound = |i: i32| if i < 0 { (len + i).max(0) } else { i.min(len) };
-                let from = number(c, first)? as i32;
+                let from = coerce(c, first)? as i32;
                 let to = if second == UNDEF {
                     len
                 } else {
-                    number(c, second)? as i32
+                    coerce(c, second)? as i32
                 };
                 if id == js::STRING_PROTO_SUBSTRING {
                     let (a, b) = (from.clamp(0, len), to.clamp(0, len));
@@ -341,7 +354,7 @@ impl JsString {
                 let limit = if second == UNDEF {
                     u32::MAX
                 } else {
-                    number(c, second)?.trunc().rem_euclid(4294967296.) as u32
+                    coerce(c, second)?.trunc().rem_euclid(4294967296.) as u32
                 };
                 if first == UNDEF || limit == 0 {
                     let values = [base];
@@ -366,8 +379,8 @@ impl JsString {
                     );
                 }
                 let needle = text(c, first)?;
+                let position = coerce(c, second)?;
                 let (s, n) = (string(c, base)?, string(c, needle)?);
-                let position = number(c, second)?;
                 let at = if id == js::STRING_PROTO_ENDS_WITH && second == UNDEF
                     || id == js::STRING_PROTO_LAST_INDEX_OF && position.is_nan()
                 {

@@ -47,10 +47,7 @@ impl Object {
     #[method(propertyIsEnumerable)]
     fn enumerable(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {
         let key = descriptors::property_key(c, first(args))?;
-        Ok(enc_bool(
-            objects::own(c, receiver, key)?.is_some()
-                && descriptors::is_enumerable(c, receiver, key),
-        ))
+        descriptors::property_is_enumerable(c, receiver, key).map(enc_bool)
     }
 
     #[method]
@@ -106,7 +103,7 @@ impl Object {
     #[static_method]
     fn from_entries(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
         let target = Self::construct(c, &[])?;
-        for pair in super::arrays::iterable(c, first(args))? {
+        super::arrays::consume(c, first(args), |c, pair| {
             if !numbers::is_object(c, pair) {
                 return Err("Object.fromEntries expects key-value entries.".into());
             }
@@ -114,7 +111,8 @@ impl Object {
             let value = keyed::read(c, pair, enc_i32(1))?;
             let key = descriptors::property_key(c, name)?;
             descriptors::define_field(c, target, key, value)?;
-        }
+            Ok(())
+        })?;
         Ok(target)
     }
 
@@ -176,6 +174,7 @@ impl Object {
     #[static_method(getPrototypeOf)]
     fn prototype(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
         let target = boxed::object(c, first(args))?;
+        let target = proxy::checked_target(c, target)?;
         if !c.vm.native_cells.prototypes.contains_key(&target)
             && let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(target)
             && let Some(parent) = c.vm.host_parent(handle)

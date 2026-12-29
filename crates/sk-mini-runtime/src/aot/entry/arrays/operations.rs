@@ -108,18 +108,35 @@ op!(value sort_keys(c,len:usize) {
     make(c,Array::holes(Kind::Boxed,n,n|1)?)
 });
 
-op!(word fast_iterator(c,base:u64) {
+pub(in crate::aot::entry) fn default_array_iterator(
+    c: &mut super::Calls<'_>,
+    base: u64,
+) -> Result<bool, String> {
     let proto = c.bindings.intrinsics[&ARRAY_PROTOTYPE].bits;
-    if !matches!(c.vm.native_cell(base),Some(NativeCell::Array(_)))
-        || objects::parent(c,base) != proto
-        || c.vm.native_cells.accessors.get(&base).is_some_and(|map| !map.is_empty())
+    if !matches!(c.vm.native_cell(base), Some(NativeCell::Array(_)))
+        || objects::parent(c, base) != proto
+        || c.vm
+            .native_cells
+            .accessors
+            .get(&base)
+            .is_some_and(|map| !map.is_empty())
     {
-        return Ok(0);
+        return Ok(false);
     }
-    let key = descriptors::property_key(c,c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits)?;
-    let normal = objects::own(c,base,key)?.is_none() && descriptors::accessor(c,proto,key).is_none()
-        && objects::own(c,proto,key)? == Some(c.bindings.intrinsics[&js::ARRAY_PROTO_VALUES].bits);
-    Ok(u64::from(normal))
+    let key = descriptors::property_key(c, c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits)?;
+    let iter = c.bindings.intrinsics[&js::ARRAY_ITERATOR_PROTOTYPE].bits;
+    let next = c.layout.intern(&c.image, "next")?;
+    Ok(objects::own(c, base, key)?.is_none()
+        && descriptors::accessor(c, proto, key).is_none()
+        && objects::own(c, proto, key)?
+            == Some(c.bindings.intrinsics[&js::ARRAY_PROTO_VALUES].bits)
+        && descriptors::accessor(c, iter, next).is_none()
+        && objects::own(c, iter, next)?
+            == Some(c.bindings.intrinsics[&js::ARRAY_ITERATOR_PROTO_NEXT].bits))
+}
+
+op!(word fast_iterator(c,base:u64) {
+    default_array_iterator(c, base).map(u64::from)
 });
 
 op!(value species(c,length:u64,base:u64) {

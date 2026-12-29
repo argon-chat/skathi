@@ -1,4 +1,5 @@
 use super::*;
+use crate::aot::cell::NativeCell;
 use glue::{json as kind, RjsJsonNode};
 
 fn classify(m: &mut Vm, v: V) -> RjsJsonNode {
@@ -27,8 +28,11 @@ fn classify(m: &mut Vm, v: V) -> RjsJsonNode {
             kind::STRING16
         }
         _ if m.callable(v) => kind::ABSENT,
-        _ if matches!(m.cell(v), Some(Cell::List(_))) => kind::ARRAY,
-        _ => kind::OBJECT,
+        _ => match m.cell(v) {
+            Some(Cell::List(_) | Cell::Aot(NativeCell::Array(_))) => kind::ARRAY,
+            Some(Cell::Aot(NativeCell::Symbol(_))) => kind::ABSENT,
+            _ => kind::OBJECT,
+        },
     };
     node
 }
@@ -292,12 +296,58 @@ mod tests {
         assert_eq!(s.kind, kind::STRING16);
         // SAFETY: no collection has occurred since the node was made.
         assert_eq!(unsafe { slice(s.ptr.cast::<u16>(), s.len as usize) }, raw);
+        let bits = m.host_primitive(dec(value)).unwrap().unwrap();
+        let round_trip = m.host_value(bits).unwrap();
+        assert_eq!(m.text_units(round_trip), raw);
+        let replacement = m.string(String::from_utf16_lossy(&raw));
+        assert!(!m.equal(replacement, round_trip));
+        let unit = m.sequence(round_trip, "charAt", &[num(1.)]);
+        assert_eq!(m.text_units(unit), [0xd800]);
         let function = m.native("String");
         assert_eq!(node(&mut m, function).kind, kind::ABSENT);
         assert_eq!(node(&mut m, U).kind, kind::ABSENT);
         assert_eq!(node(&mut m, num(f64::INFINITY)).kind, kind::NULL);
         assert_eq!(node(&mut m, num(f64::NAN)).kind, kind::NULL);
         assert!(node(&mut m, num(-0.)).number.is_sign_negative());
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn bridge_classifies_native_values_and_preserves_coercion_exceptions() {
+        use crate::aot::{
+            entry::{tests::compile, Instance},
+            Image,
+        };
+        let bytes = compile(
+            r#"
+            globalThis.list = [1];
+            globalThis.tag = Symbol("key");
+            globalThis.marker = {};
+            globalThis.good = { toString() { return "0x10"; } };
+            globalThis.bad = { toString() { throw globalThis.marker; } };
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays pinned and the module globals retain each handle.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            let [list, tag, good, bad, marker] =
+                ["list", "tag", "good", "bad", "marker"].map(|k| {
+                    let value = m.global(k).unwrap();
+                    vm(g).host_value(value.bits).unwrap()
+                });
+            assert_eq!(node(vm(g), list).kind, kind::ARRAY);
+            assert_eq!(node(vm(g), tag).kind, kind::ABSENT);
+            let is_array = vm(g).native("Array.isArray");
+            assert_eq!(vm(g).call(is_array, U, &[list]), T);
+            let mut out = 0;
+            assert_eq!(glue::rjs_to_string(g, enc(good), &mut out), glue::OK);
+            assert_eq!(vm(g).number(dec(out)), 16.);
+            assert_eq!(glue::rjs_to_string(g, enc(bad), &mut out), glue::EXCEPTION);
+            assert_eq!(dec(out), marker);
+        }
     }
 
     #[test]

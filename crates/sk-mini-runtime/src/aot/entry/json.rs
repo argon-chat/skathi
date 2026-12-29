@@ -95,7 +95,7 @@ fn string(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
     super::strings::emit(c, units)
 }
 
-fn property_list(c: &mut Calls<'_>, list: u64) -> Result<Option<Vec<String>>, String> {
+fn property_list(c: &mut Calls<'_>, list: u64) -> Result<Option<Vec<u32>>, String> {
     let target = proxy::checked_target(c, list)?;
     let Some(NativeCell::Array(_)) = c.vm.native_cell(target) else {
         return Ok(None);
@@ -111,9 +111,8 @@ fn property_list(c: &mut Calls<'_>, list: u64) -> Result<Option<Vec<String>>, St
             continue;
         }
         let text = numbers::primitive(c, item, "string")?;
-        let key = String::from_utf16(&c.primitive_units(text)?)
-            .map_err(|_| "Unpaired surrogate in an AOT property name.")?;
-        if seen.insert(key.clone()) {
+        let key = c.layout.intern_units(&c.image, &c.primitive_units(text)?)?;
+        if seen.insert(key) {
             keys.push(key);
         }
     }
@@ -138,7 +137,7 @@ fn indent(c: &mut Calls<'_>, space: u64) -> Result<Vec<u16>, String> {
 
 struct Writer<'a> {
     replacer: Option<u64>,
-    keys: Option<&'a [String]>,
+    keys: Option<&'a [u32]>,
     gap: Vec<u16>,
     stack: Vec<u64>,
     out: Vec<u16>,
@@ -158,7 +157,7 @@ impl Writer<'_> {
         &mut self,
         c: &mut Calls<'_>,
         parent: u64,
-        name: &str,
+        name: &[u16],
         mut value: u64,
     ) -> Result<bool, String> {
         if is_cell(value)
@@ -170,11 +169,11 @@ impl Writer<'_> {
             && let Some(method) = objects::get(c, value, key)?
             && c.callable(method)
         {
-            let key = c.vm.alloc_native(NativeCell::string(name))?;
+            let key = c.vm.alloc_native(NativeCell::string16(name))?;
             value = c.host_call(method, value, &[key.bits])?;
         }
         if let Some(replacer) = self.replacer {
-            let key = c.vm.alloc_native(NativeCell::string(name))?;
+            let key = c.vm.alloc_native(NativeCell::string16(name))?;
             value = c.host_call(replacer, parent, &[key.bits, value])?;
         }
         let primitive = boxed::primitive(c, value);
@@ -221,7 +220,7 @@ impl Writer<'_> {
                 if let Some(NativeCell::Array(_)) = c.vm.native_cell(target) {
                     self.array(c, value)?;
                 } else {
-                    self.object(c, value, target)?;
+                    self.object(c, value)?;
                 }
                 self.stack.pop();
             }
@@ -238,7 +237,12 @@ impl Writer<'_> {
             }
             self.newline(self.stack.len());
             let item = access::element(c, value, i, false)?;
-            if !self.write(c, value, &i.to_string(), item)? {
+            if !self.write(
+                c,
+                value,
+                &i.to_string().encode_utf16().collect::<Vec<_>>(),
+                item,
+            )? {
                 self.out.extend("null".encode_utf16());
             }
         }
@@ -249,7 +253,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn object(&mut self, c: &mut Calls<'_>, value: u64, target: u64) -> Result<(), String> {
+    fn object(&mut self, c: &mut Calls<'_>, value: u64) -> Result<(), String> {
         self.out.push(b'{' as u16);
         let first = self.out.len();
         // A replacer can delete or redefine a later property. Snapshot names only.
@@ -257,26 +261,32 @@ impl Writer<'_> {
         let keys = if let Some(keys) = self.keys {
             keys
         } else {
-            own_keys = enumeration::properties(c, target, false, false)?
+            own_keys = enumeration::properties(c, value, false, false)?
                 .into_iter()
-                .map(|p| p.name)
-                .collect::<Vec<_>>();
+                .map(|p| match p.key {
+                    Some(key) => Ok(key),
+                    None => c.layout.intern(&c.image, &p.name),
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             &own_keys
         };
-        for name in keys {
-            let key = c.layout.intern(&c.image, name)?;
+        for &key in keys {
+            let name = c
+                .layout
+                .name_units(&c.image, key)
+                .ok_or("Missing JSON property name.")?;
             let item = objects::get(c, value, key)?.unwrap_or(UNDEF);
             let before = self.out.len();
             if before != first {
                 self.out.push(b',' as u16);
             }
             self.newline(self.stack.len());
-            quote(&mut self.out, name.encode_utf16());
+            quote(&mut self.out, name.iter().copied());
             self.out.push(b':' as u16);
             if !self.gap.is_empty() {
                 self.out.push(b' ' as u16);
             }
-            if !self.write(c, value, name, item)? {
+            if !self.write(c, value, &name, item)? {
                 self.out.truncate(before);
             }
         }
@@ -344,7 +354,7 @@ impl Json {
         } else {
             UNDEF
         };
-        if !writer.write(c, parent, "", value)? {
+        if !writer.write(c, parent, &[], value)? {
             return Ok(UNDEF);
         }
         super::strings::emit(c, writer.out)

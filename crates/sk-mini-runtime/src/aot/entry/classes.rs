@@ -86,6 +86,7 @@ pub(super) fn set_parent(c: &mut Calls<'_>, object: u64, parent: u64) -> Result<
                 | NativeCell::Bound(_)
                 | NativeCell::Collection(_)
                 | NativeCell::WeakCollection(_)
+                | NativeCell::Boxed(_)
         )
     ) || (parent != NULL
         && !matches!(
@@ -97,6 +98,7 @@ pub(super) fn set_parent(c: &mut Calls<'_>, object: u64, parent: u64) -> Result<
                     | NativeCell::Array(_)
                     | NativeCell::Collection(_)
                     | NativeCell::WeakCollection(_)
+                    | NativeCell::Boxed(_)
                     | NativeCell::Bound(_)
                     | NativeCell::Host(..)
             )
@@ -124,15 +126,17 @@ pub(super) fn set_parent(c: &mut Calls<'_>, object: u64, parent: u64) -> Result<
 }
 
 fn prototype(c: &mut Calls<'_>, constructor: u64) -> Result<u64, String> {
-    let key = c.layout.key(&c.image, "prototype")?;
+    let key = c.layout.intern(&c.image, "prototype")?;
     objects::get(c, constructor, key)?
-        .filter(|&value| {
-            matches!(
-                c.vm.native_cell(value),
-                Some(NativeCell::Object(_) | NativeCell::Host(..))
-            )
-        })
-        .ok_or_else(|| "The AOT constructor has no object prototype.".into())
+        .filter(|&value| value == NULL || super::numbers::is_object(c, value))
+        .ok_or_else(|| "The AOT constructor prototype must be an object or null.".into())
+}
+
+fn allocation_parent(c: &mut Calls<'_>, target: u64, fallback: u64) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, "prototype")?;
+    Ok(objects::get(c, target, key)?
+        .filter(|&value| super::numbers::is_object(c, value))
+        .unwrap_or(fallback))
 }
 
 fn make_class(
@@ -156,7 +160,7 @@ fn make_class(
     let words = c.layout.object(None, vec![ctor_key], &[constructor])?;
     let proto = c.vm.alloc_native(NativeCell::Object(words))?.bits;
     objects::put(c, constructor, proto_key, proto)?;
-    if !matches!(parent, 0 | NULL | UNDEF) {
+    if !matches!(parent, 0 | UNDEF) {
         set_parent(c, proto, parent)?;
     }
     if !matches!(heritage, 0 | NULL | UNDEF) {
@@ -231,7 +235,7 @@ fn method(
     bits: u32,
 ) -> Result<(), String> {
     let key = match c.vm.native_cell(property) {
-        Some(NativeCell::String(s)) => c.layout.intern(&c.image, &s.to_string_lossy())?,
+        Some(NativeCell::String(_)) => descriptors::property_key(c, property)?,
         Some(NativeCell::Symbol(s)) => s[9] as u32,
         _ => return Err("Expected a string or symbol class method name.".into()),
     };
@@ -245,7 +249,11 @@ fn method(
 
 fn make_this(c: &mut Calls<'_>, constructor: u64, target: u64) -> Result<u64, String> {
     let id = function(c, constructor)?;
-    let parent = prototype(c, target)?;
+    let parent = allocation_parent(
+        c,
+        target,
+        c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits,
+    )?;
     let program = c.image.section(PROGRAM_TABLES).unwrap();
     let row = range(program, CONSTRUCTED_ALLOCATIONS, 6)
         .ok_or("Invalid AOT constructor allocation table.")?
@@ -304,8 +312,14 @@ unsafe extern "sysv64" fn construct_prototype(
     instance: InstancePtr,
     target: u64,
 ) -> OperationResult {
-    // SAFETY: both prototype reads take a rooted constructor and return its object.
-    let value = unsafe { class_prototype(instance, target) };
+    // SAFETY: the calling frame retains new.target.
+    let c = unsafe { calls(instance) };
+    let value = allocation_parent(
+        c,
+        target,
+        c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits,
+    )
+    .unwrap_or_else(|e| c.fail(e));
     OperationResult {
         value,
         exception: 0,
@@ -323,7 +337,10 @@ unsafe extern "sysv64" fn resolve_heritage(
         };
     }
     // SAFETY: for an existing class the parent is its prototype.
-    unsafe { construct_prototype(instance, heritage) }
+    OperationResult {
+        value: unsafe { class_prototype(instance, heritage) },
+        exception: 0,
+    }
 }
 
 unsafe extern "sysv64" fn set_construct_prototype(
@@ -353,11 +370,7 @@ unsafe extern "sysv64" fn set_literal_prototype(
 ) -> u64 {
     // SAFETY: the stub holds the literal and prototype in this frame.
     let c = unsafe { calls(instance) };
-    let primitive = parent != NULL
-        && matches!(
-            c.vm.native_cell(parent),
-            None | Some(NativeCell::String(_) | NativeCell::Symbol(_))
-        );
+    let primitive = parent != NULL && !super::numbers::is_object(c, parent);
     if (strict != 0 || !primitive)
         && let Err(e) = set_parent(c, object, parent)
     {
@@ -400,6 +413,20 @@ pub(super) fn construct(
     target: u64,
     args: &[u64],
 ) -> Result<u64, String> {
+    if let Some(NativeCell::Bound(bound)) = c.vm.native_cell(callee) {
+        let constructor = bound[4];
+        if !super::proxy::constructible(c, constructor) {
+            return Err("The bound target is not a constructor.".into());
+        }
+        let mut values = bound[6..].to_vec();
+        values.extend_from_slice(args);
+        let target = if target == callee {
+            constructor
+        } else {
+            target
+        };
+        return construct(c, constructor, target, &values);
+    }
     if let Some(p) = super::proxy::of(c, callee) {
         return p.construct(c, target, args);
     }
@@ -416,10 +443,7 @@ pub(super) fn construct(
         }
         values.extend_from_slice(args);
         let value = c.invoke_entry(callee, receiver, &values, true)?;
-        if !matches!(
-            c.vm.native_cell(value),
-            None | Some(NativeCell::String(_) | NativeCell::Symbol(_))
-        ) {
+        if super::numbers::is_object(c, value) {
             return Ok(value);
         }
         if receiver == UNDEF {
@@ -435,7 +459,7 @@ pub(super) fn construct(
     }
     let value = c.host_construct(callee, args)?;
     if target != callee {
-        let parent = prototype(c, target)?;
+        let parent = allocation_parent(c, target, objects::parent(c, value))?;
         set_parent(c, value, parent)?;
     }
     Ok(value)

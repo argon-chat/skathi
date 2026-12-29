@@ -22,17 +22,14 @@ fn matches_at(s: &FlatString, n: &FlatString, at: usize) -> bool {
 }
 
 fn search(s: &FlatString, n: &FlatString, position: i32, reverse: bool) -> u64 {
-    let Some(last) = s.len().checked_sub(n.len()) else {
-        return u64::MAX;
-    };
-    let found = if reverse {
-        (0..=last.min(position.max(0) as u32))
-            .rev()
-            .find(|&at| matches_at(s, n, at as usize))
-    } else {
-        (position as u32..=last).find(|&at| matches_at(s, n, at as usize))
-    };
-    found.map_or(u64::MAX, u64::from)
+    crate::aot::string::find_units(
+        s.len() as usize,
+        |i| s.unit(i),
+        n.len() as usize,
+        |i| n.unit(i),
+        position as u32,
+        reverse,
+    ) as u64
 }
 
 unsafe fn pair(
@@ -358,7 +355,7 @@ unsafe extern "sysv64" fn unit(instance: InstancePtr, base: u64, index: u32) -> 
 pub(super) fn from_codes(c: &mut Calls<'_>, points: bool, args: &[u64]) -> Result<u64, String> {
     let mut units = Vec::with_capacity(args.len());
     for &arg in args {
-        let n = super::numbers::number(c, arg)?;
+        let n = super::numbers::coerce(c, arg)?;
         if !points {
             units.push(n.trunc().rem_euclid(65536.) as u16);
         } else if n.fract() != 0. || !(0.0..=0x10ffff as f64).contains(&n) {

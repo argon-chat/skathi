@@ -33,7 +33,7 @@ pub(super) fn parse(c: &mut Calls<'_>, units: &[u16], reviver: u64) -> Result<u6
         return Ok(value);
     };
     objects::store(c, root, key, value)?;
-    revive(c, reviver, &sources, root, "", 0)
+    revive(c, reviver, &sources, root, key, 0)
 }
 
 struct Reader<'a> {
@@ -113,9 +113,7 @@ impl Reader<'_> {
             let object = c.new_object(c.bindings.intrinsics[&OBJECT_PROTOTYPE].bits)?;
             self.whitespace();
             while !self.take(b'}') {
-                let name = String::from_utf16(&self.string()?)
-                    .map_err(|_| "Unpaired surrogate in an AOT property name.")?;
-                let key = c.layout.intern(&c.image, &name)?;
+                let key = c.layout.intern_units(&c.image, &self.string()?)?;
                 if let Some(sources) = &mut self.sources {
                     sources.remove(&(object, key));
                 }
@@ -180,7 +178,7 @@ fn revive(
     reviver: u64,
     sources: &Sources<'_>,
     parent: u64,
-    name: &str,
+    key: u32,
     depth: usize,
 ) -> Result<u64, String> {
     if depth > MAX_NESTING {
@@ -188,13 +186,11 @@ fn revive(
             "JSON.parse reviver nesting exceeds {MAX_NESTING} levels."
         ));
     }
-    let key = c.layout.intern(&c.image, name)?;
     let value = objects::get(c, parent, key)?.unwrap_or(UNDEF);
     let context = c.new_object(c.bindings.intrinsics[&OBJECT_PROTOTYPE].bits)?;
     if numbers::is_object(c, value) {
-        let visit = |c: &mut Calls<'_>, name: &str| -> Result<(), String> {
-            let result = revive(c, reviver, sources, value, name, depth + 1)?;
-            let child = c.layout.intern(&c.image, name)?;
+        let visit = |c: &mut Calls<'_>, child: u32| -> Result<(), String> {
+            let result = revive(c, reviver, sources, value, child, depth + 1)?;
             if result == UNDEF {
                 objects::delete(c, value, child, false)?;
             } else if descriptors::configurable(c, value, child)
@@ -206,11 +202,16 @@ fn revive(
         };
         if let Some(NativeCell::Array(a)) = c.vm.native_cell(value) {
             for i in 0..a.len() {
-                visit(c, &i.to_string())?;
+                let child = c.layout.intern(&c.image, &i.to_string())?;
+                visit(c, child)?;
             }
         } else {
             for property in enumeration::properties(c, value, false, false)? {
-                visit(c, &property.name)?;
+                let child = match property.key {
+                    Some(key) => key,
+                    None => c.layout.intern(&c.image, &property.name)?,
+                };
+                visit(c, child)?;
             }
         }
     } else if let Some(&(original, source)) = sources.get(&(parent, key))
@@ -220,6 +221,6 @@ fn revive(
         let source = strings::emit(c, source.to_vec())?;
         objects::store(c, context, key, source)?;
     }
-    let name = c.vm.alloc_native(NativeCell::string(name))?;
-    c.host_call(reviver, parent, &[name.bits, value, context])
+    let name = c.property_name(key)?;
+    c.host_call(reviver, parent, &[name, value, context])
 }

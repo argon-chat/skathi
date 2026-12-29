@@ -397,6 +397,13 @@ impl Calls<'_> {
     }
 
     pub(super) fn property_name(&mut self, id: u32) -> Result<u64, String> {
+        if (0x8000_0000..0xc000_0000).contains(&id) {
+            let units = self
+                .layout
+                .name_units(&self.image, id)
+                .ok_or("Unknown dynamic property name.")?;
+            return super::strings::emit(self, units);
+        }
         if let Some(value) = self.constants.keys.get(&id) {
             return Ok(value.bits);
         }

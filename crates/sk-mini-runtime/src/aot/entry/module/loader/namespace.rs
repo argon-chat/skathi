@@ -30,7 +30,7 @@ pub(in crate::aot::entry) fn export(c: &Calls<'_>, base: u64, key: u32) -> Optio
         value.ok_or_else(|| {
             format!(
                 "Cannot access '{}' before initialization.",
-                c.image.identifier(key).unwrap_or_default()
+                c.layout.name(&c.image, key).unwrap_or_default()
             )
         })
     }))
@@ -123,14 +123,13 @@ pub(super) fn get_namespace(
             if row[3] & 7 >= 4 {
                 continue;
             }
-            let key = small(row, 0);
-            if c.image.identifier(key).is_none() {
-                return Err(INVALID.to_owned());
-            }
+            let name = c.image.module_text(small(row, 0))?;
+            let key = c.layout.intern(&c.image, &name)?;
             keys.push(key);
             bind(c, namespace, key, row, environment, 0)?;
         }
-        if data[14] & 7 == module_kind::COMMON_JS {
+        let common_js = data[14] & 7 == module_kind::COMMON_JS;
+        if common_js {
             let value = require(c, id, u32::MAX, None)?;
             let default = c.layout.intern(&c.image, "default")?;
             objects::store(c, namespace, default, value)?;
@@ -148,6 +147,10 @@ pub(super) fn get_namespace(
         let key = descriptors::property_key(c, symbol)?;
         let tag = string(c, "Module")?;
         objects::store(c, namespace, key, tag)?;
+        let Some(NativeCell::Object(words)) = c.vm.native_cell_mut(namespace) else {
+            return Err(INVALID.into());
+        };
+        c.layout.guard_stores(words)?;
         let cells = &mut c.vm.native_cells;
         cells
             .descriptors
@@ -155,12 +158,17 @@ pub(super) fn get_namespace(
             .or_default()
             .insert(key, 0);
         let added = cells.added_keys.entry(namespace).or_default();
+        let level = if common_js || !keys.is_empty() {
+            Integrity::Sealed
+        } else {
+            Integrity::Frozen
+        };
         for key in keys {
             if !added.contains(&key) {
                 added.push(key);
             }
         }
-        cells.integrity.insert(namespace, Integrity::Frozen);
+        cells.integrity.insert(namespace, level);
         if !deferred
             && environment == 0
             && data[13] & 2 != 0

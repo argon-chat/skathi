@@ -1,4 +1,5 @@
 use super::*;
+use crate::aot::entry;
 struct Atom {
     key: String,
     private: Option<usize>,
@@ -123,6 +124,13 @@ impl Vm {
         }
     }
     pub(in crate::engine) fn define_data(&mut self, v: V, k: &str, x: V, attrs: u32) -> bool {
+        if let Some(Cell::Aot(cell)) = self.cell(v) {
+            return entry::define_property(self, cell.address(), k, x, attrs, None)
+                .inspect_err(|e| {
+                    self.fail(e.clone());
+                })
+                .is_ok();
+        }
         if let Some((target, handler)) = self.proxy(v) {
             let key = self.string(k.to_owned());
             let desc = self.object(None);
@@ -319,7 +327,21 @@ unsafe extern "C" fn rjs_define_accessor(
     set: u64,
     attrs: u32,
 ) -> i32 {
-    let Some(o) = vm(g).props_mut(dec(obj)) else {
+    let m = vm(g);
+    if let Some(Cell::Aot(cell)) = m.cell(dec(obj)) {
+        if slot(a).is_some() {
+            return 2;
+        }
+        let pair = Some([dec(get), dec(set)]);
+        return match entry::define_property(m, cell.address(), key(a), U, attrs, pair) {
+            Ok(()) => 0,
+            Err(error) => {
+                m.fail(error);
+                2
+            }
+        };
+    }
+    let Some(o) = m.props_mut(dec(obj)) else {
         return 2;
     };
     let k = key(a);
@@ -571,6 +593,15 @@ unsafe extern "C" fn rjs_delete(g: G, obj: u64, a: G) -> i32 {
 }
 
 pub(super) fn delete_key(m: &mut Vm, v: V, k: &str) -> i32 {
+    if let Some(Cell::Aot(cell)) = m.cell(v) {
+        return match entry::delete_property(m, cell.address(), k) {
+            Ok(deleted) => i32::from(deleted),
+            Err(error) => {
+                m.fail(error);
+                -1
+            }
+        };
+    }
     if let Some((target, handler)) = m.proxy(v) {
         let key = m.string(k.to_owned());
         return match m.trap(handler, "deleteProperty", &[target, key]) {
@@ -640,5 +671,50 @@ unsafe extern "C" fn JSObjectSetPrototype(g: G, obj: G, proto: *const c_void) {
     let v = dec(proto as u64);
     if let Some(o) = vm(g).props_mut(dec(obj as u64)) {
         o.proto = idx(v).map(|_| v)
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_definitions_delete_and_private_roots_share_one_owner() {
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+    let bytes = compile(
+        r#"
+        globalThis.owner = {};
+        globalThis.getValue = function(this: {x:number}) { return this.x + 1; };
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: the module and its private slot stay rooted, and the atoms belong to g.
+    unsafe {
+        let g = m.context();
+        m.evaluate(1).unwrap();
+        let [owner, getter] = ["owner", "getValue"].map(|name| {
+            let value = m.global(name).unwrap();
+            enc(vm(g).host_value(value.bits).unwrap())
+        });
+        let private = rjs_atom_private(g, std::ptr::null(), 0);
+        let x = atom("x".into());
+        let y = atom("y".into());
+        let child = vm(g).string("retained".into());
+        assert_eq!(rjs_define(g, owner, private, enc(child), 0), 0);
+        assert_eq!(rjs_define(g, owner, x, enc(num(41.)), 0), 0);
+        assert_eq!(rjs_define_accessor(g, owner, y, getter, enc(U), 0), 0);
+        m.collect(true);
+        let mut out = 0;
+        assert_eq!(rjs_get(g, owner, private, &mut out), 0);
+        assert_eq!(vm(g).text(dec(out)), "retained");
+        assert_eq!(rjs_get(g, owner, y, &mut out), 0);
+        assert_eq!(dec(out), num(42.));
+        assert_eq!(rjs_delete(g, owner, x), 1);
+        assert_eq!(rjs_get(g, owner, x, &mut out), 0);
+        assert_eq!(dec(out), U);
+        for key in [x, y, private] {
+            rjs_atom_free(g, key);
+        }
     }
 }

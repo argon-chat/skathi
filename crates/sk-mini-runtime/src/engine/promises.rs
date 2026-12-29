@@ -1,4 +1,6 @@
 use super::{Cell, Vm, U, V};
+use crate::aot::cell::NativeCell;
+use crate::aot::entry::AsyncArray;
 use std::collections::VecDeque;
 
 type Outcome = Result<V, V>;
@@ -24,13 +26,7 @@ enum Action {
     Restore(Outcome),
     Forward(u64),
     Group(Group, usize),
-    ArrayItem {
-        list: V,
-        index: usize,
-        mapper: V,
-        this: V,
-        mapped: bool,
-    },
+    ArrayItem(AsyncArray),
 }
 
 #[derive(Clone, Copy)]
@@ -45,9 +41,7 @@ impl Reaction {
             Action::Then(yes, no) => roots.extend([yes, no]),
             Action::Finally(f) => roots.push(f),
             Action::Restore(result) => roots.push(value(result)),
-            Action::ArrayItem {
-                list, mapper, this, ..
-            } => roots.extend([list, mapper, this]),
+            Action::ArrayItem(state) => state.trace(roots),
             Action::Resume | Action::Forward(_) | Action::Group(..) => (),
         }
     }
@@ -136,12 +130,7 @@ impl Vm {
     }
 
     pub(crate) fn promise_error(&mut self, name: &str, message: &str) -> V {
-        let error = self.object(None);
-        let kind = self.string(name.to_owned());
-        let text = self.string(message.to_owned());
-        self.set(error, "name", kind);
-        self.set(error, "message", text);
-        error
+        self.error_object(name, message.to_owned())
     }
 
     pub(crate) fn ready_for_await(&self, p: V) -> Option<V> {
@@ -210,7 +199,12 @@ impl Vm {
         }
         let then = match self.cell(src) {
             Some(Cell::Promise(_)) => U,
-            Some(cell) if cell.object().is_some() => {
+            Some(Cell::Aot(
+                NativeCell::String(_) | NativeCell::BigInt(_) | NativeCell::Symbol(_),
+            )) => {
+                return self.finish_promise(target, outcome);
+            }
+            Some(cell) if cell.object().is_some() || matches!(cell, Cell::Aot(..)) => {
                 let f = self.get(src, "then");
                 if self.failed() {
                     let reason = self.take_exception();
@@ -352,40 +346,10 @@ impl Vm {
             Action::Restore(prior) => input.and(prior),
             Action::Forward(generation) => return self.resolve_at(next, generation, input),
             Action::Group(kind, index) => return self.group_item(next, kind, index, input),
-            Action::ArrayItem {
-                list,
-                index,
-                mapper,
-                this,
-                mapped,
-            } => {
-                let item = match input {
-                    Ok(v) => v,
-                    Err(reason) => return self.promise_settle(next, true, reason),
-                };
-                if mapper != U && !mapped {
-                    let result =
-                        self.outcome(mapper, this, &[item, super::num(index as f64)], managed);
-                    let mapped = match result {
-                        Ok(v) => self.promise_resolve(v),
-                        Err(e) => return self.promise_settle(next, true, e),
-                    };
-                    self.attach_reaction(
-                        mapped,
-                        Reaction {
-                            next,
-                            action: Action::ArrayItem {
-                                list,
-                                index,
-                                mapper,
-                                this,
-                                mapped: true,
-                            },
-                        },
-                    );
-                } else {
-                    self.items_mut(list).unwrap()[index] = item;
-                    self.await_array_item(next, list, index + 1, mapper, this);
+            Action::ArrayItem(state) => {
+                if let Err(e) = state.resume(self, next, input) {
+                    let reason = self.promise_error("TypeError", &e);
+                    self.promise_settle(next, true, reason);
                 }
                 return;
             }
@@ -474,26 +438,13 @@ impl Vm {
         }
     }
 
-    pub(crate) fn start_async_array(&mut self, target: V, list: V, mapper: V, this: V) {
-        self.await_array_item(target, list, 0, mapper, this);
-    }
-
-    fn await_array_item(&mut self, next: V, list: V, index: usize, mapper: V, this: V) {
-        let Some(&v) = self.items(list).and_then(|items| items.get(index)) else {
-            return self.group_done(next, Group::All, list);
-        };
-        let p = self.promise_resolve(v);
+    pub(crate) fn await_array_item(&mut self, next: V, item: V, state: AsyncArray) {
+        let p = self.promise_resolve(item);
         self.attach_reaction(
             p,
             Reaction {
                 next,
-                action: Action::ArrayItem {
-                    list,
-                    index,
-                    mapper,
-                    this,
-                    mapped: false,
-                },
+                action: Action::ArrayItem(state),
             },
         );
     }
@@ -516,7 +467,7 @@ impl Vm {
         };
         if matches!(kind, Group::Any) {
             let reason = self.promise_error("AggregateError", "All promises were rejected");
-            self.set(reason, "errors", items);
+            self.define_data(reason, "errors", items, 2);
             self.promise_settle(target, true, reason);
         } else {
             self.promise_settle(target, false, items);

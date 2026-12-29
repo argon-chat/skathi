@@ -338,7 +338,6 @@ impl Vm {
             if let NativeCell::Host(_, v) | NativeCell::Method(_, v) = cell {
                 todo.push(*v);
             }
-            return;
         }
         if matches!(self.heap[i], Some(Cell::Str(_))) {
             return;
@@ -371,7 +370,7 @@ impl Vm {
                 todo.push(c.p);
                 todo.extend(c.saved.iter().copied());
             }
-            Cell::Iter(x, _) => todo.push(*x),
+            Cell::Iter(x, ..) => todo.push(*x),
             Cell::Map(map) => {
                 for &(k, v) in map {
                     todo.extend([k, v]);
@@ -659,6 +658,29 @@ mod tests {
         vm.gc.verify = true;
         vm.gc.slice_stress = true;
         vm
+    }
+
+    #[test]
+    fn sequence_iterators_keep_the_source_live_until_exhaustion() {
+        let mut vm = test_vm();
+        let list = vm.array(vec![num(12.)]);
+        let [keys, values, entries] =
+            ["keys", "values", "entries"].map(|key| vm.sequence(list, key, &[]));
+        vm.scoped_roots(&[keys, values, entries], |vm| {
+            vm.collect(true);
+            assert_eq!(vm.iterator_next(keys), Some(Some(num(0.))));
+            assert_eq!(vm.iterator_next(values), Some(Some(num(12.))));
+            let first = vm.iterator_next(entries).unwrap().unwrap();
+            assert_eq!(vm.items(first).unwrap(), &[num(0.), num(12.)]);
+            vm.mutate_items(list, |items| items.push(num(34.)));
+            let next = vm.get(entries, "next");
+            let record = vm.call(next, entries, &[]);
+            let pair = vm.get(record, "value");
+            assert_eq!(vm.items(pair).unwrap(), &[num(1.), num(34.)]);
+            assert_eq!(vm.iterator_next(entries), Some(None));
+            vm.mutate_items(list, |items| items.push(num(56.)));
+            assert_eq!(vm.iterator_next(entries), Some(None));
+        });
     }
 
     #[test]

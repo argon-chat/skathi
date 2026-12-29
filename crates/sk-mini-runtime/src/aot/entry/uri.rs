@@ -43,28 +43,46 @@ fn encode(s: &str, component: bool) -> String {
     result
 }
 
-fn decode(s: &str, component: bool) -> Result<String, String> {
-    let mut result = Vec::with_capacity(s.len());
-    let mut bytes = s.as_bytes();
-    while let Some((&b, tail)) = bytes.split_first() {
-        if b != b'%' {
-            result.push(b);
-            bytes = tail;
+pub(super) fn decode(s: &str, component: bool) -> Result<String, String> {
+    let output = decode_units(&s.encode_utf16().collect::<Vec<_>>(), component)?;
+    String::from_utf16(&output).map_err(|_| MALFORMED.into())
+}
+
+fn decode_units(mut input: &[u16], component: bool) -> Result<Vec<u16>, String> {
+    const PERCENT: u16 = b'%' as u16;
+    let digit = |unit: u16| {
+        char::from_u32(unit.into())
+            .and_then(|c| c.to_digit(16))
+            .ok_or(MALFORMED)
+    };
+    let mut output = Vec::with_capacity(input.len());
+    let mut bytes = Vec::new();
+    while let Some((&unit, rest)) = input.split_first() {
+        if unit != PERCENT {
+            output.push(unit);
+            input = rest;
             continue;
         }
-        let Some((&[high, low], rest)) = tail.split_first_chunk::<2>() else {
-            return Err(MALFORMED.into());
-        };
-        let digit = |b| char::from(b).to_digit(16).ok_or(MALFORMED);
-        let value = (digit(high)? * 16 + digit(low)?) as u8;
-        if !component && RESERVED.contains(&value) {
-            result.extend([b'%', high, low]);
-        } else {
-            result.push(value);
+        bytes.clear();
+        while input.first() == Some(&PERCENT) {
+            let Some((&[_, high, low], rest)) = input.split_first_chunk::<3>() else {
+                return Err(MALFORMED.into());
+            };
+            let value = (digit(high)? * 16 + digit(low)?) as u8;
+            if !component && RESERVED.contains(&value) {
+                bytes.extend([b'%', high as u8, low as u8]);
+            } else {
+                bytes.push(value);
+            }
+            input = rest;
         }
-        bytes = rest;
+        output.extend(
+            std::str::from_utf8(&bytes)
+                .map_err(|_| MALFORMED)?
+                .encode_utf16(),
+        );
     }
-    String::from_utf8(result).map_err(|_| MALFORMED.into())
+    Ok(output)
 }
 
 pub(super) fn intrinsic(c: &mut Calls<'_>, id: u32, value: u64) -> Result<u64, String> {
@@ -91,9 +109,15 @@ fn transform_text(c: &mut Calls<'_>, coding: u32, value: u64) -> Result<u64, Str
     let Some(NativeCell::String(s)) = c.vm.native_cell(text) else {
         return Err(MALFORMED.into());
     };
+    if coding <= 1 {
+        let units = c.primitive_units(text)?;
+        if !units.contains(&(b'%' as u16)) {
+            return Ok(text);
+        }
+        return super::strings::emit(c, decode_units(&units, coding == 1)?);
+    }
     let text_value = s.try_text().ok_or(MALFORMED)?;
     let result = match coding {
-        0 | 1 => decode(&text_value, coding == 1)?,
         2 | 3 => encode(&text_value, coding == 3),
         _ => return Err("Unknown AOT URI operation.".into()),
     };

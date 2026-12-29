@@ -134,27 +134,35 @@ pub(super) fn create(c: &mut Calls<'_>, map: bool) -> Result<u64, String> {
 
 pub(super) fn constructor(c: &mut Calls<'_>, map: bool, input: u64) -> Result<u64, String> {
     let owner = create(c, map)?;
+    populate(c, owner, map, input)
+}
+
+pub(super) fn populate(
+    c: &mut Calls<'_>,
+    owner: u64,
+    map: bool,
+    input: u64,
+) -> Result<u64, String> {
     if matches!(input, UNDEF | redjs::webapi::util::NULL) {
         return Ok(owner);
     }
-    let entries = super::arrays::iterable(c, input)?;
-    for v in entries {
+    let key = c.layout.intern(&c.image, if map { "set" } else { "add" })?;
+    let adder = super::objects::get(c, owner, key)?
+        .filter(|&v| c.callable(v))
+        .ok_or("The collection adder must be callable.")?;
+    super::arrays::consume(c, input, |c, item| {
         if map {
-            let Some(NativeCell::Array(pair)) = c.vm.native_cell(v) else {
-                return Err("Each AOT Map entry must be a key-value pair.".into());
-            };
-            let args = {
-                let mut values = pair.elements().map(|x| if x == 0 { UNDEF } else { x });
-                [
-                    values.next().unwrap_or(UNDEF),
-                    values.next().unwrap_or(UNDEF),
-                ]
-            };
-            method(c, owner, "set", &args)?;
+            if !super::numbers::is_object(c, item) {
+                return Err("Each Map entry must be an object.".into());
+            }
+            let key = super::arrays::access::element(c, item, 0, false)?;
+            let value = super::arrays::access::element(c, item, 1, false)?;
+            c.host_call(adder, owner, &[key, value])?;
         } else {
-            method(c, owner, "add", &[if v == 0 { UNDEF } else { v }])?;
+            c.host_call(adder, owner, &[item])?;
         }
-    }
+        Ok(())
+    })?;
     Ok(owner)
 }
 
@@ -298,6 +306,69 @@ unsafe extern "sysv64" fn reserve(p: InstancePtr, owner: u64, source: u64) {
     }
 }
 
+fn insert_index(index: &mut [u8], cap: usize, h: u32, i: usize) {
+    if cap == 8 {
+        index[i] = (h >> 16) as u8;
+        return;
+    }
+    let slots = 2 * cap;
+    let width = if cap <= 254 { 1 } else { 3 };
+    let mut at = (h as usize) & (slots - 1);
+    if index[at] != 0 {
+        index[at] |= 1;
+        at &= !7;
+        while index[at] != 0 {
+            at = (at + 1) & (slots - 1);
+        }
+    }
+    index[at] = 0x80 | ((h >> 18) as u8) << 1;
+    let entry = slots + at * width;
+    index[entry..entry + width].copy_from_slice(&i.to_le_bytes()[..width]);
+}
+
+fn find(c: &Calls<'_>, table: &[u64], start: usize, key: u64, h: u32) -> Option<usize> {
+    let cap = table[2] as u32 as usize;
+    let used = table[1] as u32 as usize;
+    let keys = &table[start..start + used];
+    if cap == 8 {
+        return keys.iter().position(|&k| k != 0 && same(c, k, key));
+    }
+    let slots = 2 * cap;
+    let width = if cap <= 254 { 1 } else { 3 };
+    let bytes = &table[3..start];
+    // SAFETY: this is the initialized compact index written by insert_index.
+    let index = unsafe {
+        std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), std::mem::size_of_val(bytes))
+    };
+    let home = h as usize & (slots - 1);
+    let tag = 0x80 | ((h >> 18) as u8) << 1;
+    let probe = |at: usize| {
+        if index[at] & !1 != tag {
+            return None;
+        }
+        let offset = slots + at * width;
+        let mut row = [0; 4];
+        row[..width].copy_from_slice(&index[offset..offset + width]);
+        let i = u32::from_le_bytes(row) as usize;
+        keys.get(i)
+            .filter(|&&k| k != 0 && same(c, k, key))
+            .map(|_| i)
+    };
+    if let Some(i) = probe(home) {
+        return Some(i);
+    }
+    if index[home] & 1 != 0 {
+        let mut at = home & !7;
+        while index[at] != 0 {
+            if let Some(i) = probe(at) {
+                return Some(i);
+            }
+            at = (at + 1) & (slots - 1);
+        }
+    }
+    None
+}
+
 fn build_with_capacity(
     c: &mut Calls<'_>,
     owner: u64,
@@ -326,22 +397,7 @@ fn build_with_capacity(
             | (u64::from(slots.max(1).ilog2()) << 32);
         for (i, &(key, value)) in entries.iter().enumerate() {
             let h = hash(c, key);
-            let index = byte_index(&mut table[3..start]);
-            if slots == 0 {
-                index[i] = (h >> 16) as u8;
-            } else {
-                let mut at = (h as usize) & (slots - 1);
-                if index[at] != 0 {
-                    index[at] |= 1;
-                    at &= !7;
-                    while index[at] != 0 {
-                        at = (at + 1) & (slots - 1);
-                    }
-                }
-                index[at] = 0x80 | ((h >> 18) as u8) << 1;
-                let entry = slots + at * width;
-                index[entry..entry + width].copy_from_slice(&i.to_le_bytes()[..width]);
-            }
+            insert_index(byte_index(&mut table[3..start]), cap, h, i);
             table[start + i] = key;
             if map {
                 table[start + cap + i] = value;
@@ -358,7 +414,9 @@ fn build_with_capacity(
     cell[3] = 0;
     if old != 0 {
         iterator::replace_table(c, old, ptr, entries)?;
+        c.vm.native_store(old);
     }
+    c.vm.native_store(owner);
     Ok(())
 }
 
@@ -416,47 +474,63 @@ pub(super) fn method(
     }
     let key = normalize(args.first().copied().unwrap_or(UNDEF));
     let value = args.get(1).copied().unwrap_or(UNDEF);
-    let (map, members) = entries(c, owner)?;
-    let mut entries = Vec::new();
-    let mut found = false;
-    for (k, v) in members {
-        if same(c, k, key) {
-            found = true;
-            match name {
-                "get" if map => return Ok(v),
-                "has" => return Ok(enc_bool(true)),
-                "delete" => continue,
-                "set" if map => {
-                    entries.push((k, value));
-                    continue;
-                }
-                "add" if !map => return Ok(owner),
-                _ => return Err(INVALID.into()),
-            }
-        }
-        if !matches!(name, "get" | "has") {
-            entries.push((k, v));
-        }
-    }
+    let (map, ptr) = storage(c, owner)?;
+    let h = hash(c, key);
+    let (found, used, cap) = if ptr == 0 {
+        (None, 0, 0)
+    } else {
+        let Some(NativeCell::CompactTable(t, start)) = c.vm.native_cell(ptr) else {
+            return Err(INVALID.into());
+        };
+        (
+            find(c, t, *start, key, h),
+            t[1] as u32 as usize,
+            t[2] as u32 as usize,
+        )
+    };
     match name {
-        "get" if map => return Ok(UNDEF),
-        "has" => return Ok(enc_bool(false)),
-        "delete" if !found => return Ok(enc_bool(false)),
-        "delete" => {}
-        "set" if map => {
-            if !found {
-                entries.push((key, value));
-            }
+        "get" if map => {
+            return Ok(match found {
+                Some(i) => columns(c, owner)?.2[i],
+                None => UNDEF,
+            })
         }
-        "add" if !map => entries.push((key, key)),
+        "has" => return Ok(enc_bool(found.is_some())),
+        "delete" => {
+            if found.is_none() {
+                return Ok(enc_bool(false));
+            }
+            let items = entries(c, owner)?
+                .1
+                .filter(|&(k, _)| !same(c, k, key))
+                .collect::<Vec<_>>();
+            build(c, owner, map, &items)?;
+            return Ok(enc_bool(true));
+        }
+        "set" if map => {}
+        "add" if !map && found.is_some() => return Ok(owner),
+        "add" if !map => {}
         _ => return Err("Invalid Map or Set operation.".into()),
     }
-    build(c, owner, map, &entries)?;
-    Ok(if name == "delete" {
-        enc_bool(true)
+    if found.is_none() && used == cap {
+        let mut items = entries(c, owner)?.1.collect::<Vec<_>>();
+        items.push((key, value));
+        build(c, owner, map, &items)?;
     } else {
-        owner
-    })
+        let Some(NativeCell::CompactTable(t, start)) = c.vm.native_cell_mut(ptr) else {
+            return Err(INVALID.into());
+        };
+        if found.is_none() {
+            insert_index(byte_index(&mut t[3..*start]), cap, h, used);
+            t[*start + used] = key;
+            t[1] += 1 + (1 << 32);
+        }
+        if map {
+            t[*start + cap + found.unwrap_or(used)] = value;
+        }
+        c.vm.native_store(ptr);
+    }
+    Ok(owner)
 }
 
 type InstancePtr = *const *const RuntimeTable;
