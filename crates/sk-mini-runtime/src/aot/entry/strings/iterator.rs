@@ -129,7 +129,7 @@ pub(super) fn step(c: &mut Calls<'_>, id: u32, receiver: u64) -> Result<Option<u
             if flags & 4 != 0 {
                 return Ok(None);
             }
-            let result = regexp::next_match(c, regex, input, flags & 2 != 0)?;
+            let result = regexp::next_match(c, regex, input, flags)?;
             if result.is_none() || flags & 1 == 0 {
                 let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(receiver) else {
                     unreachable!()

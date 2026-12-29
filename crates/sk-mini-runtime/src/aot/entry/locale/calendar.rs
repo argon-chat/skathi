@@ -280,6 +280,59 @@ pub(in super::super) fn date(
     render(&formatter, ms)
 }
 
+fn pattern(locale: &CStr, spec: &[u16]) -> Result<Vec<u16>, String> {
+    let mut status = 0;
+    // SAFETY: locale is terminated and the owned generator outlives both output calls.
+    unsafe {
+        let generator = owned(
+            patterns_open(locale.as_ptr(), &mut status),
+            status,
+            patterns_close,
+        )?;
+        output(|out, size, status| {
+            best(
+                generator.0,
+                spec.as_ptr(),
+                spec.len() as i32,
+                UDATPG_MATCH_HOUR_FIELD_LENGTH,
+                out,
+                size,
+                status,
+            )
+        })
+    }
+}
+
+fn preferred_cycle(locale: &CStr, hour12: bool) -> Result<&'static str, String> {
+    // hour12 ignores the hc extension. ICU selects the locale's preferred pair via h/H.
+    let mut base = locale.to_bytes_with_nul().to_vec();
+    let mut status = 0;
+    // SAFETY: removing a keyword keeps this ICU locale terminated within the original buffer.
+    unsafe {
+        super::set_keyword(
+            c"hours".as_ptr(),
+            null(),
+            base.as_mut_ptr().cast(),
+            base.len() as i32,
+            &mut status,
+        );
+    }
+    check(status)?;
+    let base = CStr::from_bytes_until_nul(&base).map_err(|_| "Invalid locale.")?;
+    let (spec, alternate, normal, other) = if hour12 {
+        (b'h', b'K', "h12", "h11")
+    } else {
+        (b'H', b'k', "h23", "h24")
+    };
+    let best = pattern(base, &[u16::from(spec)])?;
+    let mut fields = best.split(|&ch| ch == u16::from(b'\'')).step_by(2);
+    Ok(if fields.any(|part| part.contains(&u16::from(alternate))) {
+        other
+    } else {
+        normal
+    })
+}
+
 pub(super) fn prepare(
     c: &mut Calls<'_>,
     id: u32,
@@ -296,7 +349,8 @@ pub(super) fn prepare(
         return Err("Use h11, h12, h23 or h24 for hourCycle.".into());
     }
     if hour12 != UNDEF {
-        loc = super::keyword(loc, c"hours", if c.truthy(hour12) { "h12" } else { "h23" })?;
+        let preferred = preferred_cycle(&loc, c.truthy(hour12))?;
+        loc = super::keyword(loc, c"hours", preferred)?;
     } else if let Some(cycle) = cycle {
         loc = super::keyword(loc, c"hours", &cycle)?;
     }
@@ -329,22 +383,7 @@ pub(super) fn prepare(
         } else {
             date = Style::Pattern;
             time = Style::Pattern;
-            let generator = owned(
-                patterns_open(loc.as_ptr(), &mut status),
-                status,
-                patterns_close,
-            )?;
-            output(|out, size, status| {
-                best(
-                    generator.0,
-                    spec.as_ptr(),
-                    spec.len() as i32,
-                    UDATPG_MATCH_HOUR_FIELD_LENGTH,
-                    out,
-                    size,
-                    status,
-                )
-            })?
+            pattern(&loc, &spec)?
         };
         let fmt = owned(
             format_open(

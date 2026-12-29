@@ -118,14 +118,7 @@ impl Formatter {
 
     fn render(&self, value: f64) -> Result<String, String> {
         if self.number() {
-            let decimal = if value == f64::INFINITY {
-                "Infinity".to_owned()
-            } else if value == f64::NEG_INFINITY {
-                "-Infinity".to_owned()
-            } else {
-                value.to_string()
-            };
-            super::number::render(&self.handle, &decimal)
+            super::number::render(&self.handle, &super::numbers::intl_number(value))
         } else if value.is_finite() && value.abs() <= 8.64e15 {
             super::calendar::render(&self.handle, value.trunc())
         } else {
@@ -233,13 +226,16 @@ fn bound_format(c: &mut Calls<'_>, id: u32, object: u64, args: &[u64]) -> Result
     if number != formatter.number() {
         return Err(INVALID.into());
     }
-    let text = if number && let Some(NativeCell::BigInt(words)) = c.vm.native_cell(value) {
-        super::number::render(
+    let text = match (number, c.vm.native_cell(value)) {
+        (true, Some(NativeCell::BigInt(words))) => super::number::render(
             &formatter.handle,
             &super::super::bigint::read(words).to_string(),
-        )?
-    } else {
-        formatter.render(super::numbers::number(c, value)?)?
+        )?,
+        (true, Some(NativeCell::String(s))) => super::number::render(
+            &formatter.handle,
+            &super::numbers::intl_string(&s.to_string_lossy()),
+        )?,
+        _ => formatter.render(super::numbers::number(c, value)?)?,
     };
     Ok(c.vm.alloc_native(NativeCell::string(&text))?.bits)
 }
@@ -317,6 +313,41 @@ mod tests {
         entry::{callbacks, tests::fixture},
         Value,
     };
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn number_format_preserves_mathematical_values_and_even_ties() {
+        fixture(
+            r#"(n: number, negative: number, zero: number, tag: string) {
+            const options = {useGrouping:false,maximumFractionDigits:100};
+            const f = new Intl.NumberFormat(tag, options);
+            const amount = f.format as (value: unknown) => string;
+            return [n.toLocaleString(tag, options), f.format(n), amount(negative), amount(zero),
+                f.format("9007199254740993"), amount(" +9.007199254740993e15 "),
+                amount("0x20000000000001"), amount(9007199254740993n),
+                amount("-.5"), amount("-0"), amount(""), amount("1.2e1000"), amount("12e"),
+                amount({valueOf() {return "9007199254740993.125";}})
+            ].join("|");
+        }"#,
+            |m, f| {
+                let n = 956896999154885.25;
+                let args = [
+                    Value::number(n),
+                    Value::number(-n),
+                    Value::number(-0.),
+                    m.string("en").unwrap(),
+                ];
+                // SAFETY: the primitive arguments are rooted for the synchronous formatter calls.
+                let value = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(
+                    m.text(&value).unwrap(),
+                    "956896999154885.2|956896999154885.2|-956896999154885.2|-0|\
+                     9007199254740993|9007199254740993|9007199254740993|9007199254740993|\
+                     -0.5|-0|0|∞|NaN|9007199254740993.125"
+                );
+            },
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
@@ -471,6 +502,23 @@ mod tests {
             let data = &mut storage[start..start + bytes.len()];
             data.copy_from_slice(&bytes);
             redjs::icu::set_common_data(data).unwrap();
+            fixture(
+                r#"(tag: string) {
+                    const d = new Date(0);
+                    return [
+                        d.toLocaleTimeString("ja-JP", {hour:"numeric",hour12:true,timeZone:"UTC"}),
+                        new Intl.DateTimeFormat(tag, {hour:"numeric",hourCycle:"h23",hour12:true,timeZone:"UTC"}).format(d),
+                        d.toLocaleTimeString("en-US-u-hc-h11", {hour:"numeric",hour12:true,timeZone:"UTC"}),
+                    ].join("|");
+                }"#,
+                |m, f| {
+                    let tag = m.string("ja-JP-u-hc-h12").unwrap();
+                    // SAFETY: the locale is rooted until the fixture finishes.
+                    let value = unsafe { m.call(f, &[tag]) }.unwrap();
+                    let output = m.text(&value).unwrap();
+                    assert!(output.starts_with("午前0時|午前0時|12"), "{output}");
+                },
+            );
         }
         fixture(
             r#"(n: number, tag: string) {

@@ -132,6 +132,30 @@ fn group_name(mut units: &[u16]) -> Option<String> {
     String::from_utf16(&name).ok()
 }
 
+pub(super) fn named_indices(
+    source: &[u16],
+    flags: u32,
+    count: usize,
+    matched: impl Fn(usize) -> bool,
+) -> Vec<(String, usize)> {
+    let mut names = Vec::<(String, usize)>::new();
+    capture_layout(source, flags, |i, raw| {
+        if i >= count {
+            return;
+        }
+        if let Some(name) = group_name(raw) {
+            if let Some((_, index)) = names.iter_mut().find(|(key, _)| *key == name) {
+                if matched(i) {
+                    *index = i;
+                }
+            } else {
+                names.push((name, i));
+            }
+        }
+    });
+    names
+}
+
 fn materialize(
     c: &mut Calls<'_>,
     re: u64,
@@ -166,26 +190,9 @@ fn materialize(
                 .iter()
                 .map(|&pair| range(pair, s.len()))
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut names = Vec::<(String, usize)>::new();
-            capture_layout(&source, flags, |i, raw| {
-                if i >= count {
-                    return;
-                }
-                if let Some(name) = group_name(raw) {
-                    if let Some((_, index)) = names.iter_mut().find(|(key, _)| *key == name) {
-                        if bounds[i].is_some() {
-                            *index = i;
-                        }
-                    } else {
-                        names.push((name, i));
-                    }
-                }
-            });
+            let names = named_indices(&source, flags, count, |i| bounds[i].is_some());
             exec::result(c, input, first.start, flags, |c, indices| {
-                let keys = names
-                    .iter()
-                    .map(|(key, index)| (key.as_str(), Some(*index)));
-                exec::capture_values(c, &s, bounds.iter().cloned(), keys, indices)
+                exec::capture_values(c, &s, bounds.iter().cloned(), &names, indices)
             })?
         }
         _ => return Err("Unknown AOT regular expression match form.".into()),

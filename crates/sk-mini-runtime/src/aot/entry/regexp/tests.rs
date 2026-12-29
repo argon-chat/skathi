@@ -9,6 +9,35 @@ use crate::aot::{
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn regexp_own_properties_shadow_inherited_accessors() {
+    fixture(
+        r#"(name: string) {
+            const re = /a/gi;
+            const before = Object.getOwnPropertyNames(re).join();
+            const inherited = re[name];
+            Object.defineProperty(re, name, {value: "custom", configurable: true});
+            const override = re[name];
+            const direct = [re.source, re.flags, re.global].join();
+            Reflect.deleteProperty(re, name);
+            return [before, inherited, override, direct, re[name]].join("|");
+        }"#,
+        |m, f| {
+            for (name, expected) in [
+                ("source", "lastIndex|a|custom|custom,gi,true|a"),
+                ("flags", "lastIndex|gi|custom|a,custom,true|gi"),
+                ("global", "lastIndex|true|custom|a,gi,custom|true"),
+            ] {
+                let key = m.string(name).unwrap();
+                // SAFETY: the fixture reads a rooted key in its own synchronous realm.
+                let result = unsafe { m.call(f, &[key]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), expected, "{name}");
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn flat_programs_match_latin1_and_utf16_and_finish_from_vm_bounds() {
     let bytes = compile(
         r#"

@@ -273,10 +273,16 @@ impl JsString {
         }
         let first = args.first().copied().unwrap_or(UNDEF);
         let second = args.get(1).copied().unwrap_or(UNDEF);
-        if id == js::STRING_PROTO_SPLIT
-            && !matches!(receiver, UNDEF | NULL)
-            && !matches!(first, UNDEF | NULL)
-        {
+        if matches!(receiver, UNDEF | NULL) {
+            return Err("String method requires a non-null receiver.".into());
+        }
+        if matches!(
+            id,
+            js::STRING_PROTO_MATCH | js::STRING_PROTO_MATCH_ALL | js::STRING_PROTO_SEARCH
+        ) {
+            return regexp::string_method(c, id, receiver, first);
+        }
+        if id == js::STRING_PROTO_SPLIT && !matches!(first, UNDEF | NULL) {
             let symbol = c.bindings.intrinsics[&js::SYMBOL_SPLIT].bits;
             let key = super::super::descriptors::property_key(c, symbol)?;
             if let Some(split) = objects::get(c, first, key)?
@@ -285,7 +291,7 @@ impl JsString {
                 return c.host_call(split, first, &[receiver, second]);
             }
         }
-        let base = Self::receiver(c, receiver)?;
+        let base = text(c, receiver)?;
         match id {
             js::STRING_PROTO_CONCAT => {
                 let mut output = c.primitive_units(base)?;
@@ -334,9 +340,6 @@ impl JsString {
                     args.get(2).copied().unwrap_or(UNDEF),
                 )
                 .map(enc_i32)
-            }
-            js::STRING_PROTO_MATCH | js::STRING_PROTO_MATCH_ALL | js::STRING_PROTO_SEARCH => {
-                regexp::string_method(c, id, base, first)
             }
             js::STRING_PROTO_AT
             | js::STRING_PROTO_CHAR_AT
@@ -391,15 +394,12 @@ impl JsString {
                 } else {
                     coerce(c, second)?.trunc().rem_euclid(4294967296.) as u32
                 };
+                let separator = text(c, first)?;
                 if first == UNDEF || limit == 0 {
                     let values = [base];
                     let a = Array::new(&values[..usize::from(limit != 0)])?;
                     return Ok(c.vm.alloc_native(NativeCell::Array(a))?.bits);
                 }
-                if let Some(result) = super::super::regexp::split(c, base, first, limit)? {
-                    return Ok(result);
-                }
-                let separator = text(c, first)?;
                 split_string(c, base, separator, limit)
             }
             js::STRING_PROTO_ENDS_WITH
@@ -447,6 +447,33 @@ mod tests {
     use super::*;
     use crate::aot::{entry::tests::fixture, Value};
     use redjs::webapi::util::{FALSE, TRUE};
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn string_pattern_hooks_receive_original_receiver_and_split_can_be_disabled() {
+        fixture(
+            r#"() {
+                const receiver = { toString() { throw new Error("premature conversion"); } };
+                const same = (v: unknown) => v === receiver;
+                const pattern = { flags: "g", [Symbol.match]: same, [Symbol.matchAll]: same, [Symbol.search]: same };
+                const log = [];
+                for (const key of ["match", "matchAll", "search"]) {
+                    log.push(String.prototype[key].call(receiver, pattern));
+                }
+                for (const value of [undefined, null]) {
+                    const re = /,/;
+                    Object.defineProperty(re, Symbol.split, {value});
+                    log.push("a,b".split(re).join("-"));
+                }
+                return log.join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: the fixture and callbacks finish before the image is dropped.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "true|true|true|a,b|a,b");
+            },
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]

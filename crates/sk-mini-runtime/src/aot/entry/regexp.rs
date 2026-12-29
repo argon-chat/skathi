@@ -1,9 +1,10 @@
 use super::{
-    operations::calls, Calls, Header, NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT,
+    descriptors, keyed, numbers, objects, operations::calls, strings, Calls, Header, NativeCell,
+    OperationResult, RuntimeTable, ENTRY_COUNT,
 };
-use crate::aot::abi::{js, op, ty};
+use crate::aot::abi::{builtin, js, op};
 use crate::aot::{cell::Words, string::FlatString, word};
-use redjs::webapi::util::{enc_bool, enc_i32, UNDEF};
+use redjs::webapi::util::{enc_bool, enc_i32, NULL, UNDEF};
 use regress::{Flags, Match, Regex};
 mod escape;
 mod exec;
@@ -17,6 +18,16 @@ pub(super) use split::split;
 type InstancePtr = *const *const RuntimeTable;
 const RECORDS: usize = 18;
 const FLAGS: &str = "dgimsuvy";
+const FLAG_NAMES: [&str; 8] = [
+    "hasIndices",
+    "global",
+    "ignoreCase",
+    "multiline",
+    "dotAll",
+    "unicode",
+    "unicodeSets",
+    "sticky",
+];
 const GLOBAL: u32 = 2;
 const IGNORE_CASE: u32 = 4;
 const MULTILINE: u32 = 8;
@@ -102,25 +113,46 @@ fn publish(c: &mut Calls<'_>, mut o: Words) -> Result<u64, String> {
     if let Some(proto) = c.bindings.intrinsics.get(&PROTOTYPE) {
         c.vm.native_cells.prototypes.insert(bits, proto.bits);
     }
+    let key = c.layout.intern(&c.image, "lastIndex")?;
+    let cells = &mut c.vm.native_cells;
+    cells
+        .descriptors
+        .entry(bits)
+        .or_default()
+        .insert(key, descriptors::WRITABLE);
+    cells.added_keys.entry(bits).or_default().push(key);
     Ok(bits)
 }
 
-pub(super) fn property(o: &Words, key: Option<&str>) -> Option<u64> {
-    let flag = |bit: u32| enc_bool(o[7] & (1u64 << (16 + bit)) != 0);
-    Some(match key? {
-        "source" => o[16],
-        "flags" => o[15],
-        "lastIndex" => o[3],
-        "hasIndices" => flag(0),
-        "global" => flag(1),
-        "ignoreCase" => flag(2),
-        "multiline" => flag(3),
-        "dotAll" => flag(4),
-        "unicode" => flag(5),
-        "unicodeSets" => flag(6),
-        "sticky" => flag(7),
-        _ => return None,
+fn get(c: &mut Calls<'_>, object: u64, name: &str) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, name)?;
+    Ok(objects::get(c, object, key)?.unwrap_or(UNDEF))
+}
+
+fn is_regexp(c: &mut Calls<'_>, value: u64) -> Result<bool, String> {
+    if !numbers::is_object(c, value) {
+        return Ok(false);
+    }
+    let matcher = keyed::read(c, value, c.bindings.intrinsics[&js::SYMBOL_MATCH].bits)?;
+    Ok(if matcher == UNDEF {
+        exec::regexp(c, value).is_some()
+    } else {
+        c.truthy(matcher)
     })
+}
+
+fn require_global(c: &mut Calls<'_>, pattern: u64) -> Result<(), String> {
+    if is_regexp(c, pattern)? {
+        let flags = get(c, pattern, "flags")?;
+        if matches!(flags, NULL | UNDEF) {
+            return Err("Expected RegExp flags.".into());
+        }
+        let text = strings::text(c, flags)?;
+        if !c.primitive_units(text)?.contains(&u16::from(b'g')) {
+            return Err("Use a global regular expression with the g flag.".into());
+        }
+    }
+    Ok(())
 }
 
 unsafe extern "sysv64" fn new(
@@ -166,10 +198,8 @@ unsafe extern "sysv64" fn text<const INDEX: usize>(
 ) -> OperationResult {
     // SAFETY: the image holds the RegExpObject live while retrieving the cached string.
     let c = unsafe { calls(instance) };
-    let value = match c.vm.native_cell(base) {
-        Some(NativeCell::Object(o)) if o[0] == Header::regexp().bits() => o[INDEX],
-        _ => c.fail("Expected an AOT regular expression.".into()),
-    };
+    let name = if INDEX == 15 { "flags" } else { "source" };
+    let value = get(c, base, name).unwrap_or_else(|e| c.fail(e));
     OperationResult {
         value,
         exception: 0,
@@ -244,16 +274,23 @@ fn find(
     Ok(search(&compile(source, flags)?, flags, subject, start).map(|m| m.end()))
 }
 
+fn pattern_units(c: &mut Calls<'_>, pattern: u64) -> Result<Vec<u16>, String> {
+    if pattern == UNDEF {
+        return Ok(vec![]);
+    }
+    let pattern = strings::text(c, pattern)?;
+    c.primitive_units(pattern)
+}
+
 fn dynamic(c: &mut Calls<'_>, pattern: u64, flags: u32) -> Result<u64, String> {
-    let source = if pattern == UNDEF {
-        vec![]
-    } else {
-        let pattern = super::strings::text(c, pattern)?;
-        c.primitive_units(pattern)?
-    };
-    compile(&source, flags)?;
-    let count = capture_layout(&source, flags, |_, _| {});
-    create(c, &source, flags, count as u64)
+    let source = pattern_units(c, pattern)?;
+    compile_dynamic(c, &source, flags)
+}
+
+fn compile_dynamic(c: &mut Calls<'_>, source: &[u16], flags: u32) -> Result<u64, String> {
+    compile(source, flags)?;
+    let count = capture_layout(source, flags, |_, _| {});
+    create(c, source, flags, count as u64)
 }
 
 fn capture_layout(source: &[u16], flags: u32, mut named: impl FnMut(usize, &[u16])) -> usize {
@@ -293,36 +330,108 @@ impl RegExp {
     fn invoke(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
         method(c, id, receiver, args)
     }
+    #[getter(
+        source,
+        flags,
+        hasIndices,
+        global,
+        ignoreCase,
+        multiline,
+        dotAll,
+        unicode,
+        unicodeSets,
+        sticky
+    )]
+    fn getter(c: &mut Calls<'_>, id: u32, receiver: u64, _: &[u64]) -> Result<u64, String> {
+        let name = builtin::RegExp.method_name(id)?;
+        if name == "flags" {
+            if !numbers::is_object(c, receiver) {
+                return Err("RegExp flags requires an object receiver.".into());
+            }
+            let mut out = Vec::new();
+            for (name, flag) in FLAG_NAMES.into_iter().zip(FLAGS.bytes()) {
+                let value = get(c, receiver, name)?;
+                if c.truthy(value) {
+                    out.push(u16::from(flag));
+                }
+            }
+            return string(c, &out);
+        }
+        if receiver == c.bindings.intrinsics[&PROTOTYPE].bits {
+            return if name == "source" {
+                Ok(c.vm.alloc_native(NativeCell::string("(?:)"))?.bits)
+            } else {
+                Ok(UNDEF)
+            };
+        }
+        let re = exec::regexp(c, receiver).ok_or("Expected a regular expression receiver.")?;
+        if name == "source" {
+            return Ok(re[16]);
+        }
+        let index = FLAG_NAMES
+            .iter()
+            .position(|&n| n == name)
+            .ok_or("Unknown RegExp flag.")?;
+        Ok(enc_bool(re[7] & (1u64 << (16 + index)) != 0))
+    }
+
     #[call]
+    fn call(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+        create_from(c, args, true)
+    }
+
     #[constructor]
     fn constructor(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
-        let mut pattern = args.first().copied().unwrap_or(UNDEF);
-        let mut flags = 0;
-        if let Some(NativeCell::Object(o)) = c.vm.native_cell(pattern)
-            && Header::kind(o[0]) == ty::REG_EXP_OBJECT
-        {
-            pattern = o[14];
-            if args.get(1).copied().unwrap_or(UNDEF) == UNDEF {
-                flags = (o[7] >> 16) as u32 & 255;
-            }
-        }
-        if let Some(&v) = args.get(1)
-            && v != UNDEF
-        {
-            let v = super::strings::text(c, v)?;
-            for flag in c.primitive_units(v)? {
-                let index = FLAGS
-                    .bytes()
-                    .position(|b| u16::from(b) == flag)
-                    .ok_or("Invalid regular expression flag.")?;
-                if flags & (1 << index) != 0 {
-                    return Err("Duplicate regular expression flag.".into());
-                }
-                flags |= 1 << index;
-            }
-        }
-        dynamic(c, pattern, flags)
+        create_from(c, args, false)
     }
+}
+
+fn create_from(c: &mut Calls<'_>, args: &[u64], as_function: bool) -> Result<u64, String> {
+    let pattern = args.first().copied().unwrap_or(UNDEF);
+    let flags_value = args.get(1).copied().unwrap_or(UNDEF);
+    let is_re = is_regexp(c, pattern)?;
+    if as_function
+        && is_re
+        && flags_value == UNDEF
+        && get(c, pattern, "constructor")? == c.bindings.intrinsics[&builtin::RegExp.id].bits
+    {
+        return Ok(pattern);
+    }
+    let (source, flags_value) = if let Some(o) = exec::regexp(c, pattern) {
+        let source = c.primitive_units(o[14])?;
+        if flags_value == UNDEF {
+            let flags = (o[7] >> 16) as u32 & 255;
+            return compile_dynamic(c, &source, flags);
+        }
+        (source, flags_value)
+    } else if is_re {
+        let source = get(c, pattern, "source")?;
+        let source = c.vm.native_cells.root(source)?;
+        let flags = if flags_value == UNDEF {
+            get(c, pattern, "flags")?
+        } else {
+            flags_value
+        };
+        let flags = c.vm.native_cells.root(flags)?;
+        (pattern_units(c, source.bits)?, flags.bits)
+    } else {
+        (pattern_units(c, pattern)?, flags_value)
+    };
+    let mut flags = 0;
+    if flags_value != UNDEF {
+        let text = strings::text(c, flags_value)?;
+        for flag in c.primitive_units(text)? {
+            let index = FLAGS
+                .bytes()
+                .position(|b| u16::from(b) == flag)
+                .ok_or("Invalid regular expression flag.")?;
+            if flags & (1 << index) != 0 {
+                return Err("Duplicate regular expression flag.".into());
+            }
+            flags |= 1 << index;
+        }
+    }
+    compile_dynamic(c, &source, flags)
 }
 
 unsafe extern "sysv64" fn create_dynamic(
@@ -372,11 +481,50 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 mod tests;
 
 #[cfg(test)]
+fn check(source: &str, expected: &str) {
+    use crate::aot::{
+        entry::{tests, Instance},
+        Image,
+    };
+
+    let bytes = tests::compile_named("entry.cjs", source);
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    // SAFETY: this test runs a synchronous image with a live owner.
+    unsafe { m.evaluate(1) }.unwrap();
+    let value = m.global("result").unwrap();
+    assert_eq!(m.text(&value).unwrap(), expected);
+}
+
+#[cfg(test)]
 mod literal_tests {
     use crate::aot::{
         entry::{tests::compile, Instance},
         Image,
     };
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn regexp_call_preserves_identity_only_with_the_matching_constructor() {
+        super::check(
+            r#"
+            const re = /a/g;
+            re.lastIndex = 3;
+            const copy = new RegExp(re);
+            const log = [RegExp(re) === re, RegExp(re, undefined).lastIndex, copy !== re,
+                copy.lastIndex, RegExp(re, "i").flags];
+            re.constructor = Object;
+            log.push(RegExp(re) !== re);
+            const fake = { [Symbol.match]: true, constructor: RegExp, source: "b", flags: "i" };
+            log.push(RegExp(fake) === fake, new RegExp(fake).test("B"));
+            re.constructor = RegExp;
+            re[Symbol.match] = false;
+            log.push(RegExp(re) !== re);
+            globalThis.result = log.join("|");
+            "#,
+            "true|3|true|0|i|true|true|true|true",
+        );
+    }
 
     #[test]
     fn test_uses_js_whitespace_and_utf16_offsets() {

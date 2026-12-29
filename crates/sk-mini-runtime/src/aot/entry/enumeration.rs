@@ -182,7 +182,7 @@ pub(super) fn properties(
             ty::ERROR_INSTANCE | ty::FINAL_OBJECT => {
                 c.layout.inline_keys(o[0] as u32).ok_or(INVALID)?.to_vec()
             }
-            ty::DIRECT_ARGUMENTS => vec![],
+            ty::DIRECT_ARGUMENTS | ty::REG_EXP_OBJECT => vec![],
             _ => return Err(INVALID.into()),
         },
         Some(NativeCell::Array(a)) => {

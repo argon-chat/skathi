@@ -61,17 +61,11 @@ pub(super) fn space(ch: char) -> bool {
     ch == '\u{feff}' || ch != '\u{85}' && ch.is_whitespace()
 }
 
-fn decimal(text: &str, full: bool) -> f64 {
+fn decimal_prefix(text: &str) -> Option<&str> {
     let b = text.as_bytes();
     let sign = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    if let Some(tail) = text[sign..].strip_prefix("Infinity") {
-        return if full && !tail.is_empty() {
-            f64::NAN
-        } else if b[0] == b'-' {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
+    if text[sign..].starts_with("Infinity") {
+        return Some(&text[..sign + "Infinity".len()]);
     }
     let digits =
         |start: usize| start + b[start..].iter().take_while(|d| d.is_ascii_digit()).count();
@@ -81,11 +75,11 @@ fn decimal(text: &str, full: bool) -> f64 {
         i += 1;
         let end = digits(i);
         if !integer && end == i {
-            return f64::NAN;
+            return None;
         }
         i = end;
     } else if !integer {
-        return f64::NAN;
+        return None;
     }
     if matches!(b.get(i), Some(b'e' | b'E')) {
         let start = i + 1 + usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
@@ -94,10 +88,14 @@ fn decimal(text: &str, full: bool) -> f64 {
             i = end;
         }
     }
-    if full && i != b.len() {
-        return f64::NAN;
-    }
-    text[..i].parse().unwrap_or(f64::NAN)
+    Some(&text[..i])
+}
+
+fn decimal(text: &str, full: bool) -> f64 {
+    decimal_prefix(text)
+        .filter(|s| !full || s.len() == text.len())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(f64::NAN)
 }
 
 fn digits(text: &str, base: u32, full: bool) -> f64 {
@@ -154,14 +152,23 @@ fn parse_int(text: &str, radix: i32) -> f64 {
     }
 }
 
+fn radix_prefix(text: &str) -> Option<u32> {
+    match text.as_bytes() {
+        [b'0', b'x' | b'X', ..] => Some(16),
+        [b'0', b'o' | b'O', ..] => Some(8),
+        [b'0', b'b' | b'B', ..] => Some(2),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_number(text: &str) -> f64 {
     let text = text.trim_matches(space);
-    match text.as_bytes() {
-        [] => 0.,
-        [b'0', b'x' | b'X', ..] => digits(&text[2..], 16, true),
-        [b'0', b'o' | b'O', ..] => digits(&text[2..], 8, true),
-        [b'0', b'b' | b'B', ..] => digits(&text[2..], 2, true),
-        _ => decimal(text, true),
+    if text.is_empty() {
+        0.
+    } else if let Some(radix) = radix_prefix(text) {
+        digits(&text[2..], radix, true)
+    } else {
+        decimal(text, true)
     }
 }
 
@@ -214,6 +221,44 @@ pub(super) fn intrinsic(c: &mut Calls<'_>, id: u32, args: &[u64]) -> Result<u64,
 }
 
 type Ptr = *const *const RuntimeTable;
+
+pub(super) fn intl_number(n: f64) -> String {
+    if n == 0. && n.is_sign_negative() {
+        return "-0".into();
+    }
+    // The JSON formatter selects the even shortest decimal when two are equally close.
+    match serde_json::Number::from_f64(n) {
+        Some(value) => value.to_string(),
+        None => decimal_string(n),
+    }
+}
+
+pub(super) fn intl_string(text: &str) -> String {
+    let text = text.trim_matches(space);
+    if text.is_empty() {
+        return "0".into();
+    }
+    if let Some(radix) = radix_prefix(text) {
+        let value = digits(&text[2..], radix, true);
+        if !value.is_finite() {
+            return intl_number(value);
+        }
+        return BigUint::parse_bytes(&text.as_bytes()[2..], radix)
+            .unwrap()
+            .to_string();
+    }
+    if decimal_prefix(text) != Some(text) {
+        return "NaN".into();
+    }
+    // Only overflow and underflow use the rounded value. ICU receives the original digits.
+    if text.len() > f64::MAX_10_EXP as usize || text.contains(['e', 'E']) {
+        let n = text.parse::<f64>().unwrap_or(f64::NAN);
+        if n == 0. || !n.is_finite() {
+            return intl_number(n);
+        }
+    }
+    text.strip_prefix('+').unwrap_or(text).to_owned()
+}
 
 fn decimal_string(n: f64) -> String {
     if n == 0. {
@@ -474,14 +519,7 @@ pub(super) fn method(
             id == js::NUMBER_PROTO_TO_EXPONENTIAL,
         )?,
         js::NUMBER_PROTO_TO_FIXED => fixed(n, coerce(c, arg)? as i32)?,
-        js::NUMBER_PROTO_TO_LOCALE_STRING => {
-            let label = if n == 0. && n.is_sign_negative() {
-                "-0".into()
-            } else {
-                decimal_string(n)
-            };
-            super::locale::number(c, &label, args)?
-        }
+        js::NUMBER_PROTO_TO_LOCALE_STRING => super::locale::number(c, &intl_number(n), args)?,
         js::NUMBER_PROTO_TO_STRING => radix_string(
             n,
             if arg == UNDEF {
@@ -644,7 +682,7 @@ fn binary(c: &mut Calls<'_>, op: usize, a: u64, b: u64) -> Result<u64, String> {
             return Err(
                 "Cannot mix BigInt and Number. Convert both operands to the same numeric type."
                     .into(),
-            )
+            );
         }
     }
     let (a, b) = (number(c, a)?, number(c, b)?);

@@ -220,6 +220,10 @@ impl Calls<'_> {
             .image
             .constant_text(index)
             .ok_or_else(|| format!("Unsupported AOT string constant {index}."))?;
+        // Generated empty-string comparisons use the instance's canonical cell.
+        if bytes.is_empty() {
+            return Ok(self.layout.words[self.layout.base - 1]);
+        }
         let string = if wide {
             FlatString::from_utf16(
                 Header::string(),

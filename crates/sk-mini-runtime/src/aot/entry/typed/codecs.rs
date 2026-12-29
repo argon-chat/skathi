@@ -1,4 +1,7 @@
-use super::{allocate, num, objects, view, Calls, NativeCell, UINT8_KIND, UNDEF, V};
+use super::{
+    allocate, checked_length, num, objects, Calls, Header, NativeCell, FIRST_TYPED_ARRAY_TYPE,
+    TYPES, UINT8_KIND, UNDEF, V,
+};
 use crate::aot::{abi::js, string::FlatString};
 use redjs::webapi::{fsutil::b64_encode, util::enc_i32};
 use std::fmt::Write;
@@ -34,14 +37,21 @@ fn url_alphabet(c: &mut Calls<'_>, options: u64) -> Result<bool, String> {
     }
 }
 
-fn checked_view(c: &Calls<'_>, receiver: u64) -> Result<(V, usize), String> {
-    let handle = view(c, receiver)
-        .filter(|&v| c.vm.aot_view_kind(v) == Some(UINT8_KIND))
-        .ok_or("Expected an attached, in-bounds Uint8Array.")?;
-    Ok((handle, c.vm.items(handle).unwrap().len()))
+fn uint8_receiver(c: &Calls<'_>, receiver: u64) -> Result<V, String> {
+    // Options can resize or detach the buffer. Check the brand independently of its bounds.
+    if let Some(NativeCell::Host(words, handle)) = c.vm.native_cell(receiver)
+        && let Some(index) = Header::kind(words[0]).checked_sub(FIRST_TYPED_ARRAY_TYPE)
+        && TYPES
+            .get(index as usize)
+            .is_some_and(|ty| ty.kind == UINT8_KIND)
+    {
+        return Ok(*handle);
+    }
+    Err("Expected a Uint8Array receiver.".into())
 }
 
 fn encode(c: &mut Calls<'_>, receiver: u64, base64: bool, options: u64) -> Result<u64, String> {
+    let handle = uint8_receiver(c, receiver)?;
     let url = base64 && url_alphabet(c, options)?;
     let omit = if base64 {
         let value = option(c, options, "omitPadding")?;
@@ -49,7 +59,7 @@ fn encode(c: &mut Calls<'_>, receiver: u64, base64: bool, options: u64) -> Resul
     } else {
         false
     };
-    let (handle, len) = checked_view(c, receiver)?;
+    let len = checked_length(c, handle)?;
     let info =
         c.vm.pin_aot_typed(handle)?
             .ok_or("Missing Uint8Array storage.")?;
@@ -186,6 +196,14 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
     ) {
         return encode(c, receiver, id == js::UINT8_ARRAY_PROTO_TO_BASE64, input);
     }
+    let target = if matches!(
+        id,
+        js::UINT8_ARRAY_PROTO_SET_FROM_BASE64 | js::UINT8_ARRAY_PROTO_SET_FROM_HEX
+    ) {
+        Some(uint8_receiver(c, receiver)?)
+    } else {
+        None
+    };
     if !matches!(c.vm.native_cell(input), Some(NativeCell::String(_))) {
         return Err("Expected a string to decode into Uint8Array.".into());
     }
@@ -209,15 +227,7 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
     } else {
         None
     };
-    let target = if matches!(
-        id,
-        js::UINT8_ARRAY_PROTO_SET_FROM_BASE64 | js::UINT8_ARRAY_PROTO_SET_FROM_HEX
-    ) {
-        Some(checked_view(c, receiver)?)
-    } else {
-        None
-    };
-    let limit = target.map_or(usize::MAX, |(_, len)| len);
+    let limit = target.map_or(Ok(usize::MAX), |handle| checked_length(c, handle))?;
     let Some(NativeCell::String(text)) = c.vm.native_cell(input) else {
         unreachable!()
     };
@@ -228,12 +238,12 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
         hex(text, limit, &mut bytes)
     };
     let written = bytes.len();
-    let (result, handle) = if let Some((handle, _)) = target {
+    let (result, handle) = if let Some(handle) = target {
         (receiver, handle)
     } else {
         read?;
         let result = allocate(c, UINT8_KIND, &[num(written as f64)])?;
-        (result, checked_view(c, result)?.0)
+        (result, uint8_receiver(c, result)?)
     };
     // setFrom* commits complete chunks even when the remaining input is invalid.
     for (i, byte) in bytes.into_iter().enumerate() {
@@ -253,7 +263,34 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aot::cell::Header;
+    use crate::aot::entry::tests::fixture;
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn codecs_check_brand_first_and_bounds_after_options() {
+        fixture(
+            r#"() {
+                const encode = Uint8Array.prototype.toBase64;
+                const decode = Uint8Array.prototype.setFromBase64;
+                let reads = 0, errors = 0;
+                const options = {get alphabet(): "base64" { reads++; return "base64"; }};
+                try { encode.call({}, options); } catch (e) { if (e instanceof TypeError) errors++; }
+                try { decode.call(new Int8Array(1), "YQ==", options); } catch (e) { if (e instanceof TypeError) errors++; }
+                const buffer = new ArrayBuffer(4);
+                const bytes = new Uint8Array(buffer);
+                try { decode.call(bytes, "YQ==", {
+                    get alphabet(): "base64" { reads++; buffer.transfer(); return "base64"; }
+                }); } catch (e) { if (e instanceof TypeError) errors++; }
+                try { encode.call(bytes, options); } catch (e) { if (e instanceof TypeError) errors++; }
+                return errors * 10 + reads;
+            }"#,
+            |m, f| {
+                // SAFETY: the synchronous fixture owns its views and buffer.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(result.as_number(), Some(42.));
+            },
+        );
+    }
 
     #[test]
     fn base64_rejects_bad_padding_and_preserves_complete_chunks() {

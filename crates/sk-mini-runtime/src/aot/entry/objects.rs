@@ -310,9 +310,9 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     })?;
     if let NativeCell::Object(o) = receiver
         && Header::kind(o[0]) == ty::REG_EXP_OBJECT
-        && let Some(value) = super::regexp::property(o, c.layout.name(&c.image, key).as_deref())
+        && c.layout.name(&c.image, key).as_deref() == Some("lastIndex")
     {
-        return Ok(Some(value));
+        return Ok(Some(o[3]));
     }
     if matches!(receiver, NativeCell::Array(_) | NativeCell::String(_))
         && c.layout.name(&c.image, key).as_deref() == Some("length")
@@ -584,10 +584,14 @@ pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Resul
     };
     if let NativeCell::Object(o) = receiver
         && Header::kind(o[0]) == ty::REG_EXP_OBJECT
-        && c.layout.name(&c.image, key).as_deref() == Some("lastIndex")
     {
-        o[3] = value;
-        return Ok(());
+        if c.layout.name(&c.image, key).as_deref() == Some("lastIndex") {
+            o[3] = value;
+            c.vm.native_store(base);
+            return Ok(());
+        }
+        // IsPristine permits generated reads to bypass shadowed prototype accessors.
+        o[0] &= !(1 << 54);
     }
     if let NativeCell::Object(o) = receiver
         && key < 0x8000_0000

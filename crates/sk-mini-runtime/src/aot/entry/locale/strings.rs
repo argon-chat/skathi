@@ -1,5 +1,6 @@
 use super::{check, locale, option, output, owned, text, Calls, Handle, Selection, UNDEF};
-use crate::aot::entry::strings;
+use crate::aot::abi::builtin;
+use crate::aot::entry::{errors, strings};
 use std::ffi::{c_char, CString};
 
 unsafe extern "C" {
@@ -109,11 +110,16 @@ fn collation_locale(c: &mut Calls<'_>, locales: u64, options: u64) -> Result<CSt
         _ => return Err("Comparison usage must be sort or search.".into()),
     };
     super::validate_matcher(c, options)?;
-    let kind = text(c, options, "collation")?;
-    match (search, kind.as_deref()) {
-        (true, _) => super::keyword(loc, c"collation", "search"),
-        (false, None | Some("search" | "standard")) => Ok(loc),
-        (false, Some(k)) => super::keyword(loc, c"collation", k),
+    let loc = match text(c, options, "collation")?.as_deref() {
+        None | Some("search" | "standard") => loc,
+        Some(kind) => super::keyword(loc, c"collation", kind).inspect_err(|message| {
+            errors::raise(c, builtin::RangeError.id, message);
+        })?,
+    };
+    if search {
+        super::keyword(loc, c"collation", "search")
+    } else {
+        Ok(loc)
     }
 }
 
@@ -194,4 +200,27 @@ pub(in crate::aot::entry) fn compare(
             b.len() as i32,
         ))
     }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn search_validates_collation_before_reading_numeric() {
+    crate::aot::entry::tests::fixture(
+        r#"(collation: string) {
+            let reads = 0;
+            try {
+                const opts = {usage:"search", collation, get numeric(){reads++;return false;}};
+                "a".localeCompare("b", "en", opts as Intl.CollatorOptions);
+                return 1 + reads;
+            } catch (e) { return e instanceof RangeError && !reads ? 0 : -1; }
+        }"#,
+        |m, f| {
+            for (kind, expected) in [("bad!", 0.), ("search", 2.), ("phonebk", 2.)] {
+                let arg = m.string(kind).unwrap();
+                // SAFETY: the rooted string is the only argument to the synchronous fixture.
+                let value = unsafe { m.call(f, &[arg]) }.unwrap();
+                assert_eq!(value.as_number(), Some(expected));
+            }
+        },
+    );
 }

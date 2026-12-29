@@ -1,10 +1,23 @@
 use super::{
-    advance, calls, compile, search, string, Calls, Header, InstancePtr, NativeCell,
-    OperationResult, ENTRY_COUNT, GLOBAL, STICKY, UNDEF,
+    advance, calls, compile, exec, search, string, Calls, InstancePtr, OperationResult,
+    ENTRY_COUNT, GLOBAL, STICKY, UNDEF,
 };
-use crate::aot::abi::{js, op, ty};
-use redjs::webapi::util::{dec_f64, enc_i32, NULL};
+use crate::aot::abi::{js, op};
+use crate::aot::entry::{arrays, boxed, keyed, numbers, strings};
+use redjs::webapi::util::{enc_i32, NULL};
 use regress::Match;
+
+enum Captures<'a, 'vm> {
+    Literal,
+    Native(&'a Match),
+    Custom(&'a mut Calls<'vm>, &'a [u64], u64),
+}
+
+fn units(c: &mut Calls<'_>, value: u64) -> Result<Vec<u16>, String> {
+    let text = strings::text(c, value)?;
+    c.primitive_units(text)
+}
+
 fn digit(unit: u16) -> Option<usize> {
     unit.checked_sub(b'0' as u16)
         .filter(|&n| n < 10)
@@ -16,9 +29,13 @@ fn expand(
     template: &[u16],
     input: &[u16],
     hit: std::ops::Range<usize>,
-    groups: Option<&Match>,
-    named: bool,
-) {
+    mut groups: Captures<'_, '_>,
+) -> Result<(), String> {
+    let (count, named) = match &groups {
+        Captures::Literal => (0, false),
+        Captures::Native(hit) => (hit.captures.len(), hit.named_groups().next().is_some()),
+        Captures::Custom(_, args, names) => (args.len() - 1, *names != UNDEF),
+    };
     let mut i = 0;
     while i < template.len() {
         let unit = template[i];
@@ -29,28 +46,35 @@ fn expand(
         }
         match u8::try_from(template[i]).ok() {
             Some(b'$') => out.push(unit),
-            Some(b'&') => out.extend_from_slice(&input[hit.clone()]),
+            Some(b'&') => match &groups {
+                Captures::Custom(c, args, _) => out.extend(c.primitive_units(args[0])?),
+                _ => out.extend_from_slice(&input[hit.clone()]),
+            },
             Some(b'`') => out.extend_from_slice(&input[..hit.start]),
             Some(b'\'') => out.extend_from_slice(&input[hit.end..]),
             Some(b'0'..=b'9') => {
-                let Some(captures) = groups else {
-                    out.push(unit);
-                    continue;
-                };
                 let mut n = digit(template[i]).unwrap();
                 if let Some(second) = template.get(i + 1).and_then(|&ch| digit(ch)) {
                     let pair = n * 10 + second;
-                    if pair != 0 && pair <= captures.captures.len() {
+                    if pair != 0 && pair <= count {
                         n = pair;
                         i += 1;
                     }
                 }
-                if n == 0 || n > captures.captures.len() {
+                if n == 0 || n > count {
                     out.push(unit);
                     continue;
                 }
-                if let Some(group) = captures.group(n) {
-                    out.extend_from_slice(&input[group]);
+                match &groups {
+                    Captures::Native(captures) => {
+                        if let Some(group) = captures.group(n) {
+                            out.extend_from_slice(&input[group]);
+                        }
+                    }
+                    Captures::Custom(c, args, _) if args[n] != UNDEF => {
+                        out.extend(c.primitive_units(args[n])?)
+                    }
+                    _ => {}
                 }
             }
             Some(b'<') if named => {
@@ -59,12 +83,23 @@ fn expand(
                     out.push(unit);
                     continue;
                 };
-                if let Some(captures) = groups
-                    && let Ok(name) = String::from_utf16(&rest[..end])
-                    && let Some((_, Some(group))) =
-                        captures.named_groups().find(|(k, _)| *k == name)
-                {
-                    out.extend_from_slice(&input[group]);
+                match &mut groups {
+                    Captures::Native(captures) => {
+                        if let Ok(name) = String::from_utf16(&rest[..end])
+                            && let Some((_, Some(group))) =
+                                captures.named_groups().find(|(k, _)| *k == name)
+                        {
+                            out.extend_from_slice(&input[group]);
+                        }
+                    }
+                    Captures::Custom(c, _, names) => {
+                        let name = string(c, &rest[..end])?;
+                        let value = keyed::read(c, *names, name)?;
+                        if value != UNDEF {
+                            out.extend(units(c, value)?);
+                        }
+                    }
+                    Captures::Literal => unreachable!(),
                 }
                 i += end + 1;
             }
@@ -75,29 +110,110 @@ fn expand(
         }
         i += 1;
     }
+    Ok(())
 }
 
 fn callback(
     c: &mut Calls<'_>,
     function: u64,
     input: u64,
-    s: &[u16],
-    captures: &Match,
+    start: usize,
+    mut args: Vec<u64>,
+    groups: u64,
 ) -> Result<Vec<u16>, String> {
-    let (mut args, groups) = super::exec::captures(c, s, captures, false)?;
-    args.push(enc_i32(captures.start() as i32));
+    args.push(enc_i32(start as i32));
     args.push(input);
     if groups != UNDEF {
         args.push(groups);
     }
     let result = c.host_call(function, UNDEF, &args)?;
-    let result = super::super::strings::text(c, result)?;
-    c.primitive_units(result)
+    units(c, result)
 }
+
 enum Replacement {
     Length,
     Template(Vec<u16>),
     Function(u64),
+}
+
+fn replacement(c: &mut Calls<'_>, value: u64) -> Result<Replacement, String> {
+    if c.callable(value) {
+        Ok(Replacement::Function(value))
+    } else {
+        Ok(Replacement::Template(units(c, value)?))
+    }
+}
+
+fn custom(
+    c: &mut Calls<'_>,
+    input: u64,
+    pattern: u64,
+    replacement: Replacement,
+    method: u64,
+    global: bool,
+    unicode: bool,
+) -> Result<u64, String> {
+    // Collect matches before invoking any replacer. A later exec can change earlier matches.
+    let mut hits = Vec::new();
+    let mut hit = exec::call_exec(c, pattern, input, method)?;
+    while hit != NULL {
+        hits.push(c.vm.native_cells.root(hit)?);
+        if !global {
+            break;
+        }
+        let matched = exec::match_text(c, hit)?;
+        exec::advance_empty(c, pattern, input, matched, unicode)?;
+        hit = exec::regexp_exec(c, pattern, input)?;
+    }
+    let s = c.primitive_units(input)?;
+    let mut output = Vec::new();
+    let mut previous = 0;
+    for hit in hits {
+        let len = arrays::access::length(c, hit.bits)?;
+        let matched = exec::match_text(c, hit.bits)?;
+        let size = arrays::access::length(c, matched)?;
+        let mut roots = vec![c.vm.native_cells.root(matched)?];
+        let index = super::get(c, hit.bits, "index")?;
+        let start = (numbers::coerce(c, index)? as usize).min(s.len());
+        let end = (start + size).min(s.len());
+        for i in 1..len {
+            let v = keyed::read(c, hit.bits, enc_i32(i as i32))?;
+            let v = if v == UNDEF { v } else { strings::text(c, v)? };
+            roots.push(c.vm.native_cells.root(v)?);
+        }
+        let args = roots.iter().map(|v| v.bits).collect::<Vec<_>>();
+        let groups = super::get(c, hit.bits, "groups")?;
+        let mut piece = Vec::new();
+        match &replacement {
+            Replacement::Length => {}
+            Replacement::Function(f) => piece = callback(c, *f, input, start, args, groups)?,
+            Replacement::Template(text) => {
+                let names = if groups == UNDEF {
+                    UNDEF
+                } else {
+                    boxed::object(c, groups)?
+                };
+                expand(
+                    &mut piece,
+                    text,
+                    &s,
+                    start..end,
+                    Captures::Custom(c, &args, names),
+                )?;
+            }
+        }
+        if start >= previous {
+            output.extend_from_slice(&s[previous..start]);
+            output.extend(piece);
+            previous = end;
+        }
+    }
+    output.extend_from_slice(&s[previous..]);
+    if matches!(replacement, Replacement::Length) {
+        Ok(output.len() as u64)
+    } else {
+        string(c, &output)
+    }
 }
 
 fn replace(
@@ -106,60 +222,53 @@ fn replace(
     pattern: u64,
     replacement: Replacement,
     hint: u32,
-    require_global: bool,
 ) -> Result<u64, String> {
-    let Some(NativeCell::Object(o)) = c.vm.native_cell(pattern) else {
-        return Err("Expected an AOT regular expression for replacement.".into());
-    };
-    if Header::kind(o[0]) != ty::REG_EXP_OBJECT {
-        return Err("Expected an AOT regular expression for replacement.".into());
+    let names = super::get(c, pattern, "flags")?;
+    let names = units(c, names)?;
+    let global = names.contains(&(b'g' as u16));
+    if global {
+        exec::set_index(c, pattern, 0)?;
     }
+    if let Some(method) = exec::custom_exec(c, pattern)? {
+        let unicode = names.contains(&(b'u' as u16)) || names.contains(&(b'v' as u16));
+        return custom(c, input, pattern, replacement, method, global, unicode);
+    }
+    let index = exec::last_index(c, pattern)?;
+    let o = exec::regexp(c, pattern).ok_or("Expected a regular expression receiver.")?;
     let flags = (o[7] >> 16) as u32 & 255;
-    let global = flags & GLOBAL != 0;
-    let sticky = flags & STICKY != 0;
-    if require_global && !global {
-        return Err("String.replaceAll requires a global regular expression.".into());
-    }
-    let regex = compile(&c.primitive_units(o[14])?, flags)?;
+    let indexed = flags & (GLOBAL | STICKY) != 0;
+    let source = c.primitive_units(o[14])?;
+    let regex = compile(&source, flags)?;
     let s = c.primitive_units(input)?;
-    let start = if sticky && !global {
-        dec_f64(o[3]).ok_or("RegExp.lastIndex must be numeric in AOT.")? as usize
+    let start = if indexed && !global {
+        index
     } else {
         hint.saturating_sub(1) as usize
     };
-    if global || sticky {
-        let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(pattern) else {
-            unreachable!()
-        };
-        o[3] = enc_i32(0);
-    }
     let mut output = Vec::new();
     let mut previous = 0;
     let mut removed = 0;
     let mut position = start;
-    while let Some(captures) = search(&regex, flags, &s, position) {
+    loop {
+        let hit = search(&regex, flags, &s, position);
+        if indexed && !global {
+            exec::set_index(c, pattern, hit.as_ref().map_or(0, Match::end))?;
+        }
+        let Some(captures) = hit else { break };
         let from = captures.start();
         let to = captures.end();
-        if sticky && !global {
-            let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(pattern) else {
-                unreachable!()
-            };
-            o[3] = enc_i32(to as i32);
-        }
         if !matches!(replacement, Replacement::Length) {
             output.extend_from_slice(&s[previous..from]);
         }
         match &replacement {
             Replacement::Length => removed += to - from,
-            Replacement::Template(text) => expand(
-                &mut output,
-                text,
-                &s,
-                from..to,
-                Some(&captures),
-                captures.named_groups().next().is_some(),
-            ),
-            Replacement::Function(f) => output.extend(callback(c, *f, input, &s, &captures)?),
+            Replacement::Template(text) => {
+                expand(&mut output, text, &s, from..to, Captures::Native(&captures))?
+            }
+            Replacement::Function(f) => {
+                let (args, groups) = exec::captures(c, &s, &captures, &source, flags, false)?;
+                output.extend(callback(c, *f, input, from, args, groups)?);
+            }
         }
         previous = to;
         if !global {
@@ -218,38 +327,77 @@ fn replace_literal(
     Ok(Some(output))
 }
 
+pub(super) fn symbol_replace(
+    c: &mut Calls<'_>,
+    pattern: u64,
+    input: u64,
+    value: u64,
+) -> Result<u64, String> {
+    let input = c.vm.native_cells.root(input)?;
+    let replacement = replacement(c, value)?;
+    replace(c, input.bits, pattern, replacement, 0)
+}
+
+fn hook(c: &mut Calls<'_>, pattern: u64) -> Result<u64, String> {
+    if matches!(pattern, UNDEF | NULL) {
+        return Ok(UNDEF);
+    }
+    let method = keyed::read(c, pattern, c.bindings.intrinsics[&js::SYMBOL_REPLACE].bits)?;
+    if matches!(method, UNDEF | NULL) {
+        return Ok(UNDEF);
+    }
+    if !c.callable(method) {
+        return Err("Symbol.replace must be callable.".into());
+    }
+    Ok(method)
+}
+
 fn dispatch(
     c: &mut Calls<'_>,
-    input: u64,
+    receiver: u64,
     search: u64,
     value: u64,
     all: bool,
 ) -> Result<u64, String> {
-    let replacement = if c.callable(value) {
-        Replacement::Function(value)
-    } else {
-        Replacement::Template(c.primitive_units(value)?)
-    };
-    if matches!(c.vm.native_cell(search), Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::REG_EXP_OBJECT)
-    {
-        return replace(c, input, search, replacement, 0, all);
+    if matches!(receiver, UNDEF | NULL) {
+        return Err("String replacement requires a non-null receiver.".into());
     }
-    let subject = c.primitive_units(input)?;
-    let needle = c.primitive_units(search)?;
+    if all {
+        super::require_global(c, search)?;
+    }
+    let method = hook(c, search)?;
+    if method != UNDEF {
+        return c.host_call(method, search, &[receiver, value]);
+    }
+    literal(c, receiver, search, value, all)
+}
+
+fn literal(
+    c: &mut Calls<'_>,
+    receiver: u64,
+    search: u64,
+    value: u64,
+    all: bool,
+) -> Result<u64, String> {
+    let input = strings::text(c, receiver)?;
+    let input = c.vm.native_cells.root(input)?;
+    let subject = c.primitive_units(input.bits)?;
+    let needle = units(c, search)?;
+    let replacement = replacement(c, value)?;
     let output = replace_literal(&subject, &needle, all, |out, hit| {
         match &replacement {
-            Replacement::Template(text) => expand(out, text, &subject, hit, None, false),
+            Replacement::Template(text) => expand(out, text, &subject, hit, Captures::Literal)?,
             Replacement::Function(f) => {
                 let offset = enc_i32(hit.start as i32);
                 let matched = string(c, &needle)?;
-                let result = c.host_call(*f, UNDEF, &[matched, offset, input])?;
-                out.extend(c.primitive_units(result)?);
+                let result = c.host_call(*f, UNDEF, &[matched, offset, input.bits])?;
+                out.extend(units(c, result)?);
             }
             Replacement::Length => unreachable!(),
         }
         Ok(())
     })?;
-    output.map_or(Ok(input), |units| string(c, &units))
+    output.map_or(Ok(input.bits), |units| string(c, &units))
 }
 
 pub(in super::super) fn replace_method(
@@ -258,37 +406,49 @@ pub(in super::super) fn replace_method(
     receiver: u64,
     args: &[u64],
 ) -> Result<u64, String> {
-    if matches!(receiver, UNDEF | NULL) {
-        return Err("String replacement requires a non-null receiver.".into());
-    }
-    let input = if matches!(c.vm.native_cell(receiver), Some(NativeCell::String(_))) {
-        receiver
-    } else {
-        let units = c.primitive_units(receiver)?;
-        string(c, &units)?
+    let all = match id {
+        js::STRING_PROTO_REPLACE => false,
+        js::STRING_PROTO_REPLACE_ALL => true,
+        _ => return Err("Unknown string replacement method.".into()),
     };
     dispatch(
         c,
-        input,
+        receiver,
         args.first().copied().unwrap_or(UNDEF),
         args.get(1).copied().unwrap_or(UNDEF),
-        id == js::STRING_PROTO_REPLACE_ALL,
+        all,
     )
 }
 
-unsafe extern "sysv64" fn with_literal<const ALL: bool>(
-    p: InstancePtr,
+fn with_hint(
+    c: &mut Calls<'_>,
     input: u64,
-    search: u64,
-    replacement: u64,
-) -> OperationResult {
-    // SAFETY: all three strings stay live in the active stub until the result is published.
-    let c = unsafe { calls(p) };
-    let result = dispatch(c, input, search, replacement, ALL);
-    OperationResult {
-        value: result.unwrap_or_else(|e| c.fail(e)),
-        exception: 0,
+    re: u64,
+    text: Option<u64>,
+    hint: u32,
+) -> Result<u64, String> {
+    let method = hook(c, re)?;
+    if method == c.bindings.intrinsics[&js::REG_EXP_PROTO_SYMBOL_REPLACE].bits {
+        let replacement = match text {
+            Some(value) => Replacement::Template(units(c, value)?),
+            None => Replacement::Length,
+        };
+        return replace(c, input, re, replacement, hint);
     }
+    // StringLengthWithoutMatches elides the empty replacement and expects an unboxed length.
+    let value = match text {
+        Some(value) => value,
+        None => string(c, &[])?,
+    };
+    let result = if method == UNDEF {
+        literal(c, input, re, value, false)?
+    } else {
+        c.host_call(method, re, &[input, value])?
+    };
+    if text.is_none() {
+        return Ok(arrays::access::length(c, result)? as u64);
+    }
+    Ok(result)
 }
 
 unsafe extern "sysv64" fn with_text(
@@ -300,13 +460,8 @@ unsafe extern "sysv64" fn with_text(
 ) -> OperationResult {
     // SAFETY: the stub keeps all three operands live through allocation.
     let c = unsafe { calls(p) };
-    let result = c
-        .primitive_units(text)
-        .and_then(|t| replace(c, input, re, Replacement::Template(t), hint, false));
-    OperationResult {
-        value: result.unwrap_or_else(|e| c.fail(e)),
-        exception: 0,
-    }
+    let result = with_hint(c, input, re, Some(text), hint);
+    exec::answer(c, result)
 }
 
 unsafe extern "sysv64" fn length(
@@ -317,11 +472,8 @@ unsafe extern "sysv64" fn length(
 ) -> OperationResult {
     // SAFETY: the string and regular expression are rooted by the calling stub.
     let c = unsafe { calls(p) };
-    let result = replace(c, input, re, Replacement::Length, hint, false);
-    OperationResult {
-        value: result.unwrap_or_else(|e| c.fail(e)),
-        exception: 0,
-    }
+    let result = with_hint(c, input, re, None, hint);
+    exec::answer(c, result)
 }
 
 unsafe extern "sysv64" fn generic<const ALL: bool>(
@@ -333,15 +485,12 @@ unsafe extern "sysv64" fn generic<const ALL: bool>(
     // SAFETY: the active frame keeps the callback live through nested image calls.
     let c = unsafe { calls(p) };
     let result = dispatch(c, input, re, value, ALL);
-    OperationResult {
-        value: result.unwrap_or_else(|e| c.fail(e)),
-        exception: 0,
-    }
+    exec::answer(c, result)
 }
 
 pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
-    slots[op::STRING_REPLACE_STRING] = with_literal::<false> as *const ();
-    slots[op::STRING_REPLACE_ALL_STRING] = with_literal::<true> as *const ();
+    slots[op::STRING_REPLACE_STRING] = generic::<false> as *const ();
+    slots[op::STRING_REPLACE_ALL_STRING] = generic::<true> as *const ();
     slots[op::STRING_REPLACE_REG_EXP] = generic::<false> as *const ();
     slots[op::STRING_REPLACE_ALL_REG_EXP] = generic::<true> as *const ();
     slots[op::STRING_REPLACE_REG_EXP_STRING] = with_text as *const ();
@@ -351,11 +500,90 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::check;
     use super::*;
     use crate::aot::{
         entry::{tests, Instance},
         Image,
     };
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn replace_coerces_sticky_indices_and_checks_writes() {
+        check(
+            r#"
+            const log = [];
+            const re = /a/y;
+            re.lastIndex = "1";
+            log.push("aa".replace(re, "x"), re.lastIndex);
+            re.lastIndex = { valueOf() { log.push("index"); return 1; } };
+            log.push("ab".replace(re, "x"), re.lastIndex);
+            for (const pattern of [/a/g, /a/y]) {
+                Object.defineProperty(pattern, "lastIndex", {writable: false});
+                try { "a".replace(pattern, "x"); }
+                catch (e) { log.push(e instanceof TypeError, pattern.lastIndex); }
+            }
+            const frozen = Object.freeze(/a/g);
+            try { "b".replaceAll(frozen, "x"); }
+            catch (e) { log.push(e instanceof TypeError); }
+            globalThis.result = log.join("|");
+            "#,
+            "ax|2|index|ab|0|true|0|true|0|true",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn replace_dispatches_hooks_before_converting_operands_and_results() {
+        check(
+            r#"
+            const log = [];
+            const receiver = { toString() { log.push("input"); return "aa"; } };
+            const replacement = { toString() { log.push("value"); return "x"; } };
+            const needle = { toString() { log.push("search"); return "a"; } };
+            const hook = { [Symbol.replace](s, t) {
+                return this === hook && s === receiver && t === replacement;
+            }};
+            log.push(String.prototype.replace.call(receiver, hook, replacement));
+            log.push(String.prototype.replaceAll.call(receiver, needle, replacement));
+            log.push("a".replace("a", () => replacement));
+            const re = /a/;
+            re[Symbol.replace] = () => "override";
+            log.push("a".replace(re, "x"));
+            try { "a".replaceAll(re, replacement); }
+            catch (e) { log.push(e instanceof TypeError); }
+            re[Symbol.replace] = null;
+            log.push("/a/".replace(re, "fallback"));
+            globalThis.result = log.join("|");
+            "#,
+            "true|input|search|value|xx|value|x|override|true|fallback",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn replace_collects_overridden_exec_results_before_callbacks() {
+        check(
+            r#"
+            const log = [];
+            const re = /a/g;
+            let calls = 0;
+            re.exec = () => {
+                log.push("exec");
+                if (calls++ > 0) return null;
+                return {0: "Z", 1: "A", length: 2, groups: {x: "B"}, index: 1};
+            };
+            log.push("abc".replace(re, "$&$1$<x>"));
+            calls = 0;
+            log.push("abc".replace(re, (m, n, i, s, groups) => {
+                log.push([m, n, i, s, groups.x].join(""));
+                return { toString() { return "x"; } };
+            }));
+            globalThis.result = log.join("|");
+            "#,
+            "exec|exec|aZABc|exec|exec|ZA1abcB|axc",
+        );
+    }
 
     #[test]
     fn literal_replace_all_uses_nonoverlapping_utf16_boundaries() {
@@ -364,8 +592,7 @@ mod tests {
             let input = units(s);
             let template = units(replacement);
             replace_literal(&input, &units(needle), true, |out, hit| {
-                expand(out, &template, &input, hit, None, false);
-                Ok(())
+                expand(out, &template, &input, hit, Captures::Literal)
             })
             .unwrap()
         };
@@ -388,9 +615,9 @@ mod tests {
             &template.encode_utf16().collect::<Vec<_>>(),
             &subject,
             3..4,
-            Some(&matched),
-            true,
-        );
+            Captures::Native(&matched),
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf16(&out).unwrap(),
             "$:A:A::$3:$0:A:A2:A::x🦀:y"
