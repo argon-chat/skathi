@@ -47,6 +47,63 @@ fn bigint_views_share_words_and_convert_without_number_rounding() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn non_extensible_bigint_views_keep_existing_elements_writable() {
+    numbers(
+        r#"() {
+        const signed = new BigInt64Array([1n]);
+        const unsigned = new BigUint64Array([1n]);
+        Object.preventExtensions(signed);
+        Object.preventExtensions(unsigned);
+        return [
+            Reflect.set(signed, "0", -2n), signed[0] === -2n,
+            Reflect.set(unsigned, "0", 2n), unsigned[0] === 2n,
+            Reflect.set({}, "0", 3n, unsigned), unsigned[0] === 3n,
+            !Reflect.set(signed, "tag", 1)
+        ].map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 7],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_writes_distinguish_target_and_receiver_bounds() {
+    numbers(
+        r#"() {
+        const target = new BigInt64Array([1n]);
+        const shorter = new BigUint64Array(0);
+        const other = {};
+        let calls = 0;
+        const value = { valueOf() { ++calls; return 2n; } };
+        Object.preventExtensions(target);
+        return [
+            !Reflect.set(target, "0", value, shorter),
+            Reflect.set(target, "1", value, other),
+            !Object.hasOwn(other, "1"), calls === 0,
+            Reflect.set(target, "1", value), calls === 1,
+            target[0] === 1n
+        ].map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 7],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn bigint_element_writes_skip_proxy_prototypes() {
+    numbers(
+        r#"() {
+        const view = new BigInt64Array([1n]);
+        let calls = 0;
+        Object.setPrototypeOf(view, new Proxy({}, { set() { ++calls; return false; } }));
+        return [Reflect.set(view, "0", 2n) ? 1 : 0, view[0] === 2n ? 1 : 0, calls];
+    }"#,
+        &[1., 1., 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn typed_species_respects_constructor_getters_and_custom_views() {
     numbers(
         r#"() {

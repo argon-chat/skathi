@@ -205,7 +205,9 @@ pub(super) fn on_write(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Option<
         if let Some(proxy) = of(c, base) {
             return Ok(Some(proxy));
         }
-        if objects::own(c, base, key)?.is_some() {
+        if descriptors::typed_element_in_bounds(c, base, key).is_some()
+            || objects::own(c, base, key)?.is_some()
+        {
             return Ok(None);
         }
         base = objects::parent(c, base);

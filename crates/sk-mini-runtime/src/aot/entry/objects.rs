@@ -538,6 +538,7 @@ pub(super) fn set(
     }
     match descriptors::write_mode_for(c, base, key, receiver)? {
         descriptors::Write::Store => {}
+        descriptors::Write::Ignore => return Ok(true),
         descriptors::Write::Proxy => {
             return descriptors::define_on_receiver(c, receiver, key, value)
         }

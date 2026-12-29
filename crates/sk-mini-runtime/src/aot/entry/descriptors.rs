@@ -112,6 +112,7 @@ pub(super) fn accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
 
 pub(super) enum Write {
     Store,
+    Ignore,
     Proxy,
     Blocked,
     Setter(u64),
@@ -130,6 +131,16 @@ pub(super) fn write_mode_for(
     for _ in 0..256 {
         if c.is_namespace(base) {
             return Ok(Write::Blocked);
+        }
+        if let Some(in_bounds) = typed_element_in_bounds(c, base, key) {
+            // Only a direct write coerces the value even when the index is invalid.
+            return if base == receiver {
+                Ok(Write::Store)
+            } else if in_bounds {
+                receiver_store(c, receiver, key)
+            } else {
+                Ok(Write::Ignore)
+            };
         }
         if objects::own(c, base, key)?.is_some() {
             if let Some([_, setter]) = accessor(c, base, key) {
@@ -161,6 +172,8 @@ fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, Strin
     }
     let allowed = if !numbers::is_object(c, receiver) || c.is_namespace(receiver) {
         false
+    } else if let Some(in_bounds) = typed_element_in_bounds(c, receiver, key) {
+        in_bounds
     } else if objects::own(c, receiver, key)?.is_some() {
         accessor(c, receiver, key).is_none() && attributes(c, receiver, key) & WRITABLE != 0
     } else {
@@ -574,6 +587,12 @@ pub(super) fn define_native(
     Description::complete(value, attrs, pair)
         .define(c, base, key)
         .map(|_| ())
+}
+
+pub(super) fn typed_element_in_bounds(c: &Calls<'_>, base: u64, key: u32) -> Option<bool> {
+    let handle = super::typed::view(c, base)?;
+    let index = typed_index(c, key)?;
+    Some(c.vm.typed_len(handle).is_some_and(|len| index < len))
 }
 
 pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
