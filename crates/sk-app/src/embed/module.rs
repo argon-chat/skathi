@@ -1058,6 +1058,12 @@ fn event_name(
     }
 }
 
+#[cfg(feature = "mini")]
+fn listener_matches(_: &Context, a: Value, b: Value) -> bool {
+    a == b
+}
+
+#[cfg(not(feature = "mini"))]
 fn listener_matches(context: &Context, a: Value, b: Value) -> bool {
     if a == b {
         return true;
@@ -1124,6 +1130,7 @@ fn unsubscribe(context: &Context, module: &'static Module, args: HostArgs) -> js
     Ok(Value::undefined())
 }
 
+#[cfg(not(feature = "mini"))]
 pub(crate) fn isolate_exports(name: &str) -> Option<Vec<String>> {
     STATE.with(|s| {
         Some(
@@ -1137,6 +1144,7 @@ pub(crate) fn isolate_exports(name: &str) -> Option<Vec<String>> {
     })
 }
 
+#[cfg(not(feature = "mini"))]
 pub(crate) fn call_from_isolate(
     cx: &Context,
     caller: Caller,
@@ -1153,6 +1161,7 @@ pub(crate) fn call_from_isolate(
     cx.call(f, Value(receiver), args)
 }
 
+#[cfg(not(feature = "mini"))]
 pub(crate) fn forget_isolate(cx: &Context, id: u64) {
     #[cfg(feature = "c_api")]
     dynamic::discard(cx, Some(id));

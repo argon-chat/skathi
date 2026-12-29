@@ -1,26 +1,22 @@
-//! The images of an app's workers and audio worklet modules. `sk build --aot` compiles each into
-//! an image of its own, in a container of its own beside the app's. Every container is mapped
-//! before the first context exists, because that is when the engine can make room for it; the
-//! image inside is checked and loaded on the thread that runs the script, when it starts.
-use super::{container, equal, field, identity, image_directory, positive_integer, TARGET};
+//! Each bundled worker and audio worklet has a native image in its own container.
+//! The mini host verifies all images before startup. A JSC host may fall back to source.
+use super::container;
+#[cfg(not(feature = "mini"))]
+use super::image_directory;
+use crate::aot_manifest::{compiler, digest_hex, equal, field, identity, positive_integer, TARGET};
 use crate::json::{self, Json};
-use sk_runtime::redjs::{aot, webapi::worker};
-use std::{
-    collections::HashMap,
-    path::Path,
-    sync::{Mutex, OnceLock},
-};
+#[cfg(not(feature = "mini"))]
+use sk_runtime::redjs::aot;
+use sk_runtime::redjs::webapi::worker::{self, ScriptKind};
+#[cfg(not(feature = "mini"))]
+use std::sync::OnceLock;
+use std::{collections::HashMap, path::Path};
 
 const SCHEMA: &str = "skathi.native-aot.scripts";
 const TRANSFORM: &str = "opaque-host-script-v1";
-const MAX_MANIFEST_BYTES: usize = 1 << 20;
+pub(super) const MAX_MANIFEST_BYTES: usize = 1 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScriptKind {
-    Worker,
-    Worklet,
-}
-
+#[cfg(not(feature = "mini"))]
 struct Script {
     kind: ScriptKind,
     bytes: &'static [u8],
@@ -33,9 +29,12 @@ struct Script {
     intact: OnceLock<bool>,
 }
 
+#[cfg(not(feature = "mini"))]
 static SCRIPTS: OnceLock<HashMap<String, Script>> = OnceLock::new();
-static REPORTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(not(feature = "mini"))]
+static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(not(feature = "mini"))]
 fn report_once(key: &str, why: &str) {
     let mut reported = REPORTED.lock().unwrap();
     if !reported.iter().any(|seen| seen == key) {
@@ -50,6 +49,7 @@ struct Entry {
     container: String,
     image_sha256: String,
     image_bytes: u64,
+    #[cfg(not(feature = "mini"))]
     source_sha256: String,
     identity: [u8; 16],
     entry: u32,
@@ -76,8 +76,13 @@ fn entry(script: &Json) -> Result<Entry, String> {
         key: field(script, "script")?.to_string(),
         container: container.to_string(),
         image_sha256: field(script, "imageSha256")?.to_string(),
-        image_bytes: positive_integer(script, "imageBytes", super::MAX_IMAGE_BYTES as f64)
-            .ok_or("invalid native image size")? as u64,
+        image_bytes: positive_integer(
+            script,
+            "imageBytes",
+            crate::aot_manifest::MAX_IMAGE_BYTES as f64,
+        )
+        .ok_or("invalid native image size")? as u64,
+        #[cfg(not(feature = "mini"))]
         source_sha256: field(script, "sourceBundleSha256")?.to_string(),
         identity: identity(field(script, "identity")?)?,
         entry: positive_integer(script, "entry", u32::MAX as f64).ok_or("invalid AOT entry")?
@@ -95,11 +100,12 @@ fn entries(text: &str) -> Result<Vec<Result<Entry, String>>, String> {
     if manifest.get("version").and_then(Json::as_f64) != Some(1.0) {
         return Err("unsupported manifest version".into());
     }
+    let [frontend, engine, table_id, options] = compiler();
     equal(&manifest, "target", TARGET)?;
-    equal(&manifest, "frontend", aot::FRONTEND_REVISION)?;
-    equal(&manifest, "engine", aot::ENGINE_VERSION)?;
-    equal(&manifest, "tableId", aot::BUILD_TABLE_ID)?;
-    equal(&manifest, "compileOptions", aot::COMPILE_OPTIONS)?;
+    equal(&manifest, "frontend", frontend)?;
+    equal(&manifest, "engine", engine)?;
+    equal(&manifest, "tableId", table_id)?;
+    equal(&manifest, "compileOptions", options)?;
     let Some(Json::Arr(scripts)) = manifest.get("scripts") else {
         return Err("the manifest lists no scripts".into());
     };
@@ -128,6 +134,7 @@ pub(super) fn containers(
 /// Maps the container of every script image the payload lists and has the engine make room for
 /// them. Call it on the VM thread after the app's image is selected and before the first context.
 /// A script whose image cannot be used is left out, and runs from its source.
+#[cfg(not(feature = "mini"))]
 pub(super) fn prepare(payload: &crate::payload::AppPayload, beside: Option<&Path>) {
     let Some(text) = payload.scripts_native_manifest() else {
         return;
@@ -197,29 +204,24 @@ pub(super) fn prepare(payload: &crate::payload::AppPayload, beside: Option<&Path
         scripts.len()
     );
     if SCRIPTS.set(scripts).is_ok() {
-        worker::set_script_images(|request| {
-            let kind = match request.kind {
-                worker::ScriptKind::Worker => ScriptKind::Worker,
-                worker::ScriptKind::Worklet => ScriptKind::Worklet,
-            };
-            image_for(kind, request.path, request.source)
-        });
+        worker::set_script_images(|request| image_for(request.kind, request.path, request.source));
     }
 }
 
 /// The image built from exactly `source`, the script stored under `key`. Any thread.
+#[cfg(not(feature = "mini"))]
 fn image_for(kind: ScriptKind, key: &str, source: &[u8]) -> Option<worker::ScriptImage> {
     let script = SCRIPTS.get()?.get(key)?;
     if script.kind != kind {
         report_once(key, "its image was built for another kind of script");
         return None;
     }
-    if aot::digest_hex(source) != script.source_sha256 {
+    if digest_hex(source) != script.source_sha256 {
         report_once(key, "its image was built from a different script");
         return None;
     }
     let intact = *script.intact.get_or_init(|| {
-        let intact = aot::digest_hex(script.bytes) == script.image_sha256;
+        let intact = digest_hex(script.bytes) == script.image_sha256;
         if intact {
             eprintln!(
                 "[native-aot] {key} runs from its image in {}",
@@ -245,6 +247,48 @@ fn image_for(kind: ScriptKind, key: &str, source: &[u8]) -> Option<worker::Scrip
     })
 }
 
+#[cfg(feature = "mini")]
+pub(super) fn prepare_mini(text: &str, dir: &Path) -> Result<(), String> {
+    let mut scripts = HashMap::new();
+    for listed in entries(text)? {
+        let entry = listed?;
+        let path = dir.join(&entry.container);
+        let bytes = container::load(&path, container::APP_SECTION)
+            .map_err(|error| format!("Cannot load {}: {error}", path.display()))?;
+        if bytes.len() as u64 != entry.image_bytes || digest_hex(bytes) != entry.image_sha256 {
+            return Err(format!(
+                "{} differs from the native script manifest. Rebuild the app.",
+                entry.container
+            ));
+        }
+        let image = sk_mini_runtime::aot::Image::parse(bytes)?;
+        if image.identity() != &entry.identity {
+            return Err(format!("Wrong AOT image identity for {}.", entry.container));
+        }
+        image
+            .check_application(entry.entry, false)
+            .map_err(|error| format!("{}: {error}", entry.container))?;
+        let script = worker::ScriptImage {
+            bytes,
+            identity: entry.identity,
+            entry: entry.entry,
+        };
+        if scripts.insert(entry.key, (entry.kind, script)).is_some() {
+            return Err("Duplicate script in the native manifest. Rebuild the app.".into());
+        }
+    }
+    if !worker::set_script_images(move |request| {
+        let (kind, script) = scripts.get(request.path)?;
+        (*kind == request.kind).then_some(*script)
+    }) || !worker::set_script_runtime(|kind, image| {
+        // SAFETY: the provider above serves only verified images mapped for the process lifetime.
+        unsafe { sk_mini_runtime::script_runtime(kind, image) }
+    }) {
+        return Err("A native script provider is already installed.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,24 +298,25 @@ mod tests {
             ("kind", Json::s("worker")),
             ("script", Json::s("_vn/fs/0a1b2c3d/echo.js")),
             ("image", Json::s("primes.worker.image.dll")),
-            ("imageSha256", Json::s(aot::digest_hex(b"image"))),
+            ("imageSha256", Json::s(digest_hex(b"image"))),
             ("imageBytes", Json::n(5.0)),
             ("entry", Json::n(1.0)),
             ("identity", Json::s("00000000000000000000000000000000")),
             ("transform", Json::s(TRANSFORM)),
-            ("sourceBundleSha256", Json::s(aot::digest_hex(b"bundle"))),
+            ("sourceBundleSha256", Json::s(digest_hex(b"bundle"))),
         ])
     }
 
     fn manifest(scripts: Vec<Json>) -> Json {
+        let [frontend, engine, table_id, options] = compiler();
         Json::obj(vec![
             ("schema", Json::s(SCHEMA)),
             ("version", Json::n(1.0)),
             ("target", Json::s(TARGET)),
-            ("frontend", Json::s(aot::FRONTEND_REVISION)),
-            ("engine", Json::s(aot::ENGINE_VERSION)),
-            ("tableId", Json::s(aot::BUILD_TABLE_ID)),
-            ("compileOptions", Json::s(aot::COMPILE_OPTIONS)),
+            ("frontend", Json::s(frontend)),
+            ("engine", Json::s(engine)),
+            ("tableId", Json::s(table_id)),
+            ("compileOptions", Json::s(options)),
             ("scripts", Json::arr(scripts)),
         ])
     }

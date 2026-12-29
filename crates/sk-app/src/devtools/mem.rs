@@ -124,6 +124,7 @@ unsafe extern "system" {
     fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
 }
 
+#[cfg(not(feature = "mini"))]
 unsafe extern "C" {
     /// Safe for any pointer (a page-map lookup).
     fn mi_is_in_heap_region(p: *const c_void) -> bool;
@@ -264,6 +265,14 @@ struct Walk {
 impl Walk {
     fn owned(&self, o: Owner) -> usize {
         self.by_owner[o as usize]
+    }
+
+    fn jit_bytes(&self) -> f64 {
+        if cfg!(feature = "mini") {
+            0.0
+        } else {
+            self.exec as f64
+        }
     }
 }
 
@@ -450,6 +459,7 @@ fn walk(stacks: &HashMap<usize, String>, threads: usize, heap: Option<&HashSet<u
                         exec += size;
                         b.exec += size;
                     }
+                    #[cfg(not(feature = "mini"))]
                     if !b.mimalloc && info.protect & PAGE_GUARD == 0 {
                         b.mimalloc = unsafe { mi_is_in_heap_region(info.base_address) };
                     }
@@ -495,7 +505,7 @@ fn walk(stacks: &HashMap<usize, String>, threads: usize, heap: Option<&HashSet<u
             Owner::Mimalloc
         } else if heap.is_some_and(|h| h.contains(base)) {
             Owner::Heap
-        } else if b.exec > 0 {
+        } else if !cfg!(feature = "mini") && b.exec > 0 {
             Owner::Jit
         } else {
             Owner::Unattributed
@@ -863,7 +873,8 @@ fn breakdown(i: &Inputs) -> wire::Breakdown {
         ));
     }
 
-    let jsc_bytes = i.mi.committed + w.exec as f64;
+    let jsc_bytes = i.mi.committed + w.jit_bytes();
+    #[cfg(not(feature = "mini"))]
     let jsc_items = vec![
         item(
             "mimalloc: live allocations (GC heap blocks, strings, bytecode, the bundle's source)",
@@ -906,6 +917,12 @@ fn breakdown(i: &Inputs) -> wire::Breakdown {
     if i.heaps.other_committed > 0.0 {
         rust_items.push(item("other Win32 heaps", i.heaps.other_committed));
     }
+    #[cfg(feature = "mini")]
+    rust_items.extend([
+        info("Mini AOT heap in use (estimate)", i.jsc.size),
+        info("Mini AOT heap capacity (estimate)", i.jsc.capacity),
+        info("Mini AOT extra memory", i.jsc.extra),
+    ]);
 
     let other = w.private as f64 - jsc_bytes - heap;
     let stacks = w.owned(Owner::Stack) as f64;
@@ -969,6 +986,7 @@ fn breakdown(i: &Inputs) -> wire::Breakdown {
             ),
             res(&[Resident::Mapped]),
         ),
+        #[cfg(not(feature = "mini"))]
         with_resident(
             category(
                 "jsc",
@@ -1070,7 +1088,7 @@ pub(crate) fn report(
         side: &side,
         rust_live,
     });
-    let explained = heaps.main_committed + mi.committed + walk.exec as f64;
+    let explained = heaps.main_committed + mi.committed + walk.jit_bytes();
     let side_json = side_json(&side);
     let sheets_json = stylesheet_compiles();
     let mut o = wire::WindowsReport {
@@ -1093,7 +1111,7 @@ pub(crate) fn report(
             private_bytes_mb: mb(counters.private_bytes),
             process_heap_mb: mb(heaps.main_committed),
             mimalloc_mb: mb(mi.committed),
-            jit_executable_mb: mb(walk.exec as f64),
+            jit_executable_mb: mb(walk.jit_bytes()),
             sum_mb: mb(explained),
             unexplained_mb: mb(counters.private_bytes - explained),
             gpu_process_mb: mb(gpu.dedicated + gpu.shared),

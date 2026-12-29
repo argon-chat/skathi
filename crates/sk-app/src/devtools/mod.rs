@@ -15,9 +15,12 @@ mod diff;
 mod edit;
 mod effects;
 pub(crate) mod emulation;
+#[cfg(not(feature = "mini"))]
 mod eval;
+#[cfg(not(feature = "mini"))]
 mod heap;
 mod hold;
+#[cfg(not(feature = "mini"))]
 pub(crate) use heap::Taking as HeapSnapshotRequest;
 mod issues;
 #[cfg(sk_debugger)]
@@ -30,10 +33,13 @@ mod shaders;
 mod site_data;
 mod sources;
 mod stack;
+#[cfg(not(feature = "mini"))]
 pub(crate) use net::{install as install_network, isolate_event};
 #[cfg(feature = "webgpu")]
 pub(crate) use shaders::loaded;
-pub(crate) use sources::{worker_ended, worker_started, Evaluation};
+#[cfg(not(feature = "mini"))]
+pub(crate) use sources::Evaluation;
+pub(crate) use sources::{worker_ended, worker_started};
 mod indexeddb;
 mod leases;
 #[cfg(windows)]
@@ -266,6 +272,7 @@ fn stop_listener() {
     picker::stop();
     trace::cancel_recording();
     allocations::cancel_recording();
+    #[cfg(not(feature = "mini"))]
     heap::clear(None);
     let port = PORT.swap(0, Ordering::SeqCst);
     // A blank token never matches (`authenticate` refuses an empty one).
@@ -367,6 +374,8 @@ sk_runtime::raw_host_fn! { fn sk_trace_callback_end(_g, cf) { unsafe {
 /// Call before the app bundle boots. Unconditional so `appDevtools` can answer while devtools are
 /// off; the inspector hooks are not (see [`install_tees_once`]).
 pub fn install(rt: &JsRuntime) {
+    #[cfg(feature = "mini")]
+    sk_runtime::vue_hook::install_global(rt);
     sk_tree::devtools::install_lookup(rt);
     rt.register(
         "__sk_trace_callback_begin",
@@ -543,6 +552,7 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
         Ok(Command::NetConditions(args)) => {
             conditions::command(args, &connection).map_or_else(err, ok)
         }
+        Ok(Command::NetFrames(_)) if cfg!(feature = "mini") => unavailable(proto::MINI_NO_WS),
         Ok(Command::NetFrames(args)) => match args.seq {
             Some(seq) => {
                 net::frames(seq as u64, args.since.unwrap_or(0.) as u64).map_or_else(err, ok)
@@ -562,6 +572,7 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
             }
             result.map_or_else(err, ok)
         }
+        #[cfg(not(feature = "mini"))]
         Ok(Command::Heap(_))
             if parsed.as_ref().unwrap().command.schedule() == request::Schedule::Listener =>
         {
@@ -570,6 +581,16 @@ fn dispatch(req: Json, generation: u64, connection: std::sync::Weak<()>, reply: 
             };
             return heap::command(args, reply);
         }
+        #[cfg(feature = "mini")]
+        Ok(Command::Heap(_)) => unavailable(proto::MINI_NO_HEAP),
+        #[cfg(feature = "mini")]
+        Ok(Command::Eval(_) | Command::Complete(_)) => unavailable(proto::MINI_NO_EVAL),
+        #[cfg(feature = "mini")]
+        Ok(Command::Isolates(_)) => unavailable(proto::MINI_NO_ISOLATES),
+        #[cfg(feature = "mini")]
+        Ok(Command::Mem(args)) if args.code == Some(true) => unavailable(
+            "Mini AOT cannot discard compiled code. Use mem with gc to collect garbage.",
+        ),
         Ok(Command::Debug(args)) => match debugger::hear(args, generation, &connection, &reply) {
             debugger::Heard::Answer(text) => text,
             debugger::Heard::Later => return,
@@ -632,8 +653,15 @@ fn features() -> Vec<String> {
     let debug = debugger::why_not()
         .is_none()
         .then_some(proto::debug::FEATURE);
-    let all = proto::FEATURES.iter().copied().chain(debug);
-    all.map(str::to_owned).collect()
+    let mini = cfg!(feature = "mini");
+    proto::FEATURES
+        .iter()
+        .copied()
+        .filter(|f| !mini || !matches!(*f, "complete" | "$0" | "heap" | "net-frames"))
+        .chain(mini.then_some(proto::MINI_AOT))
+        .chain(debug)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn err(msg: impl Into<String>) -> String {
@@ -788,6 +816,7 @@ fn read_next(window: &mut Window, cx: &mut App) -> bool {
     emulation::sweep(&mut host);
     rendering::sweep(&mut host);
     debugger::hushed(|| components::watch(connection::wants_components()));
+    #[cfg(not(feature = "mini"))]
     heap::sweep();
     if NEXT_WAVE.get() {
         return false;
@@ -1182,6 +1211,7 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
         ),
         Command::StyleSet(a) => style_set(a).map_or_else(err, ok),
         Command::StyleToggle(a) => style_toggle(a).map_or_else(err, ok),
+        #[cfg(not(feature = "mini"))]
         Command::Complete(a) => eval::complete(a).map_or_else(err, ok),
         Command::IndexedEdit(args) => {
             indexeddb::edit(args, reply.clone(), generation);
@@ -1192,6 +1222,7 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
             return Outcome::Background;
         }
         Command::Shaders(a) => shaders::command(a).map_or_else(err, ok),
+        #[cfg(not(feature = "mini"))]
         Command::Eval(a) => match a.js {
             Some(js)
                 if a.source
@@ -1220,6 +1251,7 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
             Err(message) => err(message),
         },
         Command::NetCache(a) => cmd_net_cache(a.op.as_deref()),
+        #[cfg(not(feature = "mini"))]
         Command::Heap(a) => match a.op.as_deref() {
             Some("take") => {
                 heap::take(a.source, reply.clone(), generation, connection);
@@ -1370,6 +1402,11 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
                 request::Button::Index(n) => (n as i64).to_string(),
             }),
         ),
+        #[cfg(feature = "mini")]
+        Command::Permissions(a) if a.op.as_deref().is_none_or(|op| op == "list") => {
+            ok(permission_states())
+        }
+        #[cfg(not(feature = "mini"))]
         cmd @ (Command::Isolates(_) | Command::Permissions(_))
             if cmd.schedule() == request::Schedule::IsolatePool =>
         {
@@ -1455,6 +1492,8 @@ fn run(host: &mut Host<'_>, req: Request, reply: &Destination, caller: Caller) -
                 reply,
             );
         }
+        #[cfg(feature = "mini")]
+        Command::Eval(_) | Command::Complete(_) | Command::Heap(_) => unreachable!(),
         Command::Isolates(_)
         | Command::IndexedDb(_)
         | Command::Allocations(_)
@@ -2687,6 +2726,7 @@ fn style_toggle(args: request::StyleToggle) -> Result<wire::StyleEdit, String> {
     })
 }
 
+#[cfg(not(feature = "mini"))]
 fn show_changes(host: &mut Host<'_>) {
     if sk_tree::flush_changes() {
         crate::notify_shell(host.cx);
@@ -2694,6 +2734,7 @@ fn show_changes(host: &mut Host<'_>) {
     }
 }
 
+#[cfg(not(feature = "mini"))]
 fn cmd_eval(host: &mut Host<'_>, src: &str, node: Option<f64>) -> String {
     let result = JsRuntime::with(|runtime| eval::evaluate(runtime.ctx(), src, node));
     match result {

@@ -5954,6 +5954,7 @@ dependencies = [
  "sk-intrinsics",
  "sk-isolate",
  "sk-locale",
+ "sk-mini-runtime",
  "sk-net",
  "sk-payload",
  "sk-permissions",

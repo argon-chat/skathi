@@ -66,7 +66,7 @@ export const STD_MODULES: readonly string[] = [
 ];
 export const isStdModule = (spec: string) => spec.startsWith("skathi:");
 
-/** The `skathi:<name>` modules a worker has, as `WORKER_MODULES` in crates/sk-app/src/stdlib.rs. */
+/** The `skathi:<name>` modules a worker has, as `WORKER_MODULES` in crates/sk-app/src/stdlib/modules.rs. */
 export const WORKER_STD_MODULES: readonly string[] = [
   "binary",
   "collections",

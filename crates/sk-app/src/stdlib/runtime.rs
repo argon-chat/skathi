@@ -13,7 +13,7 @@ pub(super) mod gc;
 static APP_NATIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the app's code is running from its native image; a reload runs the bundle instead.
-#[cfg_attr(not(feature = "native-aot"), allow(dead_code))]
+#[cfg(all(feature = "prod", any(feature = "native-aot", feature = "mini")))]
 pub(crate) fn set_app_native(native: bool) {
     APP_NATIVE.store(native, Ordering::Relaxed);
 }
@@ -24,8 +24,11 @@ pub(crate) fn app_native() -> bool {
 
 const BUILD: &[(&str, bool)] = &[
     ("devtools", cfg!(sk_devtools)),
-    ("native-aot", cfg!(feature = "native-aot")),
-    ("no-jit", cfg!(feature = "no-jit")),
+    (
+        "native-aot",
+        cfg!(any(feature = "native-aot", feature = "mini")),
+    ),
+    ("no-jit", cfg!(any(feature = "no-jit", feature = "mini"))),
     ("no-wasm", cfg!(feature = "no-wasm")),
 ];
 
@@ -45,6 +48,10 @@ fn single_file() -> bool {
     if crate::native_aot::app_image_beside() {
         return false;
     }
+    #[cfg(feature = "mini")]
+    if loaded.payload.scripts_native_manifest().is_some() {
+        return false;
+    }
     let wants_icu_pack =
         redjs::icu::LINKED == redjs::icu::Linked::Root && loaded.meta.intl != "invariant";
     !wants_icu_pack || loaded.payload.icu_data().is_some()
@@ -62,7 +69,7 @@ host_fn!(fn is_aot_in_worker(_g, _args) {
     #[cfg(feature = "native-aot")]
     let native = sk_runtime::redjs::aot::is_active();
     #[cfg(not(feature = "native-aot"))]
-    let native = false;
+    let native = cfg!(feature = "mini");
     enc_bool(native)
 });
 

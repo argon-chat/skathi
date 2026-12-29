@@ -234,24 +234,30 @@ fn script_prompted() -> bool {
 /// As a task between two frames in a browser. Not before the boot wave, which is a frame's; not
 /// inside a published phase (a nested message loop), where the frame pump drains it.
 fn prompt_wave(window: &mut gpui::Window, cx: &mut App) {
+    let queued = || {
+        #[cfg(not(feature = "mini"))]
+        if crate::stdlib::isolator::queued() {
+            return true;
+        }
+        crate::stdlib::queued()
+    };
     if !pumped_once()
         || sk_runtime::with_app(|_| ()).is_some()
         || sk_runtime::bridge::poisoned()
-        || !(crate::embed::queued()
-            || crate::stdlib::queued()
-            || crate::stdlib::isolator::queued()
-            || script_prompted())
+        || !(crate::embed::queued() || queued() || script_prompted())
     {
         return;
     }
     let budget = (!crate::window::page_hidden()).then_some(500);
+    #[cfg(not(feature = "mini"))]
     sk_runtime::redjs::web::set_thread_pump_budget_us(budget);
     BETWEEN_FRAMES.set(budget.is_some());
     crate::js_wave(window, cx, crate::Wave::Background);
     BETWEEN_FRAMES.set(false);
+    #[cfg(not(feature = "mini"))]
     sk_runtime::redjs::web::set_thread_pump_budget_us(None);
     crate::after_wave(window, cx);
-    if crate::stdlib::isolator::queued() || crate::stdlib::queued() {
+    if queued() {
         prompt();
     }
 }

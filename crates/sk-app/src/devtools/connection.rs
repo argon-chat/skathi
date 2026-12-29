@@ -225,8 +225,10 @@ pub(super) fn serve(socket: TcpStream) {
     }
     if let Some(id) = subscription {
         drop_sub(id);
+        #[cfg(not(feature = "mini"))]
         let gone = Arc::downgrade(&connection);
         drop(connection);
+        #[cfg(not(feature = "mini"))]
         super::heap::inspector_gone(&gone);
     } else {
         drop(connection);
@@ -349,7 +351,10 @@ fn subscribe(
             Some("tree") => WANT_TREE,
             Some("issues") => WANT_ISSUES,
             Some("components") => WANT_COMPONENTS,
-            Some("debug") if super::debugger::why_not().is_none() => WANT_DEBUG,
+            Some("debug") => match super::debugger::why_not() {
+                None => WANT_DEBUG,
+                Some(why) => return Err(why.to_string()),
+            },
             _ => return Err(format!("unknown stream {}", name.to_json())),
         };
     }

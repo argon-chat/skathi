@@ -38,6 +38,7 @@ mod host_context;
 mod host_file;
 mod marshal;
 mod module;
+#[cfg(not(feature = "mini"))]
 pub(crate) use module::{call_from_isolate, forget_isolate, isolate_exports};
 mod native_buffer;
 mod partition;
@@ -54,6 +55,7 @@ pub use host_file::HostFile;
 pub(crate) use module::pool_run;
 pub use module::{Caller, Declared, Function, IntoModule, Job, Module, Task, Typed};
 pub use native_buffer::NativeBuffer;
+#[cfg(not(feature = "mini"))]
 pub(crate) use partition::PartitionClaim;
 pub use partition::{
     isolate_partition, isolate_partitions, IsolateLocal, IsolatePartition, PartitionKind,

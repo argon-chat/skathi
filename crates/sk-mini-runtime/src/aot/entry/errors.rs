@@ -81,7 +81,12 @@ impl Error {
     #[static_method]
     fn is_error(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
         Ok(enc_bool(
-            matches!(args.first().and_then(|&v|c.vm.native_cell(v)),Some(NativeCell::Object(o)) if Header::kind(o[0])==ty::ERROR_INSTANCE),
+            match args.first().and_then(|&v| c.vm.native_cell(v)) {
+                Some(NativeCell::Object(o) | NativeCell::Host(o, _)) => {
+                    Header::kind(o[0]) == ty::ERROR_INSTANCE
+                }
+                _ => false,
+            },
         ))
     }
 

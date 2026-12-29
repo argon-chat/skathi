@@ -91,15 +91,46 @@ pub fn set_frame_budget_ms(frame_ms: Option<f32>) {
 
 thread_local! {
     static RUNTIME: OnceCell<JsRuntime> = const { OnceCell::new() };
+    static SCOPED_RUNTIME: RefCell<Option<JsRuntime>> = const { RefCell::new(None) };
     static ERRORS: RefCell<VecDeque<JsError>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// One VM + global object, created once, never released. `!Send`: only touched from the thread that created it.
+/// One redjs context, accessible only on its owning thread.
 pub struct JsRuntime {
     ctx: Context,
 }
 
 impl JsRuntime {
+    /// Borrow an existing redjs context for native API registration.
+    ///
+    /// # Safety
+    /// The context must be live on this thread and outlive the wrapper and its handles.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(g: *mut c_void) -> Self {
+        Self {
+            // SAFETY: the caller keeps the owning context live until this wrapper is dropped.
+            ctx: unsafe { Context::from_raw(g) },
+        }
+    }
+
+    /// Make a borrowed runtime available to native callbacks for the duration of `f`.
+    #[doc(hidden)]
+    pub fn scope<R>(self, f: impl FnOnce(&Self) -> R) -> R {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                SCOPED_RUNTIME.with_borrow_mut(|r| *r = None);
+            }
+        }
+        assert!(
+            Self::try_with(|_| ()).is_none(),
+            "This thread already has a JS runtime"
+        );
+        SCOPED_RUNTIME.with_borrow_mut(|r| *r = Some(self));
+        let _clear = Clear;
+        Self::with(f)
+    }
+
     /// Boots JSC and installs the web platform layer. Once per PROCESS: a second boot reapplies
     /// [`SK_JSC_OPTIONS`] after the first VM froze them and JSC fast-fails, so it panics instead.
     pub fn init() {
@@ -148,23 +179,37 @@ impl JsRuntime {
                 redjs::webapi::install_with_crypto(ctx.raw(), NO_DISK_ROOT, NO_DISK_ROOT, registry);
             assert_eq!(rc, 0, "Web API installation failed: {rc}");
             ffi::redjs_set_uncaught_handler(on_uncaught as *const c_void);
-            crate::unsupported::install(ctx.raw());
-            crate::host::install(ctx.raw());
-            crate::vue_hook::install(ctx.raw());
-            crate::history::install(ctx.raw());
         }
+        let runtime = JsRuntime { ctx };
+        runtime.install_page_bindings();
         RUNTIME.with(|r| {
-            r.set(JsRuntime { ctx })
+            r.set(runtime)
                 .unwrap_or_else(|_| unreachable!("BOOTED admits one init"))
         });
     }
 
+    /// Install Skathi's page globals once, after redjs has installed the web APIs.
+    #[doc(hidden)]
+    pub fn install_page_bindings(&self) {
+        let g = self.raw();
+        // SAFETY: this runtime holds the live page context on its owning thread.
+        unsafe {
+            crate::unsupported::install(g);
+            crate::host::install(g);
+            crate::vue_hook::install(g);
+            crate::history::install(g);
+        }
+    }
+
     pub fn with<R>(f: impl FnOnce(&JsRuntime) -> R) -> R {
-        RUNTIME.with(|r| f(r.get().expect("JsRuntime::init has not run on this thread")))
+        Self::try_with(f).expect("JsRuntime::init has not run on this thread")
     }
 
     pub fn try_with<R>(f: impl FnOnce(&JsRuntime) -> R) -> Option<R> {
-        RUNTIME.with(|r| r.get().map(f))
+        RUNTIME.with(|r| match r.get() {
+            Some(runtime) => Some(f(runtime)),
+            None => SCOPED_RUNTIME.with_borrow(|slot| slot.as_ref().map(f)),
+        })
     }
 
     pub fn raw(&self) -> *mut c_void {

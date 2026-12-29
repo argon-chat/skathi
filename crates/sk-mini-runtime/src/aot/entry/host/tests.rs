@@ -2,6 +2,26 @@ use crate::aot::entry::tests::fixture;
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn dom_exception_preserves_host_slots_and_error_identity() {
+    fixture(
+        r#"() {
+            const e = new DOMException("unavailable", "NotSupportedError");
+            return [e instanceof DOMException, e instanceof Error, Error.isError(e),
+                    e.name, e.message, e.code, Object.hasOwn(e, "message")].join("|");
+        }"#,
+        |m, f| {
+            // SAFETY: this synchronous entry uses the installed DOMException constructor.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(
+                m.text(&result).unwrap(),
+                "true|true|true|NotSupportedError|unavailable|9|false"
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_host_params_get_all_and_size() {
     fixture(
         r#"(query:string) {

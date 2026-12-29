@@ -22,6 +22,8 @@ harness = false
 c_api = []
 battery = ["sk-runtime/battery"]
 native-aot = ["sk-runtime/native-aot"]
+# Windows x64 native-image host, built with --no-default-features.
+mini = ["prod", "sk-mini-runtime/mini"]
 # With `prod`: the aot-nojit workloads on Windows x64 and macOS arm64. The engine has no JIT, so the
 # host runs only apps with a native image (redjs `no-jit` needs REDJS_NO_JIT_DIR).
 no-jit = ["native-aot", "sk-runtime/no-jit"]
@@ -136,6 +138,7 @@ xdg-portal = ["gpui_platform/xdg-portal", "dep:ashpd", "ashpd/settings"]
 keyring = ["sk-storage?/keyring"]
 
 [dependencies]
+sk-mini-runtime = { workspace = true, optional = true }
 cap-primitives = { version = "4.0.3", optional = true }
 cap-fs-ext = { version = "4.0.3", default-features = false, optional = true }
 sk-isolate.workspace = true

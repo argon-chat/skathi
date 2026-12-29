@@ -1,8 +1,9 @@
 use super::*;
+#[cfg(not(feature = "mini"))]
+use crate::stdlib::isolator::NetworkReporter;
 use crate::{
     devtools::{native::Scope, sources},
     js::{Context, Error, Result as JsResult, Value},
-    stdlib::isolator::NetworkReporter,
 };
 use serde_json::{json, Value as Data};
 use sk_runtime::redjs::{
@@ -22,6 +23,19 @@ const SMALL_BLOB: usize = 65536;
 /// How long an isolate gathers the news of an arriving body before it reports them.
 const REPORT_EVERY_MS: f64 = 50.0;
 type Headers = Vec<(String, String)>;
+
+#[cfg(feature = "mini")]
+enum NetworkReporter {}
+
+#[cfg(feature = "mini")]
+impl NetworkReporter {
+    fn of(_: *mut c_void) -> Option<Self> {
+        None
+    }
+    fn send(&self, _: String) {
+        match *self {}
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Capture {
@@ -1000,7 +1014,8 @@ pub(crate) fn install(c: &Context, isolated: bool) {
     let js = Scope::new(c);
     install_fetch(&js, isolated);
     let _ = install_xhr(&js, isolated);
-    if !isolated {
+    // The mini host cannot wrap a constructor in a callable Proxy.
+    if !isolated && !cfg!(feature = "mini") {
         let _ = install_socket(&js);
     }
 }

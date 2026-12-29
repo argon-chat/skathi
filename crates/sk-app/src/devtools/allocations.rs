@@ -265,7 +265,11 @@ pub(super) fn command_authenticated(
                    observed bytes are not extrapolated"
                 .into(),
             js: "Not recorded: JS object allocation hooks are unavailable".into(),
-            jsc: "Not recorded: JSC/mimalloc allocations are outside the Rust allocator".into(),
+            jsc: if cfg!(feature = "mini") {
+                "Mini AOT runs without JSC or mimalloc.".into()
+            } else {
+                "Not recorded: JSC/mimalloc allocations are outside the Rust allocator".into()
+            },
             native: "Not recorded: COM, GPU driver, OS and C/C++ allocators".into(),
             sites: "Explicit native scopes with source locations; \
                     unscoped events remain unscoped. No inferred stacks."

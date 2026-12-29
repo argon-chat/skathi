@@ -185,6 +185,7 @@ type Print = ((String, String, String), u64);
 
 #[derive(Default)]
 struct Record {
+    #[cfg(not(feature = "mini"))]
     isolate: Option<(u64, u64)>,
     rid: u64,
     seqs: Vec<u64>,
@@ -1087,6 +1088,7 @@ struct Packet {
     cut: bool,
 }
 
+#[cfg(not(feature = "mini"))]
 impl Packet {
     fn bytes(&self) -> Vec<u8> {
         self.body
@@ -1096,6 +1098,7 @@ impl Packet {
     }
 }
 
+#[cfg(not(feature = "mini"))]
 pub(crate) fn isolate_event(id: u64, message: &str) {
     if !super::enabled() || message.len() > BODY_CAP * 2 {
         return;
