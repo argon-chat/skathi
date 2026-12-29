@@ -385,6 +385,14 @@ fn mini_aot_keeps_live_panels_and_explains_the_missing_js_tools() {
             assert_eq!(v.heap_state()["busy"], false);
             assert!(v.errors[4].is_none());
         });
+        ui.act(Action::Panel(5));
+        ui.act(Action::Section(4));
+        ui.bounds(sk_devtools_proto::MINI_NO_ISOLATES);
+        ui.update(|v, _, _| {
+            v.tool_reply(&json!({"cmd":"sources"}), &Ok(json!(["worker-1"])));
+        });
+        ui.bounds(sk_devtools_proto::MINI_NO_ISOLATES);
+        ui.bounds("worker-1");
         connected(ui, 2);
         ui.act(Action::Panel(1));
         ui.update(|v, w, cx| {

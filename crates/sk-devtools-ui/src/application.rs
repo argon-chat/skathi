@@ -637,8 +637,7 @@ impl Inspector {
                     let isolates = array(data("isolates"));
                     if self.mini_aot() {
                         content = content.child(self.note(sk_devtools_proto::MINI_NO_ISOLATES));
-                    }
-                    if sources.is_empty() && isolates.is_empty() {
+                    } else if sources.is_empty() && isolates.is_empty() {
                         empty = Some((
                             Icon::Layers,
                             "No workers or isolates",
