@@ -37,6 +37,7 @@ export class CheckSetupError extends Error {}
 
 export interface CheckOptions {
   target: string;
+  mini?: boolean;
   configPath?: string | undefined;
   /** Check node_modules too (default); false: the app's own code only. */
   deps?: boolean;
@@ -50,6 +51,7 @@ export interface CheckOptions {
 
 export interface AnalyzeInput {
   typescript: TypeScript;
+  mini?: boolean;
   root: string;
   entry: string;
   modules: string[];
@@ -186,6 +188,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   progress.detail(`${graph.modules.length} files`);
   return analyze({
     ...base,
+    mini: options.mini ?? false,
     modules: graph.modules,
     aliases: graph.aliases,
     declarations: graph.declarations,
@@ -444,7 +447,17 @@ function report(
   files: number,
   scores: ReturnType<Typing["results"]>,
 ): CheckReport {
-  const { diagnostics, suppressed } = diagnosticsOf(findings, root, packages, input.allow ?? new Map());
+  const allow = new Map(input.allow);
+  if (input.mini) allow.delete("SK2011");
+  const { diagnostics, suppressed } = diagnosticsOf(findings, root, packages, allow);
+  if (input.mini) {
+    for (const diagnostic of diagnostics) {
+      if (diagnostic.code !== "SK2011") continue;
+      diagnostic.severity = "error";
+      diagnostic.message =
+        "The mini host only runs bundled script images. Use a static new URL with import.meta.url or a ?worker or ?worklet import.";
+    }
+  }
   const owners = new Set<string>();
   for (const u of input.modules) {
     const owner = packages.ownerOf(u);

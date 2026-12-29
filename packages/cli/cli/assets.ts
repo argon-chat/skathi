@@ -32,6 +32,16 @@ export function excluded(key: string): boolean {
 
 const toKey = (appRoot: string, abs: string) => relative(appRoot, abs).split(sep).join("/");
 
+/** Match both paths and file identities so links cannot repack an excluded file under another key. */
+export function excludeFiles(paths: readonly string[]) {
+  const files = paths.map((path) => ({ path, stat: statSync(path, { bigint: true, throwIfNoEntry: false }) }));
+  return (path: string) => {
+    if (files.some((file) => relative(file.path, path) === "")) return false;
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return !stat?.ino || !files.some((file) => file.stat?.ino === stat.ino && file.stat.dev === stat.dev);
+  };
+}
+
 function walk(dir: string, out: string[]) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;

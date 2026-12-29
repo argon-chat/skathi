@@ -605,6 +605,28 @@ describe("sk check gates an AOT build", () => {
     expect(report.summary.errors).toBe(0);
     expect(warned).toHaveLength(report.summary.warnings);
   }, 60_000);
+
+  test("unbundled workers and worklets warn in ordinary AOT and stop mini builds", async () => {
+    const main = 'new Worker("/worker.js");\nnew AudioContext().audioWorklet.addModule("/processor.js");\n';
+    const root = app({}, main);
+    const report = await aotCheck(root, undefined, quietProgress, false);
+    const scripts = report.diagnostics.filter((d) => d.code === "SK2011");
+    expect(scripts.map((d) => d.severity)).toEqual(["warning", "warning"]);
+
+    const error = await aotCheck(root, undefined, quietProgress, false, undefined, undefined, true).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ConfigError);
+    const message = (error as Error).message;
+    expect(message.match(/error\[SK2011\]/g)).toHaveLength(2);
+    expect(message).toContain("The mini host only runs bundled script images");
+    expect(message).toContain("2 errors, 0 warnings");
+
+    const allowed = app({ check: { allow: { SK2011: ["src/**"] } } }, main);
+    await expect(aotCheck(allowed, undefined, quietProgress, false, undefined, undefined, true)).rejects.toThrow(
+      "2 errors, 0 warnings",
+    );
+  }, 60_000);
 });
 
 test("the CLI package carries the pin and the transform's table", () => {

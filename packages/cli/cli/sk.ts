@@ -324,6 +324,10 @@ export function cli(run: Run): Command {
         .option("--sign <identity>", "Windows: azure, pfx or windows-store. macOS: codesign identity (- for ad hoc)")
         .option("--no-sign", "Leave the build unsigned")
         .option("--console", "Windows: keep the console window")
+        .option(
+          "--mini",
+          "Build with the experimental Windows x64 AOT host without JavaScriptCore. DevTools lack the JS debugger, evaluation and heap snapshots.",
+        )
         .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
         .addOption(hidden("--no-aot"))
         .addOption(trimOption(mode))
@@ -367,6 +371,7 @@ export function cli(run: Run): Command {
         configPath: o.config,
         out: o.out,
         host: o.workload ?? o.host,
+        mini: o.mini === true,
         variant: o.variant === undefined ? undefined : parseVariant(o.variant, "--variant"),
         console: o.console === true,
         payloadOnly: o.payloadOnly === true,

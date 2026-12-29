@@ -237,7 +237,7 @@ interface SourceLine {
   line: number;
 }
 
-export function controls(app: SkApp) {
+export function controls(app: Pick<SkApp, "send">) {
   const state = (): Promise<InspectorState> => app.send("ui-state");
   const action = (action: string, args: Record<string, unknown> = {}): Promise<InspectorState> =>
     app.send("ui-action", { action, ...args });
