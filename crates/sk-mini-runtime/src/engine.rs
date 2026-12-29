@@ -35,11 +35,15 @@ impl Vm {
     fn cell(&self, v: V) -> Option<&Cell> {
         self.heap.get(idx(v)?)?.as_ref()
     }
-    fn cell_mut(&mut self, v: V) -> Option<&mut Cell> {
+    fn mutate_cell<R>(&mut self, v: V, edit: impl FnOnce(&mut Cell) -> R) -> Option<R> {
         let i = idx(v)?;
         let cell = self.heap.get_mut(i)?.as_mut()?;
         self.gc.remember(i);
-        Some(cell)
+        let before = Collector::bytes(cell);
+        let result = edit(cell);
+        self.gc
+            .charge(Collector::bytes(cell).saturating_sub(before));
+        Some(result)
     }
     pub(crate) fn string(&mut self, s: String) -> V {
         self.alloc(Cell::Str(s))
