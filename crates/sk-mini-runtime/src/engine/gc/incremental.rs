@@ -44,7 +44,6 @@ impl Vm {
         let mut cycle = std::mem::take(&mut self.gc.cycle);
         if cycle.slices == 0 {
             cycle.marks.clear();
-            self.roots(&mut cycle.work);
         }
         cycle.marks.resize(self.heap.len(), false);
         cycle.slices += 1;
@@ -58,7 +57,17 @@ impl Vm {
         // A wall-clock cutoff changes which scheduled tasks observe a finalizer
         // when the same input is replayed under different CPU load.
         let mut budget: usize = if stress { 32 } else { 2048 };
-        while cycle.cursor.is_some() || !cycle.work.is_empty() {
+        loop {
+            if cycle.cursor.is_none() && cycle.work.is_empty() {
+                // Roots can change between slices without passing through a heap write barrier.
+                self.roots(&mut cycle.work);
+                cycle
+                    .work
+                    .retain(|&v| idx(v).is_some_and(|i| self.occupied(i) && !cycle.marks[i]));
+                if cycle.work.is_empty() {
+                    break;
+                }
+            }
             if !drain && budget == 0 {
                 let elapsed = start.elapsed();
                 cycle.elapsed += elapsed;
@@ -81,9 +90,6 @@ impl Vm {
                 budget = budget.saturating_sub(if stress { 1 } else { 1 + edges / 8 });
             }
         }
-        // Roots can change between slices without passing through a heap write barrier.
-        self.roots(&mut cycle.work);
-        self.mark(&mut cycle.marks, &mut cycle.work);
         if self.gc.verify {
             self.roots(&mut cycle.work);
             let mut reference = vec![false; self.heap.len()];

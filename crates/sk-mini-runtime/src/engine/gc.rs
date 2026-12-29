@@ -72,7 +72,7 @@ impl Collector {
         self.allocated = self.allocated.saturating_add(bytes);
     }
 
-    fn bytes(cell: &Cell) -> usize {
+    pub(super) fn bytes(cell: &Cell) -> usize {
         let extra = match cell {
             Cell::Str(s) => s.capacity(),
             Cell::List(xs) => xs.capacity() * size_of::<V>(),
@@ -315,10 +315,11 @@ mod tests {
         vm.scoped_roots(&[owner], |vm| {
             vm.collect(true);
             let child = vm.alloc(Cell::Map(vec![(owner, owner)]));
-            let Some(Cell::List(items)) = vm.cell_mut(owner) else {
-                panic!("expected an array");
-            };
-            items.push(child);
+            vm.mutate_cell(owner, |cell| match cell {
+                Cell::List(items) => items.push(child),
+                _ => panic!("expected an array"),
+            })
+            .unwrap();
             vm.collect(false);
             assert!(vm.gc.was_marked(child));
             assert!(matches!(vm.cell(child), Some(Cell::Map(_))));
@@ -344,13 +345,72 @@ mod tests {
             }
             assert!(vm.gc.marking);
             let child = vm.string("new child".into());
-            let Some(Cell::List(items)) = vm.cell_mut(owner) else {
-                panic!("expected an array");
-            };
-            items[0] = child;
+            vm.mutate_cell(owner, |cell| match cell {
+                Cell::List(items) => items[0] = child,
+                _ => panic!("expected an array"),
+            })
+            .unwrap();
             assert!(vm.gc.cycle.cursor.is_none());
             vm.mark_slice(true);
             assert!(vm.gc.was_marked(child));
+        });
+    }
+
+    #[test]
+    fn only_capacity_growth_is_charged_after_a_container_edit() {
+        let mut vm = test_vm();
+        let list = vm.array(Vec::new());
+        let map = vm.alloc(Cell::Map(Vec::new()));
+        for owner in [list, map] {
+            let before = vm.gc.allocated;
+            let growth = vm
+                .mutate_cell(owner, |cell| match cell {
+                    Cell::List(xs) => {
+                        xs.push(U);
+                        xs.capacity() * size_of::<V>()
+                    }
+                    Cell::Map(xs) => {
+                        xs.push((U, U));
+                        xs.capacity() * size_of::<(V, V)>()
+                    }
+                    _ => unreachable!(),
+                })
+                .unwrap();
+            assert!(growth > 0);
+            assert_eq!(vm.gc.allocated, before + growth);
+            vm.mutate_cell(owner, |cell| match cell {
+                Cell::List(xs) => xs[0] = list,
+                Cell::Map(xs) => xs[0].1 = list,
+                _ => unreachable!(),
+            })
+            .unwrap();
+            assert_eq!(vm.gc.allocated, before + growth);
+        }
+    }
+
+    #[test]
+    fn a_large_late_root_is_scanned_across_slices_before_sweeping() {
+        let mut vm = test_vm();
+        let first = vm.array(vec![U; 8192]);
+        let child = vm.string("reachable only from late root".into());
+        let late = vm.array(vec![child; 16384]);
+        vm.scoped_roots(&[first], |vm| {
+            vm.begin_mark();
+            assert!(vm.gc.marking);
+            vm.scoped_roots(&[late], |vm| {
+                while vm.gc.marking
+                    && !vm
+                        .gc
+                        .cycle
+                        .cursor
+                        .is_some_and(|(i, _)| Some(i) == idx(late))
+                {
+                    vm.mark_slice(false);
+                }
+                assert!(vm.gc.marking, "late root must yield before sweeping");
+                vm.mark_slice(true);
+                assert!(vm.gc.was_marked(child));
+            });
         });
     }
 
