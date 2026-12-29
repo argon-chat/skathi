@@ -1,0 +1,672 @@
+use super::{Calls, Header, Instance, NativeCell, RuntimeTable, Value, Vm};
+use crate::aot::abi::{
+    host::{Owner, CELLS, CLASSES, FRESH_ARRAY_METHODS},
+    js, ty,
+};
+use crate::aot::cell::Words;
+use crate::aot::{layout::GENERIC_HOST_CLASS, word};
+use crate::engine::V;
+use redjs::webapi::util::{cf_argc, cf_this};
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+const BUILTIN_CELLS: usize = 59;
+const BUILTIN_MASK: u32 = 0x00ff_ffff;
+pub(super) const GETTER: u32 = 1 << 24;
+const SETTER: u32 = 2 << 24;
+const VALUE: u32 = 3 << 24;
+
+struct Binding {
+    constructor: Value,
+    receiver: Words,
+    prototype: Value,
+}
+
+struct HostTemplates {
+    function: Words,
+    object: Words,
+    constructor: Words,
+}
+
+impl Vm {
+    pub(crate) fn returns_fresh_array(&self, function: V) -> bool {
+        FRESH_ARRAY_METHODS.iter().any(|&(class, name)| {
+            self.host_prototype(class)
+                .and_then(|proto| self.host_field(Some(proto), name))
+                == Some(function)
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Bindings {
+    pub(super) cells: Vec<u64>,
+    pub(super) host_roots: Vec<Value>,
+    adapter: Option<HostTemplates>,
+    classes: HashMap<&'static str, Binding>,
+    prototypes: HashMap<V, &'static str>,
+    pub(super) constructors: HashMap<u32, &'static super::builtin::Registration>,
+    pub(super) handlers: HashMap<u32, super::builtin::Handler>,
+    pub(super) dispatch: HashMap<u64, u32>,
+    pub(super) intrinsics: HashMap<u32, Value>,
+}
+
+pub(super) fn executable(constructor: bool) -> Box<[u64; 8]> {
+    let mut executable = Box::new([0; 8]);
+    executable[0] = Header::native_executable().bits();
+    executable[0x28 / 8] = dispatch::<false, false> as *const () as u64;
+    executable[0x30 / 8] = if constructor {
+        dispatch::<true, false> as *const () as u64
+    } else {
+        non_constructor as *const () as u64
+    };
+    // NativeExecutable::indexOfBoxedCall is 255 for an ordinary native callback.
+    executable[0x38 / 8] = 255 << 8;
+    executable
+}
+
+impl Bindings {
+    pub(super) fn module_function(&self, vm: &mut Vm) -> Result<Value, String> {
+        let adapter = self
+            .adapter
+            .as_ref()
+            .ok_or("Missing AOT host function template.")?;
+        vm.alloc_native(NativeCell::Method(
+            adapter.function.clone(),
+            crate::engine::U,
+        ))
+    }
+
+    pub(super) fn wrap(&self, vm: &mut Vm, handle: crate::engine::V) -> Result<u64, String> {
+        if let Some(bits) = vm.host_primitive(handle)? {
+            return Ok(bits);
+        }
+        if let Some(&bits) = vm.native_cells.wrappers.get(&handle) {
+            return Ok(bits);
+        }
+        if let Some(bits) = super::typed::wrap(self, vm, handle)? {
+            return Ok(bits);
+        }
+        let HostTemplates {
+            function,
+            object,
+            constructor,
+        } = self
+            .adapter
+            .as_ref()
+            .ok_or("The redjs adapter is not initialized.")?;
+        let binding = vm
+            .host_parent(handle)
+            .and_then(|p| self.prototypes.get(&p))
+            .and_then(|name| self.classes.get(name));
+        let cell = if vm.is_host_constructor(handle) {
+            NativeCell::Method(constructor.clone(), handle)
+        } else if vm.callable(handle) {
+            NativeCell::Method(function.clone(), handle)
+        } else if vm.is_promise_handle(handle) {
+            let mut words = Words::new(4);
+            words[0] = Header::promise().bits();
+            NativeCell::Host(words, handle)
+        } else if let Some(class) = binding {
+            NativeCell::Host(class.receiver.clone(), handle)
+        } else {
+            NativeCell::Host(object.clone(), handle)
+        };
+        let bits = vm.alloc_native(cell)?.bits;
+        if vm.is_promise_handle(handle) {
+            vm.native_cells.prototypes.insert(
+                bits,
+                self.intrinsics[&super::intrinsics::PROMISE_PROTOTYPE].bits,
+            );
+        } else if let Some(class) = binding {
+            vm.native_cells
+                .prototypes
+                .insert(bits, class.prototype.bits);
+        }
+        vm.native_cells.wrappers.insert(handle, bits);
+        Ok(bits)
+    }
+}
+
+impl Instance<'_> {
+    /// Share a value registered by the redjs host with this image.
+    pub fn import_global(&mut self, name: &str) -> Result<(), String> {
+        let handle = self
+            .vm
+            .host_property(None, name)?
+            .ok_or_else(|| format!("Missing redjs global {name}."))?;
+        let bits = self.bindings.wrap(&mut self.vm, handle)?;
+        let key = self.layout.intern(&self.image, name)?;
+        self.globals.set(&mut self.vm, key, bits)
+    }
+
+    /// Share registered host functions referenced by name in the image.
+    pub fn import_globals_with_prefix(&mut self, prefix: &str) -> Result<(), String> {
+        for name in self.vm.host_globals(prefix) {
+            if self.layout.key(&self.image, &name).is_ok() {
+                self.import_global(&name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Import the host's data properties while preserving image intrinsics and lazy accessors.
+    pub fn import_host_globals(&mut self) -> Result<(), String> {
+        self.bind_host_cells()?;
+        for name in self.vm.host_global_fields() {
+            if let Some(key) = self.layout.lookup(&self.image, &name)
+                && self.globals.get(key).is_none()
+            {
+                self.import_global(&name)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind_builtins(&mut self) -> Result<(), String> {
+        let keys = self.image.records(BUILTIN_CELLS, 4)?;
+        let object = self.layout.object(Some(GENERIC_HOST_CLASS), vec![], &[])?;
+        self.bindings.adapter = Some(HostTemplates {
+            function: self.function_template(false),
+            object,
+            constructor: self.function_template(true),
+        });
+        self.bind_intrinsics()?;
+        self.bindings.cells.resize(keys.len() / 4, 0);
+        for (i, key) in keys.chunks_exact(4).enumerate() {
+            let raw = word(key, 0);
+            let id = match raw & !BUILTIN_MASK {
+                0 | VALUE => raw & BUILTIN_MASK,
+                GETTER | SETTER => raw,
+                _ => continue,
+            };
+            if let Some(value) = self.bindings.intrinsics.get(&id) {
+                self.bindings.cells[i] = value.bits;
+                continue;
+            }
+            if id == js::GLOBAL_THIS {
+                self.bindings.cells[i] = self.globals.object.bits;
+            }
+        }
+        self.bind_host_cells()
+    }
+
+    fn bind_host_cells(&mut self) -> Result<(), String> {
+        for &(_, name) in CLASSES {
+            if let Some(key) = self.layout.lookup(&self.image, name)
+                && self.globals.get(key).is_none()
+                && self.vm.host_class(name).is_some()
+            {
+                let bits = self.bind_class(name)?.constructor.bits;
+                self.globals.set(&mut self.vm, key, bits)?;
+            }
+        }
+        for (i, key) in self
+            .image
+            .records(BUILTIN_CELLS, 4)?
+            .chunks_exact(4)
+            .enumerate()
+        {
+            if self.bindings.cells[i] != 0 {
+                continue;
+            }
+            let raw = word(key, 0);
+            let Ok(index) = CELLS.binary_search_by_key(&(raw & BUILTIN_MASK), |row| row.0) else {
+                continue;
+            };
+            let (_, owner, name) = &CELLS[index];
+            let kind = raw & !BUILTIN_MASK;
+            let receiver = match owner {
+                Owner::Global => {
+                    if matches!(kind, 0 | VALUE)
+                        && let Some(key) = self.layout.lookup(&self.image, name)
+                        && let Some(bits) = self.globals.get(key)
+                    {
+                        self.bindings
+                            .host_roots
+                            .push(self.vm.native_cells.root(bits)?);
+                        self.bindings.cells[i] = bits;
+                        continue;
+                    }
+                    if self.vm.host_class(name).is_some()
+                        && CLASSES.iter().any(|row| row.1 == *name)
+                    {
+                        self.bind_class(name)?;
+                    }
+                    None
+                }
+                Owner::Static(owner) => {
+                    let Some(handle) = self.vm.host_field(None, owner) else {
+                        continue;
+                    };
+                    Some(handle)
+                }
+                Owner::Prototype(owner) => {
+                    let Some(prototype) = self.vm.host_prototype(owner) else {
+                        continue;
+                    };
+                    self.bind_class(owner)?;
+                    Some(prototype)
+                }
+            };
+            // An eager accessor read would use the holder as its receiver.
+            let handle = match kind {
+                GETTER | SETTER => self.vm.host_accessor(receiver, name, kind == SETTER),
+                0 | VALUE => self.vm.host_field(receiver, name),
+                _ => None,
+            };
+            if let Some(handle) = handle {
+                let bits = self.bindings.wrap(&mut self.vm, handle)?;
+                self.bindings
+                    .host_roots
+                    .push(self.vm.native_cells.root(bits)?);
+                self.bindings.cells[i] = bits;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn native_function(
+        &mut self,
+        constructor: bool,
+        target: crate::engine::V,
+    ) -> Result<Value, String> {
+        let words = self.function_template(constructor);
+        self.vm.alloc_native(NativeCell::Method(words, target))
+    }
+
+    pub(super) fn builtin_constructor(&mut self, name: &str) -> Result<Value, String> {
+        let header = Header::builtin_constructor(name).bits();
+        let internal = Header::kind(header) == ty::INTERNAL_FUNCTION;
+        let mut words = self.function_template(internal);
+        words[0] = header;
+        if !internal {
+            // JSFunction stubs read and cache boxed calls through the executable, not a code pointer.
+            words[3] = self.constructor_executable.as_ptr() as u64;
+        }
+        self.vm
+            .alloc_native(NativeCell::Method(words, crate::engine::U))
+    }
+
+    fn function_template(&self, constructor: bool) -> Words {
+        let mut words = if constructor {
+            let mut w = Words::new(6);
+            w[0] = Header::constructor().bits();
+            w[2] = dispatch::<false, false> as *const () as u64;
+            w[3] = dispatch::<true, false> as *const () as u64;
+            w
+        } else {
+            let mut w = Words::new(4);
+            w[0] = Header::method().bits();
+            w[3] = self.executable.as_ptr() as u64;
+            w
+        };
+        words[if constructor { 5 } else { 2 }] = self.table.as_ptr() as u64;
+        words
+    }
+
+    fn bind_class(&mut self, name: &str) -> Result<&Binding, String> {
+        let Some(&(class, name)) = CLASSES.iter().find(|(_, n)| *n == name) else {
+            return Err(format!("Unsupported AOT host class {name}."));
+        };
+
+        if self.bindings.classes.contains_key(name) {
+            return Ok(&self.bindings.classes[name]);
+        }
+        let (ctor, proto) = self
+            .vm
+            .host_class(name)
+            .ok_or_else(|| format!("Missing redjs prototype for {name}."))?;
+        let bits = self.bindings.wrap(&mut self.vm, ctor)?;
+        let constructor = self.vm.native_cells.root(bits)?;
+        // Prototype methods must remain inherited so instances can shadow them.
+        let receiver = self.layout.object(Some(class), vec![], &[])?;
+        let bits = self.bindings.wrap(&mut self.vm, proto)?;
+        let prototype = self.vm.native_cells.root(bits)?;
+        self.bindings.prototypes.insert(proto, name);
+        let key = self.layout.intern(&self.image, "prototype")?;
+        self.vm
+            .native_cells
+            .members
+            .entry(constructor.bits)
+            .or_default()
+            .insert(key, prototype.bits);
+        Ok(self.bindings.classes.entry(name).or_insert(Binding {
+            constructor,
+            receiver,
+            prototype,
+        }))
+    }
+
+    /// Construct a redjs receiver and expose the native methods named by the image.
+    pub fn construct(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        let binding = self.bind_class(name)?;
+        let object = binding.receiver.clone();
+        let prototype = binding.prototype.bits;
+        let receiver = self.vm.construct_host(name, &self.encode(args)?)?;
+        let value = self.vm.alloc_native(NativeCell::Host(object, receiver))?;
+        self.vm
+            .native_cells
+            .prototypes
+            .insert(value.bits, prototype);
+        self.vm.native_cells.wrappers.insert(receiver, value.bits);
+        Ok(value)
+    }
+}
+
+impl Calls<'_> {
+    fn builtin_value(&mut self, raw: u32) -> Result<u64, String> {
+        let id = raw & BUILTIN_MASK;
+        if let Ok(index) = CELLS.binary_search_by_key(&id, |row| row.0) {
+            let (_, owner, name) = &CELLS[index];
+            if matches!(owner, Owner::Global) {
+                let key = self.layout.intern(&self.image, name)?;
+                if let Some(value) = super::objects::get(self, self.globals.object.bits, key)? {
+                    return Ok(value);
+                }
+            }
+        }
+        if let Some(value) = self.bindings.intrinsics.get(&id) {
+            return Ok(value.bits);
+        }
+        let keys = self.image.records(BUILTIN_CELLS, 4)?;
+        Ok(keys
+            .chunks_exact(4)
+            .zip(&self.bindings.cells)
+            .find_map(|(key, &bits)| {
+                let key = word(key, 0);
+                (bits != 0 && (key == raw || key == id)).then_some(bits)
+            })
+            .unwrap_or(super::UNDEF))
+    }
+    pub(super) fn revoker(&mut self, proxy: u64) -> Result<u64, String> {
+        let mut words = Words::new(6);
+        words[..4].copy_from_slice(&self.bindings.adapter.as_ref().unwrap().function);
+        // Bound functions with no target carry the revocable proxy as their only edge.
+        words[5] = proxy;
+        Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
+    }
+
+    pub(super) fn bind_method(&mut self, callee: u64, args: &[u64]) -> Result<u64, String> {
+        let template = &self.bindings.adapter.as_ref().unwrap().function;
+        let mut words = Words::new(6 + args.len().saturating_sub(1));
+        words[..4].copy_from_slice(template);
+        if let Some(NativeCell::Bound(old)) = self.vm.native_cell(callee)
+            && old[4] != 0
+        {
+            let suffix = args.get(1..).unwrap_or_default();
+            words = Words::new(old.len() + suffix.len());
+            words[..old.len()].copy_from_slice(old);
+            words[old.len()..].copy_from_slice(suffix);
+        } else if self.callable(callee) {
+            words[4] = callee;
+            words[5] = args.first().copied().unwrap_or(super::UNDEF);
+            words[6..].copy_from_slice(args.get(1..).unwrap_or_default());
+        } else {
+            return Err("Function.bind requires a callable receiver.".into());
+        }
+        words[0] = self.layout.bound_function_header()?.bits();
+        Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
+    }
+
+    pub(super) fn host_construct(&mut self, callee: u64, args: &[u64]) -> Result<u64, String> {
+        if let Some(&NativeCell::Method(_, handle)) = self.vm.native_cell(callee)
+            && self.vm.is_host_constructor(handle)
+        {
+            let value = self.vm.construct_host_handle(handle, args)?;
+            let bits = self.bindings.wrap(self.vm, value)?;
+            if let Some(proto) = self.vm.host_parent(value) {
+                let parent = self.bindings.wrap(self.vm, proto)?;
+                self.vm.native_cells.prototypes.insert(bits, parent);
+            }
+            return Ok(bits);
+        }
+        self.dispatch_host(callee, super::UNDEF, args, true)
+    }
+
+    pub(super) fn host_call(
+        &mut self,
+        callee: u64,
+        receiver: u64,
+        args: &[u64],
+    ) -> Result<u64, String> {
+        self.dispatch_host(callee, receiver, args, false)
+    }
+
+    fn dispatch_host(
+        &mut self,
+        callee: u64,
+        receiver: u64,
+        args: &[u64],
+        constructing: bool,
+    ) -> Result<u64, String> {
+        if let Some(result) = super::module::dispatch(self, callee, args, constructing) {
+            return result;
+        }
+        if let Some(proxy) = super::proxy::of(self, callee) {
+            return proxy.apply(self, receiver, args);
+        }
+        if matches!(self.vm.native_cell(callee), Some(NativeCell::Closure(_))) {
+            return self.invoke_callback(callee, receiver, args);
+        }
+        if let Some(NativeCell::Bound(words)) = self.vm.native_cell(callee) {
+            if words[4] == 0 {
+                return super::proxy::revoke(self, callee);
+            }
+            let (target, this) = (words[4], words[5]);
+            let mut values = words[6..].to_vec();
+            values.extend_from_slice(args);
+            return self.host_call(target, this, &values);
+        }
+        if let Some((name, binding)) = self
+            .bindings
+            .classes
+            .iter()
+            .find(|(_, b)| b.constructor.bits == callee)
+        {
+            if !constructing {
+                return Err(format!("The {name} constructor requires new."));
+            }
+            let target = self.vm.construct_host(name, args)?;
+            let cell = NativeCell::Host(binding.receiver.clone(), target);
+            let bits = self.vm.alloc_native(cell)?.bits;
+            self.vm
+                .native_cells
+                .prototypes
+                .insert(bits, binding.prototype.bits);
+            self.vm.native_cells.wrappers.insert(target, bits);
+            return Ok(bits);
+        }
+        if let Some(&id) = self.bindings.dispatch.get(&callee) {
+            if let Some(registration) = self.bindings.constructors.get(&id) {
+                let name = registration.spec.name;
+                let handler = if constructing {
+                    registration.construct.ok_or_else(|| {
+                        format!("{name} is not a constructor. Call {name} without new.")
+                    })?
+                } else {
+                    registration
+                        .call
+                        .ok_or_else(|| format!("The {name} constructor requires new."))?
+                };
+                return handler(self, id, receiver, args);
+            }
+            if constructing {
+                return Err("The AOT method is not a constructor.".into());
+            }
+            return self.intrinsic(id, receiver, args);
+        }
+        let handle = self
+            .vm
+            .call_host(callee, receiver, self.globals.object.bits, args)?;
+        self.bindings.wrap(self.vm, handle)
+    }
+
+    pub(super) fn host_get(
+        &mut self,
+        handle: crate::engine::V,
+        key: u32,
+    ) -> Result<Option<u64>, String> {
+        let Some(name) = self.layout.name(&self.image, key) else {
+            return Ok(None);
+        };
+        let prop = self.vm.host_property(Some(handle), &name)?;
+        prop.map(|h| self.bindings.wrap(self.vm, h)).transpose()
+    }
+}
+
+pub(super) unsafe extern "sysv64" fn non_constructor(
+    table: *const RuntimeTable,
+    _frame: *mut c_void,
+) -> u64 {
+    // SAFETY: the callee's scope is the current table throughout a native call.
+    let c = unsafe { &mut *(*table).context.cast::<Calls<'_>>() };
+    super::errors::host_exception(c, "This host function is not a constructor.")
+}
+
+pub(super) unsafe extern "sysv64" fn fill_value(
+    p: *const *const RuntimeTable,
+    raw: u32,
+) -> super::OperationResult {
+    // SAFETY: the builtin table is pinned by the active realm.
+    let c = unsafe { super::operations::calls(p) };
+    let value = c.builtin_value(raw).unwrap_or_else(|e| c.fail(e));
+    super::OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+pub(super) unsafe extern "sysv64" fn custom_getter(
+    p: *const *const RuntimeTable,
+    receiver: u64,
+    _overload: u32,
+    key: u32,
+) -> super::OperationResult {
+    // SAFETY: the calling stub retains the receiver through getter dispatch.
+    let c = unsafe { super::operations::calls(p) };
+    let value = super::objects::get(c, receiver, key)
+        .map(|v| v.unwrap_or(super::UNDEF))
+        .unwrap_or_else(|e| c.fail(e));
+    super::OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+// The mini host has one virtual call target. The callee and realm come from the frame.
+pub(super) static CALL_LINK: unsafe extern "sysv64" fn() = dispatch::<false, true>;
+
+// CallEngineCallee has already spilled the arguments and pushed the return PC.
+// The frame begins one word below the PC, where dispatch saves the runtime table.
+#[unsafe(naked)]
+pub(super) unsafe extern "sysv64" fn virtual_call() {
+    std::arch::naked_asm!(
+        "mov rdi, [r13]",
+        "lea rsi, [rsp - 8]",
+        "mov r11, [rdi + {link}]",
+        "jmp [r11]",
+        link = const crate::aot::abi::op::CALL_LINK_INFO_FOR_CALL * size_of::<usize>(),
+    )
+}
+
+// Native host calls receive the table in rdi, even when the host frame has repurposed r13.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
+    std::arch::naked_asm!(
+        "push rdi",
+        "call {callback}",
+        "pop r11",
+        "mov r10, [r11 + {context}]",
+        "cmp qword ptr [r10 + {failed}], 0",
+        "jne 2f",
+        // An engine callee returns without a VM exception check. Undo its
+        // register saves and four spilled argument slots before unwinding.
+        ".if {engine}",
+        "test rax, rax",
+        "jnz 3f",
+        "mov r14, [rbp - 8]",
+        "mov r15, [rbp - 16]",
+        "mov rsp, rbp",
+        "pop rbp",
+        "pop r10",
+        "add rsp, 32",
+        "push r10",
+        "jmp qword ptr [r11 + {handler}]",
+        "3:",
+        ".endif",
+        "ret",
+        "2:",
+        "mov rsp, [r11 + {saved}]",
+        "pop r11",
+        "xor eax, eax",
+        "jmp r11",
+        context = const std::mem::offset_of!(RuntimeTable, context),
+        saved = const std::mem::offset_of!(RuntimeTable, return_stack),
+        failed = const std::mem::offset_of!(Calls, failed),
+        callback = sym callback::<CONSTRUCT>,
+        handler = const crate::aot::abi::op::HANDLE_EXCEPTION * 8,
+        engine = const ENGINE as usize,
+    );
+}
+
+unsafe extern "sysv64" fn callback<const CONSTRUCT: bool>(
+    table: *const RuntimeTable,
+    frame: *mut c_void,
+) -> u64 {
+    // SAFETY: JSFunction's scope is the stable table. The image provides the six
+    // fixed CallFrame words followed by the declared number of arguments.
+    let (calls, callee, receiver, args) = unsafe {
+        let calls = &mut *(*table).context.cast::<Calls<'_>>();
+        let words = frame.cast::<u64>();
+        let args = std::slice::from_raw_parts(words.add(6), cf_argc(frame) as usize);
+        (calls, *words.add(3), cf_this(frame), args)
+    };
+    let result = if CONSTRUCT {
+        calls.host_construct(callee, args)
+    } else {
+        calls.host_call(callee, receiver, args)
+    };
+    match result {
+        Ok(bits) => bits,
+        Err(error) => super::errors::host_exception(calls, &error),
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn js_function_constructors_support_boxed_calls_and_construction() {
+    use crate::aot::{abi::builtin, entry::tests::compile, Image};
+
+    let bytes = compile(
+        r#"
+        function call(fn: (arg: unknown) => unknown, arg: unknown) { return fn(arg); }
+        const str = Reflect.construct(String, [false]);
+        const num = new Number(true);
+        const flag = new Boolean(0.5);
+        const promise = new Promise(resolve => resolve(1));
+        globalThis.result = call(String, false) === "false" && call(Number, true) === 1 &&
+            call(Boolean, 0.5) === true && str.valueOf() === "false" &&
+            num.valueOf() === 1 && flag.valueOf() && promise instanceof Promise;
+        "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    for class in [
+        builtin::Boolean,
+        builtin::Number,
+        builtin::String,
+        builtin::Promise,
+    ] {
+        let bits = m.bindings.intrinsics[&class.id].bits;
+        let Some(NativeCell::Method(words, _)) = m.vm.native_cell(bits) else {
+            panic!("Missing {} constructor", class.name);
+        };
+        assert_eq!(Header::kind(words[0]), ty::JS_FUNCTION);
+        assert_eq!(words[2], m.table.as_ptr() as u64);
+        assert_eq!(words[3], m.constructor_executable.as_ptr() as u64);
+    }
+    // SAFETY: the module runs synchronously with a live image and instance.
+    unsafe { m.evaluate(1) }.unwrap();
+    assert_eq!(m.global("result").unwrap().as_bool(), Some(true));
+}

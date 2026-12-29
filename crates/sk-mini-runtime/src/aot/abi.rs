@@ -5,6 +5,2122 @@ pub const FRONTEND_REVISION: &str = "23fff1154513d16141b0cba519e23f7a94f49dae";
 pub const ENGINE_VERSION: &str = "d5aeaf8c9da331994dff962d76f65a3e219e725b";
 pub const BUILD_TABLE_ID: &str = "5049c9a907c65dc6bd0f46d32db0984eab81ccd432ec4e176c54f0d12019c2e8";
 
+pub(crate) mod js {
+    pub const GLOBAL_THIS: u32 = 0;
+    pub const ARRAY_ITERATOR_PROTOTYPE: u32 = 3;
+    pub const ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE: u32 = 4;
+    pub const ASYNC_GENERATOR_PROTOTYPE: u32 = 6;
+    pub const ASYNC_ITERATOR_PROTOTYPE: u32 = 8;
+    pub const GENERATOR_PROTOTYPE: u32 = 53;
+    pub const IMPORT_META: u32 = 65;
+    pub const LINK_TIME_CONSTANT_ARRAY_FROM_FAST_WITHOUT_MAP_FN: u32 = 72;
+    pub const LINK_TIME_CONSTANT_IS_TYPED_ARRAY_OUT_OF_BOUNDS: u32 = 76;
+    pub const LINK_TIME_CONSTANT_TYPED_ARRAY_FROM_FAST: u32 = 84;
+    pub const LINK_TIME_CONSTANT_TYPED_ARRAY_LENGTH: u32 = 85;
+    pub const MAP_ITERATOR_PROTOTYPE: u32 = 90;
+    pub const MODULE_OBJECT: u32 = 94;
+    pub const MODULE_REQUIRE: u32 = 95;
+    pub const SET_ITERATOR_PROTOTYPE: u32 = 133;
+    pub const STRING_ITERATOR_PROTOTYPE: u32 = 138;
+    pub const ARRAY: u32 = 793;
+    pub const ARRAY_BUFFER: u32 = 794;
+    pub const BIG_INT: u32 = 797;
+    pub const DATA_VIEW: u32 = 815;
+    pub const ERROR: u32 = 819;
+    pub const FINALIZATION_REGISTRY: u32 = 825;
+    pub const MATH: u32 = 842;
+    pub const NUMBER: u32 = 847;
+    pub const PROMISE: u32 = 858;
+    pub const SYMBOL: u32 = 879;
+    pub const WEAK_REF: u32 = 898;
+    pub const DECODE_URI: u32 = 925;
+    pub const DECODE_URI_COMPONENT: u32 = 926;
+    pub const ENCODE_URI: u32 = 928;
+    pub const ENCODE_URI_COMPONENT: u32 = 929;
+    pub const IS_FINITE: u32 = 935;
+    pub const IS_NA_N: u32 = 936;
+    pub const PARSE_FLOAT: u32 = 940;
+    pub const PARSE_INT: u32 = 941;
+    pub const ARRAY_ITERATOR_PROTO_NEXT: u32 = 958;
+    pub const ARRAY_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 959;
+    pub const ASYNC_FROM_SYNC_ITERATOR_PROTO_NEXT: u32 = 960;
+    pub const ASYNC_FROM_SYNC_ITERATOR_PROTO_RETURN: u32 = 961;
+    pub const ASYNC_FROM_SYNC_ITERATOR_PROTO_THROW: u32 = 962;
+    pub const ASYNC_GENERATOR_PROTO_NEXT: u32 = 965;
+    pub const ASYNC_GENERATOR_PROTO_RETURN: u32 = 966;
+    pub const ASYNC_GENERATOR_PROTO_THROW: u32 = 967;
+    pub const ASYNC_GENERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 968;
+    pub const ASYNC_ITERATOR_PROTO_SYMBOL_ASYNC_ITERATOR: u32 = 971;
+    pub const GENERATOR_PROTO_NEXT: u32 = 1252;
+    pub const GENERATOR_PROTO_RETURN: u32 = 1253;
+    pub const GENERATOR_PROTO_THROW: u32 = 1254;
+    pub const GENERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 1255;
+    pub const IMPORT_META_REQUIRE: u32 = 1341;
+    pub const IMPORT_META_RESOLVE: u32 = 1342;
+    pub const IMPORT_META_RESOLVE_SYNC: u32 = 1343;
+    pub const MAP_ITERATOR_PROTO_NEXT: u32 = 1368;
+    pub const MAP_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 1369;
+    pub const MODULE_OBJECT_EXPORTS: u32 = 1381;
+    pub const MODULE_OBJECT_REQUIRE: u32 = 1388;
+    pub const MODULE_REQUIRE_RESOLVE: u32 = 1392;
+    pub const SET_ITERATOR_PROTO_NEXT: u32 = 2158;
+    pub const SET_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2159;
+    pub const STRING_ITERATOR_PROTO_NEXT: u32 = 2170;
+    pub const STRING_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2171;
+    pub const TYPED_ARRAY_OF: u32 = 2328;
+    pub const TYPED_ARRAY_PROTOTYPE: u32 = 2329;
+    pub const ARRAY_PROTOTYPE: u32 = 3994;
+    pub const ARRAY_BUFFER_IS_VIEW: u32 = 3996;
+    pub const ARRAY_BUFFER_PROTOTYPE: u32 = 3999;
+    pub const BIG_INT_AS_INT_N: u32 = 4019;
+    pub const BIG_INT_AS_UINT_N: u32 = 4020;
+    pub const BIG_INT_PROTOTYPE: u32 = 4023;
+    pub const BOOLEAN_PROTOTYPE: u32 = 4037;
+    pub const DATA_VIEW_PROTOTYPE: u32 = 4211;
+    pub const FINALIZATION_REGISTRY_PROTOTYPE: u32 = 4249;
+    pub const FUNCTION_PROTOTYPE: u32 = 4268;
+    pub const ITERATOR_PROTOTYPE: u32 = 4302;
+    pub const MAP_GROUP_BY: u32 = 4310;
+    pub const MAP_PROTOTYPE: u32 = 4313;
+    pub const MATH_ABS: u32 = 4323;
+    pub const MATH_ACOS: u32 = 4324;
+    pub const MATH_ACOSH: u32 = 4325;
+    pub const MATH_ASIN: u32 = 4326;
+    pub const MATH_ASINH: u32 = 4327;
+    pub const MATH_ATAN: u32 = 4328;
+    pub const MATH_ATAN2: u32 = 4329;
+    pub const MATH_ATANH: u32 = 4330;
+    pub const MATH_CBRT: u32 = 4331;
+    pub const MATH_CEIL: u32 = 4332;
+    pub const MATH_CLZ32: u32 = 4333;
+    pub const MATH_COS: u32 = 4334;
+    pub const MATH_COSH: u32 = 4335;
+    pub const MATH_EXP: u32 = 4336;
+    pub const MATH_EXPM1: u32 = 4337;
+    pub const MATH_F16ROUND: u32 = 4338;
+    pub const MATH_FLOOR: u32 = 4339;
+    pub const MATH_FROUND: u32 = 4340;
+    pub const MATH_HYPOT: u32 = 4341;
+    pub const MATH_IMUL: u32 = 4342;
+    pub const MATH_LOG: u32 = 4343;
+    pub const MATH_LOG10: u32 = 4344;
+    pub const MATH_LOG1P: u32 = 4345;
+    pub const MATH_LOG2: u32 = 4346;
+    pub const MATH_MAX: u32 = 4347;
+    pub const MATH_MIN: u32 = 4348;
+    pub const MATH_POW: u32 = 4349;
+    pub const MATH_RANDOM: u32 = 4350;
+    pub const MATH_ROUND: u32 = 4351;
+    pub const MATH_SIGN: u32 = 4352;
+    pub const MATH_SIN: u32 = 4353;
+    pub const MATH_SINH: u32 = 4354;
+    pub const MATH_SQRT: u32 = 4355;
+    pub const MATH_SUM_PRECISE: u32 = 4356;
+    pub const MATH_TAN: u32 = 4357;
+    pub const MATH_TANH: u32 = 4358;
+    pub const MATH_TRUNC: u32 = 4359;
+    pub const NUMBER_IS_FINITE: u32 = 4372;
+    pub const NUMBER_IS_INTEGER: u32 = 4373;
+    pub const NUMBER_IS_NA_N: u32 = 4374;
+    pub const NUMBER_PROTOTYPE: u32 = 4380;
+    pub const OBJECT_CREATE: u32 = 4382;
+    pub const OBJECT_ENTRIES: u32 = 4385;
+    pub const OBJECT_FREEZE: u32 = 4386;
+    pub const OBJECT_GET_OWN_PROPERTY_NAMES: u32 = 4390;
+    pub const OBJECT_GET_OWN_PROPERTY_SYMBOLS: u32 = 4391;
+    pub const OBJECT_IS_EXTENSIBLE: u32 = 4396;
+    pub const OBJECT_IS_FROZEN: u32 = 4397;
+    pub const OBJECT_IS_SEALED: u32 = 4398;
+    pub const OBJECT_KEYS: u32 = 4399;
+    pub const OBJECT_PREVENT_EXTENSIONS: u32 = 4402;
+    pub const OBJECT_PROTOTYPE: u32 = 4403;
+    pub const OBJECT_SEAL: u32 = 4404;
+    pub const OBJECT_VALUES: u32 = 4406;
+    pub const PROMISE_PROTOTYPE: u32 = 4426;
+    pub const REFLECT_DELETE_PROPERTY: u32 = 4454;
+    pub const REFLECT_GET: u32 = 4455;
+    pub const REFLECT_GET_OWN_PROPERTY_DESCRIPTOR: u32 = 4456;
+    pub const REFLECT_GET_PROTO_OF: u32 = 4457;
+    pub const REFLECT_HAS: u32 = 4458;
+    pub const REFLECT_IS_EXTENSIBLE: u32 = 4459;
+    pub const REFLECT_OWN_KEYS: u32 = 4460;
+    pub const REFLECT_PREVENT_EXTENSIONS: u32 = 4461;
+    pub const REFLECT_SET: u32 = 4462;
+    pub const REFLECT_SET_PROTO_OF: u32 = 4463;
+    pub const SET_PROTOTYPE: u32 = 4503;
+    pub const STRING_FROM_CODE_POINT: u32 = 4510;
+    pub const STRING_PROTOTYPE: u32 = 4513;
+    pub const SYMBOL_ASYNC_DISPOSE: u32 = 4522;
+    pub const SYMBOL_ASYNC_ITERATOR: u32 = 4523;
+    pub const SYMBOL_DISPOSE: u32 = 4524;
+    pub const SYMBOL_FOR: u32 = 4525;
+    pub const SYMBOL_HAS_INSTANCE: u32 = 4526;
+    pub const SYMBOL_IS_CONCAT_SPREADABLE: u32 = 4527;
+    pub const SYMBOL_ITERATOR: u32 = 4528;
+    pub const SYMBOL_KEY_FOR: u32 = 4529;
+    pub const SYMBOL_MATCH: u32 = 4531;
+    pub const SYMBOL_MATCH_ALL: u32 = 4532;
+    pub const SYMBOL_PROTOTYPE: u32 = 4534;
+    pub const SYMBOL_REPLACE: u32 = 4535;
+    pub const SYMBOL_SEARCH: u32 = 4536;
+    pub const SYMBOL_SPECIES: u32 = 4537;
+    pub const SYMBOL_SPLIT: u32 = 4538;
+    pub const SYMBOL_TO_PRIMITIVE: u32 = 4539;
+    pub const SYMBOL_TO_STRING_TAG: u32 = 4540;
+    pub const SYMBOL_UNSCOPABLES: u32 = 4541;
+    pub const WEAK_MAP_PROTOTYPE: u32 = 4600;
+    pub const WEAK_REF_PROTOTYPE: u32 = 4603;
+    pub const WEAK_SET_PROTOTYPE: u32 = 4606;
+    pub const TYPED_ARRAY_PROTO_AT: u32 = 5242;
+    pub const TYPED_ARRAY_PROTO_COPY_WITHIN: u32 = 5247;
+    pub const TYPED_ARRAY_PROTO_ENTRIES: u32 = 5248;
+    pub const TYPED_ARRAY_PROTO_EVERY: u32 = 5249;
+    pub const TYPED_ARRAY_PROTO_FILL: u32 = 5250;
+    pub const TYPED_ARRAY_PROTO_FILTER: u32 = 5251;
+    pub const TYPED_ARRAY_PROTO_FIND: u32 = 5252;
+    pub const TYPED_ARRAY_PROTO_FIND_INDEX: u32 = 5253;
+    pub const TYPED_ARRAY_PROTO_FIND_LAST: u32 = 5254;
+    pub const TYPED_ARRAY_PROTO_FIND_LAST_INDEX: u32 = 5255;
+    pub const TYPED_ARRAY_PROTO_FOR_EACH: u32 = 5256;
+    pub const TYPED_ARRAY_PROTO_INCLUDES: u32 = 5257;
+    pub const TYPED_ARRAY_PROTO_INDEX_OF: u32 = 5258;
+    pub const TYPED_ARRAY_PROTO_JOIN: u32 = 5259;
+    pub const TYPED_ARRAY_PROTO_KEYS: u32 = 5260;
+    pub const TYPED_ARRAY_PROTO_LAST_INDEX_OF: u32 = 5261;
+    pub const TYPED_ARRAY_PROTO_MAP: u32 = 5263;
+    pub const TYPED_ARRAY_PROTO_REDUCE: u32 = 5264;
+    pub const TYPED_ARRAY_PROTO_REDUCE_RIGHT: u32 = 5265;
+    pub const TYPED_ARRAY_PROTO_REVERSE: u32 = 5266;
+    pub const TYPED_ARRAY_PROTO_SET: u32 = 5267;
+    pub const TYPED_ARRAY_PROTO_SLICE: u32 = 5268;
+    pub const TYPED_ARRAY_PROTO_SOME: u32 = 5269;
+    pub const TYPED_ARRAY_PROTO_SORT: u32 = 5270;
+    pub const TYPED_ARRAY_PROTO_SUBARRAY: u32 = 5271;
+    pub const TYPED_ARRAY_PROTO_TO_LOCALE_STRING: u32 = 5272;
+    pub const TYPED_ARRAY_PROTO_TO_REVERSED: u32 = 5273;
+    pub const TYPED_ARRAY_PROTO_TO_SORTED: u32 = 5274;
+    pub const TYPED_ARRAY_PROTO_VALUES: u32 = 5276;
+    pub const TYPED_ARRAY_PROTO_WITH: u32 = 5277;
+    pub const TYPED_ARRAY_PROTO_SYMBOL_ITERATOR: u32 = 5278;
+    pub const ARRAY_PROTO_AT: u32 = 5430;
+    pub const ARRAY_PROTO_CONCAT: u32 = 5431;
+    pub const ARRAY_PROTO_COPY_WITHIN: u32 = 5433;
+    pub const ARRAY_PROTO_ENTRIES: u32 = 5434;
+    pub const ARRAY_PROTO_EVERY: u32 = 5435;
+    pub const ARRAY_PROTO_FILL: u32 = 5436;
+    pub const ARRAY_PROTO_FILTER: u32 = 5437;
+    pub const ARRAY_PROTO_FIND: u32 = 5438;
+    pub const ARRAY_PROTO_FIND_INDEX: u32 = 5439;
+    pub const ARRAY_PROTO_FIND_LAST: u32 = 5440;
+    pub const ARRAY_PROTO_FIND_LAST_INDEX: u32 = 5441;
+    pub const ARRAY_PROTO_FLAT: u32 = 5442;
+    pub const ARRAY_PROTO_FLAT_MAP: u32 = 5443;
+    pub const ARRAY_PROTO_FOR_EACH: u32 = 5444;
+    pub const ARRAY_PROTO_INCLUDES: u32 = 5445;
+    pub const ARRAY_PROTO_INDEX_OF: u32 = 5446;
+    pub const ARRAY_PROTO_JOIN: u32 = 5447;
+    pub const ARRAY_PROTO_KEYS: u32 = 5448;
+    pub const ARRAY_PROTO_LAST_INDEX_OF: u32 = 5449;
+    pub const ARRAY_PROTO_MAP: u32 = 5451;
+    pub const ARRAY_PROTO_POP: u32 = 5452;
+    pub const ARRAY_PROTO_PUSH: u32 = 5453;
+    pub const ARRAY_PROTO_REDUCE: u32 = 5454;
+    pub const ARRAY_PROTO_REDUCE_RIGHT: u32 = 5455;
+    pub const ARRAY_PROTO_REVERSE: u32 = 5456;
+    pub const ARRAY_PROTO_SHIFT: u32 = 5457;
+    pub const ARRAY_PROTO_SLICE: u32 = 5458;
+    pub const ARRAY_PROTO_SOME: u32 = 5459;
+    pub const ARRAY_PROTO_SORT: u32 = 5460;
+    pub const ARRAY_PROTO_SPLICE: u32 = 5461;
+    pub const ARRAY_PROTO_TO_LOCALE_STRING: u32 = 5462;
+    pub const ARRAY_PROTO_TO_REVERSED: u32 = 5463;
+    pub const ARRAY_PROTO_TO_SORTED: u32 = 5464;
+    pub const ARRAY_PROTO_TO_SPLICED: u32 = 5465;
+    pub const ARRAY_PROTO_TO_STRING: u32 = 5466;
+    pub const ARRAY_PROTO_UNSHIFT: u32 = 5467;
+    pub const ARRAY_PROTO_VALUES: u32 = 5468;
+    pub const ARRAY_PROTO_WITH: u32 = 5469;
+    pub const ARRAY_PROTO_SYMBOL_ITERATOR: u32 = 5470;
+    pub const ARRAY_BUFFER_PROTO_RESIZE: u32 = 5477;
+    pub const ARRAY_BUFFER_PROTO_SLICE: u32 = 5478;
+    pub const ARRAY_BUFFER_PROTO_TRANSFER: u32 = 5479;
+    pub const ARRAY_BUFFER_PROTO_TRANSFER_TO_FIXED_LENGTH: u32 = 5480;
+    pub const BIG_INT_PROTO_TO_LOCALE_STRING: u32 = 5492;
+    pub const BIG_INT_PROTO_TO_STRING: u32 = 5493;
+    pub const BIG_INT_PROTO_VALUE_OF: u32 = 5494;
+    pub const BOOLEAN_PROTO_VALUE_OF: u32 = 5522;
+    pub const DATA_VIEW_PROTO_GET_BIG_INT64: u32 = 5873;
+    pub const DATA_VIEW_PROTO_GET_BIG_UINT64: u32 = 5874;
+    pub const DATA_VIEW_PROTO_SET_BIG_INT64: u32 = 5884;
+    pub const DATA_VIEW_PROTO_SET_BIG_UINT64: u32 = 5885;
+    pub const FINALIZATION_REGISTRY_PROTO_REGISTER: u32 = 6004;
+    pub const FINALIZATION_REGISTRY_PROTO_UNREGISTER: u32 = 6005;
+    pub const FUNCTION_PROTO_APPLY: u32 = 6028;
+    pub const FUNCTION_PROTO_CALL: u32 = 6031;
+    pub const ITERATOR_PROTO_SYMBOL_ITERATOR: u32 = 6121;
+    pub const MAP_PROTO_ENTRIES: u32 = 6126;
+    pub const MAP_PROTO_GET_OR_INSERT_COMPUTED: u32 = 6130;
+    pub const MAP_PROTO_KEYS: u32 = 6132;
+    pub const MAP_PROTO_VALUES: u32 = 6135;
+    pub const MAP_PROTO_SYMBOL_ITERATOR: u32 = 6136;
+    pub const NUMBER_PROTO_TO_EXPONENTIAL: u32 = 6161;
+    pub const NUMBER_PROTO_TO_FIXED: u32 = 6162;
+    pub const NUMBER_PROTO_TO_LOCALE_STRING: u32 = 6163;
+    pub const NUMBER_PROTO_TO_PRECISION: u32 = 6164;
+    pub const NUMBER_PROTO_TO_STRING: u32 = 6165;
+    pub const NUMBER_PROTO_VALUE_OF: u32 = 6166;
+    pub const SET_PROTO_DIFFERENCE: u32 = 6424;
+    pub const SET_PROTO_ENTRIES: u32 = 6425;
+    pub const SET_PROTO_INTERSECTION: u32 = 6428;
+    pub const SET_PROTO_IS_DISJOINT_FROM: u32 = 6429;
+    pub const SET_PROTO_IS_SUBSET_OF: u32 = 6430;
+    pub const SET_PROTO_IS_SUPERSET_OF: u32 = 6431;
+    pub const SET_PROTO_KEYS: u32 = 6432;
+    pub const SET_PROTO_SYMMETRIC_DIFFERENCE: u32 = 6434;
+    pub const SET_PROTO_UNION: u32 = 6435;
+    pub const SET_PROTO_VALUES: u32 = 6436;
+    pub const SET_PROTO_SYMBOL_ITERATOR: u32 = 6437;
+    pub const STRING_PROTO_ANCHOR: u32 = 6446;
+    pub const STRING_PROTO_AT: u32 = 6447;
+    pub const STRING_PROTO_BIG: u32 = 6448;
+    pub const STRING_PROTO_BLINK: u32 = 6449;
+    pub const STRING_PROTO_BOLD: u32 = 6450;
+    pub const STRING_PROTO_CHAR_AT: u32 = 6451;
+    pub const STRING_PROTO_CHAR_CODE_AT: u32 = 6452;
+    pub const STRING_PROTO_CODE_POINT_AT: u32 = 6453;
+    pub const STRING_PROTO_CONCAT: u32 = 6454;
+    pub const STRING_PROTO_ENDS_WITH: u32 = 6456;
+    pub const STRING_PROTO_FIXED: u32 = 6457;
+    pub const STRING_PROTO_FONTCOLOR: u32 = 6458;
+    pub const STRING_PROTO_FONTSIZE: u32 = 6459;
+    pub const STRING_PROTO_INCLUDES: u32 = 6460;
+    pub const STRING_PROTO_INDEX_OF: u32 = 6461;
+    pub const STRING_PROTO_IS_WELL_FORMED: u32 = 6462;
+    pub const STRING_PROTO_ITALICS: u32 = 6463;
+    pub const STRING_PROTO_LAST_INDEX_OF: u32 = 6464;
+    pub const STRING_PROTO_LINK: u32 = 6466;
+    pub const STRING_PROTO_PAD_START: u32 = 6472;
+    pub const STRING_PROTO_SLICE: u32 = 6477;
+    pub const STRING_PROTO_SMALL: u32 = 6478;
+    pub const STRING_PROTO_SPLIT: u32 = 6479;
+    pub const STRING_PROTO_STARTS_WITH: u32 = 6480;
+    pub const STRING_PROTO_STRIKE: u32 = 6481;
+    pub const STRING_PROTO_SUB: u32 = 6482;
+    pub const STRING_PROTO_SUBSTR: u32 = 6483;
+    pub const STRING_PROTO_SUBSTRING: u32 = 6484;
+    pub const STRING_PROTO_SUP: u32 = 6485;
+    pub const STRING_PROTO_TO_STRING: u32 = 6489;
+    pub const STRING_PROTO_TO_UPPER_CASE: u32 = 6490;
+    pub const STRING_PROTO_TO_WELL_FORMED: u32 = 6491;
+    pub const STRING_PROTO_TRIM_END: u32 = 6493;
+    pub const STRING_PROTO_TRIM_START: u32 = 6496;
+    pub const STRING_PROTO_VALUE_OF: u32 = 6497;
+    pub const SYMBOL_PROTO_TO_STRING: u32 = 6523;
+    pub const SYMBOL_PROTO_VALUE_OF: u32 = 6524;
+    pub const SYMBOL_PROTO_SYMBOL_TO_PRIMITIVE: u32 = 6525;
+    pub const SYMBOL_PROTO_SYMBOL_TO_STRING_TAG: u32 = 6526;
+    pub const WEAK_MAP_PROTO_GET_OR_INSERT_COMPUTED: u32 = 6689;
+    pub const WEAK_REF_PROTO_DEREF: u32 = 6694;
+}
+
+#[rustfmt::skip]
+#[allow(non_upper_case_globals)]
+pub(crate) mod builtin {
+    use crate::aot::entry::builtin::{Class, Method};
+    pub(crate) const AggregateError: Class = Class {
+        id: 792, name: "AggregateError", prototype: Some(3987),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(5427, "constructor", true, None, Some(792)),
+        ],
+    };
+    pub(crate) const Array: Class = Class {
+        id: 793, name: "Array", prototype: Some(3994),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(3988, "from", false, None, None),
+            Method::new(3989, "fromAsync", false, None, None),
+            Method::new(3990, "isArray", false, None, None),
+            Method::new(3993, "of", false, None, None),
+            Method::getter(3995, "species", false, Some(4537), None),
+            Method::new(5430, "at", true, None, None),
+            Method::new(5431, "concat", true, None, None),
+            Method::new(5432, "constructor", true, None, Some(793)),
+            Method::new(5433, "copyWithin", true, None, None),
+            Method::new(5434, "entries", true, None, None),
+            Method::new(5435, "every", true, None, None),
+            Method::new(5436, "fill", true, None, None),
+            Method::new(5437, "filter", true, None, None),
+            Method::new(5438, "find", true, None, None),
+            Method::new(5439, "findIndex", true, None, None),
+            Method::new(5440, "findLast", true, None, None),
+            Method::new(5441, "findLastIndex", true, None, None),
+            Method::new(5442, "flat", true, None, None),
+            Method::new(5443, "flatMap", true, None, None),
+            Method::new(5444, "forEach", true, None, None),
+            Method::new(5445, "includes", true, None, None),
+            Method::new(5446, "indexOf", true, None, None),
+            Method::new(5447, "join", true, None, None),
+            Method::new(5448, "keys", true, None, None),
+            Method::new(5449, "lastIndexOf", true, None, None),
+            Method::new(5451, "map", true, None, None),
+            Method::new(5452, "pop", true, None, None),
+            Method::new(5453, "push", true, None, None),
+            Method::new(5454, "reduce", true, None, None),
+            Method::new(5455, "reduceRight", true, None, None),
+            Method::new(5456, "reverse", true, None, None),
+            Method::new(5457, "shift", true, None, None),
+            Method::new(5458, "slice", true, None, None),
+            Method::new(5459, "some", true, None, None),
+            Method::new(5460, "sort", true, None, None),
+            Method::new(5461, "splice", true, None, None),
+            Method::new(5462, "toLocaleString", true, None, None),
+            Method::new(5463, "toReversed", true, None, None),
+            Method::new(5464, "toSorted", true, None, None),
+            Method::new(5465, "toSpliced", true, None, None),
+            Method::new(5466, "toString", true, None, None),
+            Method::new(5467, "unshift", true, None, None),
+            Method::new(5468, "values", true, None, None),
+            Method::new(5469, "with", true, None, None),
+            Method::new(5470, "iterator", true, Some(4528), Some(5468)),
+        ],
+    };
+    pub(crate) const ArrayBuffer: Class = Class {
+        id: 794, name: "ArrayBuffer", prototype: Some(3999),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(3996, "isView", false, None, None),
+            Method::getter(4000, "species", false, Some(4537), None),
+            Method::getter(5472, "byteLength", true, None, None),
+            Method::new(5473, "constructor", true, None, Some(794)),
+            Method::getter(5474, "detached", true, None, None),
+            Method::getter(5475, "maxByteLength", true, None, None),
+            Method::getter(5476, "resizable", true, None, None),
+            Method::new(5477, "resize", true, None, None),
+            Method::new(5478, "slice", true, None, None),
+            Method::new(5479, "transfer", true, None, None),
+            Method::new(5480, "transferToFixedLength", true, None, None),
+        ],
+    };
+    pub(crate) const BigInt: Class = Class {
+        id: 797, name: "BigInt", prototype: Some(4023),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4019, "asIntN", false, None, None),
+            Method::new(4020, "asUintN", false, None, None),
+            Method::new(5491, "constructor", true, None, Some(797)),
+            Method::new(5492, "toLocaleString", true, None, None),
+            Method::new(5493, "toString", true, None, None),
+            Method::new(5494, "valueOf", true, None, None),
+        ],
+    };
+    pub(crate) const Boolean: Class = Class {
+        id: 801, name: "Boolean", prototype: Some(4037),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(5520, "constructor", true, None, Some(801)),
+            Method::new(5521, "toString", true, None, None),
+            Method::new(5522, "valueOf", true, None, None),
+        ],
+    };
+    pub(crate) const DataView: Class = Class {
+        id: 815, name: "DataView", prototype: Some(4211),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::getter(5869, "buffer", true, None, None),
+            Method::getter(5870, "byteLength", true, None, None),
+            Method::getter(5871, "byteOffset", true, None, None),
+            Method::new(5872, "constructor", true, None, Some(815)),
+            Method::new(5873, "getBigInt64", true, None, None),
+            Method::new(5874, "getBigUint64", true, None, None),
+            Method::new(5875, "getFloat16", true, None, None),
+            Method::new(5876, "getFloat32", true, None, None),
+            Method::new(5877, "getFloat64", true, None, None),
+            Method::new(5878, "getInt16", true, None, None),
+            Method::new(5879, "getInt32", true, None, None),
+            Method::new(5880, "getInt8", true, None, None),
+            Method::new(5881, "getUint16", true, None, None),
+            Method::new(5882, "getUint32", true, None, None),
+            Method::new(5883, "getUint8", true, None, None),
+            Method::new(5884, "setBigInt64", true, None, None),
+            Method::new(5885, "setBigUint64", true, None, None),
+            Method::new(5886, "setFloat16", true, None, None),
+            Method::new(5887, "setFloat32", true, None, None),
+            Method::new(5888, "setFloat64", true, None, None),
+            Method::new(5889, "setInt16", true, None, None),
+            Method::new(5890, "setInt32", true, None, None),
+            Method::new(5891, "setInt8", true, None, None),
+            Method::new(5892, "setUint16", true, None, None),
+            Method::new(5893, "setUint32", true, None, None),
+            Method::new(5894, "setUint8", true, None, None),
+        ],
+    };
+    pub(crate) const Error: Class = Class {
+        id: 819, name: "Error", prototype: Some(4228),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4222, "appendStackTrace", false, None, None),
+            Method::new(4223, "captureStackTrace", false, None, None),
+            Method::new(4224, "isError", false, None, None),
+            Method::new(5960, "constructor", true, None, Some(819)),
+            Method::new(5963, "toString", true, None, None),
+        ],
+    };
+    pub(crate) const EvalError: Class = Class {
+        id: 821, name: "EvalError", prototype: Some(4233),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(5972, "constructor", true, None, Some(821)),
+        ],
+    };
+    pub(crate) const FinalizationRegistry: Class = Class {
+        id: 825, name: "FinalizationRegistry", prototype: Some(4249),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6003, "constructor", true, None, Some(825)),
+            Method::new(6004, "register", true, None, None),
+            Method::new(6005, "unregister", true, None, None),
+        ],
+    };
+    pub(crate) const Float16Array: Class = Class {
+        id: 826, name: "Float16Array", prototype: Some(4253),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6008, "constructor", true, None, Some(826)),
+        ],
+    };
+    pub(crate) const Float32Array: Class = Class {
+        id: 827, name: "Float32Array", prototype: Some(4257),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6010, "constructor", true, None, Some(827)),
+        ],
+    };
+    pub(crate) const Float64Array: Class = Class {
+        id: 828, name: "Float64Array", prototype: Some(4261),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6012, "constructor", true, None, Some(828)),
+        ],
+    };
+    pub(crate) const Function: Class = Class {
+        id: 830, name: "Function", prototype: Some(4268),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6028, "apply", true, None, None),
+            Method::getter(6029, "arguments", true, None, None),
+            Method::new(6030, "bind", true, None, None),
+            Method::new(6031, "call", true, None, None),
+            Method::getter(6032, "caller", true, None, None),
+            Method::new(6033, "constructor", true, None, Some(830)),
+            Method::new(6036, "toString", true, None, None),
+            Method::new(6037, "hasInstance", true, Some(4526), None),
+        ],
+    };
+    pub(crate) const Int16Array: Class = Class {
+        id: 834, name: "Int16Array", prototype: Some(4276),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6060, "constructor", true, None, Some(834)),
+        ],
+    };
+    pub(crate) const Int32Array: Class = Class {
+        id: 835, name: "Int32Array", prototype: Some(4280),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6062, "constructor", true, None, Some(835)),
+        ],
+    };
+    pub(crate) const Int8Array: Class = Class {
+        id: 836, name: "Int8Array", prototype: Some(4284),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6064, "constructor", true, None, Some(836)),
+        ],
+    };
+    pub(crate) const JSON: Class = Class {
+        id: 839, name: "JSON", prototype: None,
+        global: true, constructor: false,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4305, "isRawJSON", false, None, None),
+            Method::new(4306, "parse", false, None, None),
+            Method::new(4307, "rawJSON", false, None, None),
+            Method::new(4308, "stringify", false, None, None),
+        ],
+    };
+    pub(crate) const Map: Class = Class {
+        id: 841, name: "Map", prototype: Some(4313),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4310, "groupBy", false, None, None),
+            Method::getter(4314, "species", false, Some(4537), None),
+            Method::new(6123, "clear", true, None, None),
+            Method::new(6124, "constructor", true, None, Some(841)),
+            Method::new(6125, "delete", true, None, None),
+            Method::new(6126, "entries", true, None, None),
+            Method::new(6127, "forEach", true, None, None),
+            Method::new(6128, "get", true, None, None),
+            Method::new(6129, "getOrInsert", true, None, None),
+            Method::new(6130, "getOrInsertComputed", true, None, None),
+            Method::new(6131, "has", true, None, None),
+            Method::new(6132, "keys", true, None, None),
+            Method::new(6133, "set", true, None, None),
+            Method::getter(6134, "size", true, None, None),
+            Method::new(6135, "values", true, None, None),
+            Method::new(6136, "iterator", true, Some(4528), Some(6126)),
+        ],
+    };
+    pub(crate) const Math: Class = Class {
+        id: 842, name: "Math", prototype: None,
+        global: true, constructor: false,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4323, "abs", false, None, None),
+            Method::new(4324, "acos", false, None, None),
+            Method::new(4325, "acosh", false, None, None),
+            Method::new(4326, "asin", false, None, None),
+            Method::new(4327, "asinh", false, None, None),
+            Method::new(4328, "atan", false, None, None),
+            Method::new(4329, "atan2", false, None, None),
+            Method::new(4330, "atanh", false, None, None),
+            Method::new(4331, "cbrt", false, None, None),
+            Method::new(4332, "ceil", false, None, None),
+            Method::new(4333, "clz32", false, None, None),
+            Method::new(4334, "cos", false, None, None),
+            Method::new(4335, "cosh", false, None, None),
+            Method::new(4336, "exp", false, None, None),
+            Method::new(4337, "expm1", false, None, None),
+            Method::new(4338, "f16round", false, None, None),
+            Method::new(4339, "floor", false, None, None),
+            Method::new(4340, "fround", false, None, None),
+            Method::new(4341, "hypot", false, None, None),
+            Method::new(4342, "imul", false, None, None),
+            Method::new(4343, "log", false, None, None),
+            Method::new(4344, "log10", false, None, None),
+            Method::new(4345, "log1p", false, None, None),
+            Method::new(4346, "log2", false, None, None),
+            Method::new(4347, "max", false, None, None),
+            Method::new(4348, "min", false, None, None),
+            Method::new(4349, "pow", false, None, None),
+            Method::new(4350, "random", false, None, None),
+            Method::new(4351, "round", false, None, None),
+            Method::new(4352, "sign", false, None, None),
+            Method::new(4353, "sin", false, None, None),
+            Method::new(4354, "sinh", false, None, None),
+            Method::new(4355, "sqrt", false, None, None),
+            Method::new(4356, "sumPrecise", false, None, None),
+            Method::new(4357, "tan", false, None, None),
+            Method::new(4358, "tanh", false, None, None),
+            Method::new(4359, "trunc", false, None, None),
+        ],
+    };
+    pub(crate) const Number: Class = Class {
+        id: 847, name: "Number", prototype: Some(4380),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4372, "isFinite", false, None, None),
+            Method::new(4373, "isInteger", false, None, None),
+            Method::new(4374, "isNaN", false, None, None),
+            Method::new(4375, "isSafeInteger", false, None, None),
+            Method::new(4378, "parseFloat", false, None, Some(940)),
+            Method::new(4379, "parseInt", false, None, Some(941)),
+            Method::new(6160, "constructor", true, None, Some(847)),
+            Method::new(6161, "toExponential", true, None, None),
+            Method::new(6162, "toFixed", true, None, None),
+            Method::new(6163, "toLocaleString", true, None, None),
+            Method::new(6164, "toPrecision", true, None, None),
+            Method::new(6165, "toString", true, None, None),
+            Method::new(6166, "valueOf", true, None, None),
+        ],
+    };
+    pub(crate) const Object: Class = Class {
+        id: 848, name: "Object", prototype: Some(4403),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4381, "assign", false, None, None),
+            Method::new(4382, "create", false, None, None),
+            Method::new(4383, "defineProperties", false, None, None),
+            Method::new(4384, "defineProperty", false, None, None),
+            Method::new(4385, "entries", false, None, None),
+            Method::new(4386, "freeze", false, None, None),
+            Method::new(4387, "fromEntries", false, None, None),
+            Method::new(4388, "getOwnPropertyDescriptor", false, None, None),
+            Method::new(4389, "getOwnPropertyDescriptors", false, None, None),
+            Method::new(4390, "getOwnPropertyNames", false, None, None),
+            Method::new(4391, "getOwnPropertySymbols", false, None, None),
+            Method::new(4392, "getPrototypeOf", false, None, None),
+            Method::new(4393, "groupBy", false, None, None),
+            Method::new(4394, "hasOwn", false, None, None),
+            Method::new(4395, "is", false, None, None),
+            Method::new(4396, "isExtensible", false, None, None),
+            Method::new(4397, "isFrozen", false, None, None),
+            Method::new(4398, "isSealed", false, None, None),
+            Method::new(4399, "keys", false, None, None),
+            Method::new(4402, "preventExtensions", false, None, None),
+            Method::new(4404, "seal", false, None, None),
+            Method::new(4405, "setPrototypeOf", false, None, None),
+            Method::new(4406, "values", false, None, None),
+            Method::new(6167, "__defineGetter__", true, None, None),
+            Method::new(6168, "__defineSetter__", true, None, None),
+            Method::new(6169, "__lookupGetter__", true, None, None),
+            Method::new(6170, "__lookupSetter__", true, None, None),
+            Method::getter(6171, "__proto__", true, None, None),
+            Method::new(6172, "constructor", true, None, Some(848)),
+            Method::new(6173, "hasOwnProperty", true, None, None),
+            Method::new(6174, "isPrototypeOf", true, None, None),
+            Method::new(6175, "propertyIsEnumerable", true, None, None),
+            Method::new(6176, "toLocaleString", true, None, None),
+            Method::new(6177, "toString", true, None, None),
+            Method::new(6178, "valueOf", true, None, None),
+        ],
+    };
+    pub(crate) const Promise: Class = Class {
+        id: 858, name: "Promise", prototype: Some(4426),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4419, "all", false, None, None),
+            Method::new(4420, "allKeyed", false, None, None),
+            Method::new(4421, "allSettled", false, None, None),
+            Method::new(4422, "allSettledKeyed", false, None, None),
+            Method::new(4423, "any", false, None, None),
+            Method::new(4427, "race", false, None, None),
+            Method::new(4428, "reject", false, None, None),
+            Method::new(4429, "resolve", false, None, None),
+            Method::new(4430, "try", false, None, None),
+            Method::new(4431, "withResolvers", false, None, None),
+            Method::getter(4432, "species", false, Some(4537), None),
+            Method::new(6272, "catch", true, None, None),
+            Method::new(6273, "constructor", true, None, Some(858)),
+            Method::new(6274, "finally", true, None, None),
+            Method::new(6275, "then", true, None, None),
+        ],
+    };
+    pub(crate) const Proxy: Class = Class {
+        id: 859, name: "Proxy", prototype: None,
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4435, "revocable", false, None, None),
+        ],
+    };
+    pub(crate) const RangeError: Class = Class {
+        id: 860, name: "RangeError", prototype: Some(4438),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6278, "constructor", true, None, Some(860)),
+        ],
+    };
+    pub(crate) const ReferenceError: Class = Class {
+        id: 867, name: "ReferenceError", prototype: Some(4450),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6336, "constructor", true, None, Some(867)),
+        ],
+    };
+    pub(crate) const Reflect: Class = Class {
+        id: 868, name: "Reflect", prototype: None,
+        global: true, constructor: false,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4451, "apply", false, None, None),
+            Method::new(4452, "construct", false, None, None),
+            Method::new(4453, "defineProperty", false, None, None),
+            Method::new(4454, "deleteProperty", false, None, None),
+            Method::new(4455, "get", false, None, None),
+            Method::new(4456, "getOwnPropertyDescriptor", false, None, None),
+            Method::new(4457, "getPrototypeOf", false, None, None),
+            Method::new(4458, "has", false, None, None),
+            Method::new(4459, "isExtensible", false, None, None),
+            Method::new(4460, "ownKeys", false, None, None),
+            Method::new(4461, "preventExtensions", false, None, None),
+            Method::new(4462, "set", false, None, None),
+            Method::new(4463, "setPrototypeOf", false, None, None),
+        ],
+    };
+    pub(crate) const Set: Class = Class {
+        id: 874, name: "Set", prototype: Some(4503),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::getter(4504, "species", false, Some(4537), None),
+            Method::new(6420, "add", true, None, None),
+            Method::new(6421, "clear", true, None, None),
+            Method::new(6422, "constructor", true, None, Some(874)),
+            Method::new(6423, "delete", true, None, None),
+            Method::new(6424, "difference", true, None, None),
+            Method::new(6425, "entries", true, None, None),
+            Method::new(6426, "forEach", true, None, None),
+            Method::new(6427, "has", true, None, None),
+            Method::new(6428, "intersection", true, None, None),
+            Method::new(6429, "isDisjointFrom", true, None, None),
+            Method::new(6430, "isSubsetOf", true, None, None),
+            Method::new(6431, "isSupersetOf", true, None, None),
+            Method::new(6432, "keys", true, None, Some(6436)),
+            Method::getter(6433, "size", true, None, None),
+            Method::new(6434, "symmetricDifference", true, None, None),
+            Method::new(6435, "union", true, None, None),
+            Method::new(6436, "values", true, None, None),
+            Method::new(6437, "iterator", true, Some(4528), Some(6436)),
+        ],
+    };
+    pub(crate) const String: Class = Class {
+        id: 876, name: "String", prototype: Some(4513),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4509, "fromCharCode", false, None, None),
+            Method::new(4510, "fromCodePoint", false, None, None),
+            Method::new(4514, "raw", false, None, None),
+            Method::new(6446, "anchor", true, None, None),
+            Method::new(6447, "at", true, None, None),
+            Method::new(6448, "big", true, None, None),
+            Method::new(6449, "blink", true, None, None),
+            Method::new(6450, "bold", true, None, None),
+            Method::new(6451, "charAt", true, None, None),
+            Method::new(6452, "charCodeAt", true, None, None),
+            Method::new(6453, "codePointAt", true, None, None),
+            Method::new(6454, "concat", true, None, None),
+            Method::new(6455, "constructor", true, None, Some(876)),
+            Method::new(6456, "endsWith", true, None, None),
+            Method::new(6457, "fixed", true, None, None),
+            Method::new(6458, "fontcolor", true, None, None),
+            Method::new(6459, "fontsize", true, None, None),
+            Method::new(6460, "includes", true, None, None),
+            Method::new(6461, "indexOf", true, None, None),
+            Method::new(6462, "isWellFormed", true, None, None),
+            Method::new(6463, "italics", true, None, None),
+            Method::new(6464, "lastIndexOf", true, None, None),
+            Method::new(6466, "link", true, None, None),
+            Method::new(6467, "localeCompare", true, None, None),
+            Method::new(6468, "match", true, None, None),
+            Method::new(6469, "matchAll", true, None, None),
+            Method::new(6470, "normalize", true, None, None),
+            Method::new(6471, "padEnd", true, None, None),
+            Method::new(6472, "padStart", true, None, None),
+            Method::new(6473, "repeat", true, None, None),
+            Method::new(6474, "replace", true, None, None),
+            Method::new(6475, "replaceAll", true, None, None),
+            Method::new(6476, "search", true, None, None),
+            Method::new(6477, "slice", true, None, None),
+            Method::new(6478, "small", true, None, None),
+            Method::new(6479, "split", true, None, None),
+            Method::new(6480, "startsWith", true, None, None),
+            Method::new(6481, "strike", true, None, None),
+            Method::new(6482, "sub", true, None, None),
+            Method::new(6483, "substr", true, None, None),
+            Method::new(6484, "substring", true, None, None),
+            Method::new(6485, "sup", true, None, None),
+            Method::new(6486, "toLocaleLowerCase", true, None, None),
+            Method::new(6487, "toLocaleUpperCase", true, None, None),
+            Method::new(6488, "toLowerCase", true, None, None),
+            Method::new(6489, "toString", true, None, None),
+            Method::new(6490, "toUpperCase", true, None, None),
+            Method::new(6491, "toWellFormed", true, None, None),
+            Method::new(6492, "trim", true, None, None),
+            Method::new(6493, "trimEnd", true, None, None),
+            Method::new(6494, "trimLeft", true, None, Some(6496)),
+            Method::new(6495, "trimRight", true, None, Some(6493)),
+            Method::new(6496, "trimStart", true, None, None),
+            Method::new(6497, "valueOf", true, None, None),
+            Method::new(6498, "iterator", true, Some(4528), None),
+        ],
+    };
+    pub(crate) const SuppressedError: Class = Class {
+        id: 878, name: "SuppressedError", prototype: Some(4521),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6518, "constructor", true, None, Some(878)),
+        ],
+    };
+    pub(crate) const Symbol: Class = Class {
+        id: 879, name: "Symbol", prototype: Some(4534),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4525, "for", false, None, None),
+            Method::new(4529, "keyFor", false, None, None),
+            Method::new(6521, "constructor", true, None, Some(879)),
+            Method::getter(6522, "description", true, None, None),
+            Method::new(6523, "toString", true, None, None),
+            Method::new(6524, "valueOf", true, None, None),
+            Method::new(6525, "toPrimitive", true, Some(4539), None),
+        ],
+    };
+    pub(crate) const SyntaxError: Class = Class {
+        id: 880, name: "SyntaxError", prototype: Some(4544),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6528, "constructor", true, None, Some(880)),
+        ],
+    };
+    pub(crate) const TypeError: Class = Class {
+        id: 888, name: "TypeError", prototype: Some(4565),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6617, "constructor", true, None, Some(888)),
+        ],
+    };
+    pub(crate) const TypedArray: Class = Class {
+        id: 146, name: "%TypedArray%", prototype: Some(2329),
+        global: false, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(2325, "from", false, None, None),
+            Method::new(2328, "of", false, None, None),
+            Method::getter(2330, "species", false, Some(4537), None),
+            Method::new(5242, "at", true, None, None),
+            Method::getter(5243, "buffer", true, None, None),
+            Method::getter(5244, "byteLength", true, None, None),
+            Method::getter(5245, "byteOffset", true, None, None),
+            Method::new(5246, "constructor", true, None, Some(146)),
+            Method::new(5247, "copyWithin", true, None, None),
+            Method::new(5248, "entries", true, None, None),
+            Method::new(5249, "every", true, None, None),
+            Method::new(5250, "fill", true, None, None),
+            Method::new(5251, "filter", true, None, None),
+            Method::new(5252, "find", true, None, None),
+            Method::new(5253, "findIndex", true, None, None),
+            Method::new(5254, "findLast", true, None, None),
+            Method::new(5255, "findLastIndex", true, None, None),
+            Method::new(5256, "forEach", true, None, None),
+            Method::new(5257, "includes", true, None, None),
+            Method::new(5258, "indexOf", true, None, None),
+            Method::new(5259, "join", true, None, None),
+            Method::new(5260, "keys", true, None, None),
+            Method::new(5261, "lastIndexOf", true, None, None),
+            Method::getter(5262, "length", true, None, None),
+            Method::new(5263, "map", true, None, None),
+            Method::new(5264, "reduce", true, None, None),
+            Method::new(5265, "reduceRight", true, None, None),
+            Method::new(5266, "reverse", true, None, None),
+            Method::new(5267, "set", true, None, None),
+            Method::new(5268, "slice", true, None, None),
+            Method::new(5269, "some", true, None, None),
+            Method::new(5270, "sort", true, None, None),
+            Method::new(5271, "subarray", true, None, None),
+            Method::new(5272, "toLocaleString", true, None, None),
+            Method::new(5273, "toReversed", true, None, None),
+            Method::new(5274, "toSorted", true, None, None),
+            Method::new(5275, "toString", true, None, Some(5466)),
+            Method::new(5276, "values", true, None, None),
+            Method::new(5277, "with", true, None, None),
+            Method::new(5278, "iterator", true, Some(4528), Some(5276)),
+            Method::getter(5279, "toStringTag", true, Some(4540), None),
+        ],
+    };
+    pub(crate) const URIError: Class = Class {
+        id: 889, name: "URIError", prototype: Some(4568),
+        global: true, constructor: true,
+        parent: Some(819), prototype_parent: Some(4228),
+        methods: &[
+            Method::new(6621, "constructor", true, None, Some(889)),
+        ],
+    };
+    pub(crate) const Uint16Array: Class = Class {
+        id: 893, name: "Uint16Array", prototype: Some(4583),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6674, "constructor", true, None, Some(893)),
+        ],
+    };
+    pub(crate) const Uint32Array: Class = Class {
+        id: 894, name: "Uint32Array", prototype: Some(4587),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6676, "constructor", true, None, Some(894)),
+        ],
+    };
+    pub(crate) const Uint8Array: Class = Class {
+        id: 895, name: "Uint8Array", prototype: Some(4593),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(4589, "fromBase64", false, None, None),
+            Method::new(4590, "fromHex", false, None, None),
+            Method::new(6678, "constructor", true, None, Some(895)),
+            Method::new(6679, "setFromBase64", true, None, None),
+            Method::new(6680, "setFromHex", true, None, None),
+            Method::new(6681, "toBase64", true, None, None),
+            Method::new(6682, "toHex", true, None, None),
+        ],
+    };
+    pub(crate) const Uint8ClampedArray: Class = Class {
+        id: 896, name: "Uint8ClampedArray", prototype: Some(4597),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(6684, "constructor", true, None, Some(896)),
+        ],
+    };
+    pub(crate) const WeakMap: Class = Class {
+        id: 897, name: "WeakMap", prototype: Some(4600),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6685, "constructor", true, None, Some(897)),
+            Method::new(6686, "delete", true, None, None),
+            Method::new(6687, "get", true, None, None),
+            Method::new(6688, "getOrInsert", true, None, None),
+            Method::new(6689, "getOrInsertComputed", true, None, None),
+            Method::new(6690, "has", true, None, None),
+            Method::new(6691, "set", true, None, None),
+        ],
+    };
+    pub(crate) const WeakRef: Class = Class {
+        id: 898, name: "WeakRef", prototype: Some(4603),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6693, "constructor", true, None, Some(898)),
+            Method::new(6694, "deref", true, None, None),
+        ],
+    };
+    pub(crate) const WeakSet: Class = Class {
+        id: 899, name: "WeakSet", prototype: Some(4606),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(6696, "add", true, None, None),
+            Method::new(6697, "constructor", true, None, Some(899)),
+            Method::new(6698, "delete", true, None, None),
+            Method::new(6699, "has", true, None, None),
+        ],
+    };
+    pub(crate) const ERROR_KINDS: &[u32] = &[Error.id, EvalError.id, RangeError.id, ReferenceError.id, SyntaxError.id, TypeError.id, URIError.id, AggregateError.id];
+}
+
+pub(crate) mod host {
+    pub(crate) enum Owner {
+        Global,
+        Static(&'static str),
+        Prototype(&'static str),
+    }
+    pub(crate) const CLASSES: &[(u32, &str)] = &[
+        (0, "AbortController"),
+        (1, "AbortSignal"),
+        (22, "Blob"),
+        (27, "BroadcastChannel"),
+        (28, "Buffer"),
+        (30, "BuildError"),
+        (30, "BuildMessage"),
+        (35, "ByteLengthQueuingStrategy"),
+        (38, "CloseEvent"),
+        (40, "CompressionStream"),
+        (42, "CountQueuingStrategy"),
+        (45, "Crypto"),
+        (47, "CryptoKey"),
+        (48, "CustomEvent"),
+        (49, "DOMException"),
+        (52, "DecompressionStream"),
+        (62, "ErrorEvent"),
+        (64, "Event"),
+        (66, "EventTarget"),
+        (85, "File"),
+        (93, "FormData"),
+        (103, "HTMLRewriter"),
+        (108, "Headers"),
+        (138, "MessageChannel"),
+        (139, "MessageEvent"),
+        (140, "MessagePort"),
+        (166, "Performance"),
+        (167, "PerformanceEntry"),
+        (168, "PerformanceMark"),
+        (169, "PerformanceMeasure"),
+        (170, "PerformanceObserver"),
+        (171, "PerformanceObserverEntryList"),
+        (172, "PerformanceResourceTiming"),
+        (173, "PerformanceServerTiming"),
+        (174, "PerformanceTiming"),
+        (183, "ReadableByteStreamController"),
+        (185, "ReadableStream"),
+        (187, "ReadableStreamBYOBReader"),
+        (188, "ReadableStreamBYOBRequest"),
+        (189, "ReadableStreamDefaultController"),
+        (190, "ReadableStreamDefaultReader"),
+        (196, "Request"),
+        (197, "ResolveError"),
+        (197, "ResolveMessage"),
+        (199, "Response"),
+        (224, "SubtleCrypto"),
+        (242, "TextDecoder"),
+        (243, "TextDecoderStream"),
+        (244, "TextEncoder"),
+        (245, "TextEncoderStream"),
+        (247, "TransformStream"),
+        (248, "TransformStreamDefaultController"),
+        (254, "URL"),
+        (255, "URLPattern"),
+        (256, "URLSearchParams"),
+        (278, "WebSocket"),
+        (279, "Worker"),
+        (281, "WritableStream"),
+        (282, "WritableStreamDefaultController"),
+        (283, "WritableStreamDefaultWriter"),
+    ];
+    #[rustfmt::skip]
+    pub(crate) const CELLS: &[(u32, Owner, &str)] = &[
+        (789, Owner::Global, "$vm"),
+        (790, Owner::Global, "AbortController"),
+        (791, Owner::Global, "AbortSignal"),
+        (800, Owner::Global, "Blob"),
+        (802, Owner::Global, "BroadcastChannel"),
+        (803, Owner::Global, "Buffer"),
+        (804, Owner::Global, "BuildError"),
+        (805, Owner::Global, "BuildMessage"),
+        (806, Owner::Global, "Bun"),
+        (807, Owner::Global, "ByteLengthQueuingStrategy"),
+        (808, Owner::Global, "CloseEvent"),
+        (809, Owner::Global, "CompressionStream"),
+        (810, Owner::Global, "CountQueuingStrategy"),
+        (811, Owner::Global, "Crypto"),
+        (812, Owner::Global, "CryptoKey"),
+        (813, Owner::Global, "CustomEvent"),
+        (814, Owner::Global, "DOMException"),
+        (817, Owner::Global, "DecompressionStream"),
+        (820, Owner::Global, "ErrorEvent"),
+        (822, Owner::Global, "Event"),
+        (823, Owner::Global, "EventTarget"),
+        (824, Owner::Global, "File"),
+        (829, Owner::Global, "FormData"),
+        (831, Owner::Global, "HTMLRewriter"),
+        (832, Owner::Global, "Headers"),
+        (840, Owner::Global, "Loader"),
+        (843, Owner::Global, "MessageChannel"),
+        (844, Owner::Global, "MessageEvent"),
+        (845, Owner::Global, "MessagePort"),
+        (849, Owner::Global, "Performance"),
+        (850, Owner::Global, "PerformanceEntry"),
+        (851, Owner::Global, "PerformanceMark"),
+        (852, Owner::Global, "PerformanceMeasure"),
+        (853, Owner::Global, "PerformanceObserver"),
+        (854, Owner::Global, "PerformanceObserverEntryList"),
+        (855, Owner::Global, "PerformanceResourceTiming"),
+        (856, Owner::Global, "PerformanceServerTiming"),
+        (857, Owner::Global, "PerformanceTiming"),
+        (861, Owner::Global, "ReadableByteStreamController"),
+        (862, Owner::Global, "ReadableStream"),
+        (863, Owner::Global, "ReadableStreamBYOBReader"),
+        (864, Owner::Global, "ReadableStreamBYOBRequest"),
+        (865, Owner::Global, "ReadableStreamDefaultController"),
+        (866, Owner::Global, "ReadableStreamDefaultReader"),
+        (870, Owner::Global, "Request"),
+        (871, Owner::Global, "ResolveError"),
+        (872, Owner::Global, "ResolveMessage"),
+        (873, Owner::Global, "Response"),
+        (877, Owner::Global, "SubtleCrypto"),
+        (882, Owner::Global, "TextDecoder"),
+        (883, Owner::Global, "TextDecoderStream"),
+        (884, Owner::Global, "TextEncoder"),
+        (885, Owner::Global, "TextEncoderStream"),
+        (886, Owner::Global, "TransformStream"),
+        (887, Owner::Global, "TransformStreamDefaultController"),
+        (890, Owner::Global, "URL"),
+        (891, Owner::Global, "URLPattern"),
+        (892, Owner::Global, "URLSearchParams"),
+        (901, Owner::Global, "WebSocket"),
+        (902, Owner::Global, "Worker"),
+        (903, Owner::Global, "WritableStream"),
+        (904, Owner::Global, "WritableStreamDefaultController"),
+        (905, Owner::Global, "WritableStreamDefaultWriter"),
+        (906, Owner::Global, "__disableSamplingProfiler"),
+        (907, Owner::Global, "__disableSuperSampler"),
+        (908, Owner::Global, "__dumpAndClearSamplingProfilerSamples"),
+        (909, Owner::Global, "__enableSamplingProfiler"),
+        (910, Owner::Global, "__enableSuperSampler"),
+        (911, Owner::Global, "__signpostStart"),
+        (912, Owner::Global, "__signpostStop"),
+        (913, Owner::Global, "__tracePointStart"),
+        (914, Owner::Global, "__tracePointStop"),
+        (915, Owner::Global, "addEventListener"),
+        (916, Owner::Global, "alert"),
+        (917, Owner::Global, "atob"),
+        (918, Owner::Global, "btoa"),
+        (919, Owner::Global, "clearImmediate"),
+        (920, Owner::Global, "clearInterval"),
+        (921, Owner::Global, "clearTimeout"),
+        (922, Owner::Global, "confirm"),
+        (923, Owner::Global, "console"),
+        (924, Owner::Global, "crypto"),
+        (927, Owner::Global, "dispatchEvent"),
+        (932, Owner::Global, "fetch"),
+        (933, Owner::Global, "gc"),
+        (934, Owner::Global, "global"),
+        (937, Owner::Global, "navigator"),
+        (938, Owner::Global, "onerror"),
+        (939, Owner::Global, "onmessage"),
+        (942, Owner::Global, "performance"),
+        (943, Owner::Global, "postMessage"),
+        (944, Owner::Global, "process"),
+        (945, Owner::Global, "prompt"),
+        (946, Owner::Global, "queueMicrotask"),
+        (947, Owner::Global, "removeEventListener"),
+        (948, Owner::Global, "reportError"),
+        (949, Owner::Global, "self"),
+        (950, Owner::Global, "setImmediate"),
+        (951, Owner::Global, "setInterval"),
+        (952, Owner::Global, "setTimeout"),
+        (953, Owner::Global, "structuredClone"),
+        (3978, Owner::Static("AbortController"), "prototype"),
+        (3979, Owner::Static("AbortSignal"), "abort"),
+        (3980, Owner::Static("AbortSignal"), "any"),
+        (3983, Owner::Static("AbortSignal"), "prototype"),
+        (3984, Owner::Static("AbortSignal"), "timeout"),
+        (4034, Owner::Static("Blob"), "prototype"),
+        (4038, Owner::Static("BroadcastChannel"), "prototype"),
+        (4039, Owner::Static("Buffer"), "alloc"),
+        (4040, Owner::Static("Buffer"), "allocUnsafe"),
+        (4041, Owner::Static("Buffer"), "allocUnsafeSlow"),
+        (4042, Owner::Static("Buffer"), "byteLength"),
+        (4043, Owner::Static("Buffer"), "compare"),
+        (4044, Owner::Static("Buffer"), "concat"),
+        (4045, Owner::Static("Buffer"), "copyBytesFrom"),
+        (4046, Owner::Static("Buffer"), "from"),
+        (4047, Owner::Static("Buffer"), "isBuffer"),
+        (4048, Owner::Static("Buffer"), "isEncoding"),
+        (4052, Owner::Static("Buffer"), "prototype"),
+        (4053, Owner::Static("BuildMessage"), "prototype"),
+        (4054, Owner::Static("Bun"), "$"),
+        (4087, Owner::Static("Bun"), "allocUnsafe"),
+        (4089, Owner::Static("Bun"), "build"),
+        (4090, Owner::Static("Bun"), "color"),
+        (4091, Owner::Static("Bun"), "concatArrayBuffers"),
+        (4092, Owner::Static("Bun"), "connect"),
+        (4093, Owner::Static("Bun"), "cron"),
+        (4095, Owner::Static("Bun"), "deepEquals"),
+        (4096, Owner::Static("Bun"), "deepMatch"),
+        (4098, Owner::Static("Bun"), "deflateSync"),
+        (4104, Owner::Static("Bun"), "escapeHTML"),
+        (4105, Owner::Static("Bun"), "fetch"),
+        (4106, Owner::Static("Bun"), "file"),
+        (4107, Owner::Static("Bun"), "fileURLToPath"),
+        (4108, Owner::Static("Bun"), "gc"),
+        (4109, Owner::Static("Bun"), "generateHeapSnapshot"),
+        (4110, Owner::Static("Bun"), "gunzipSync"),
+        (4111, Owner::Static("Bun"), "gzipSync"),
+        (4112, Owner::Static("Bun"), "hash"),
+        (4113, Owner::Static("Bun"), "indexOfLine"),
+        (4114, Owner::Static("Bun"), "inflateSync"),
+        (4115, Owner::Static("Bun"), "inspect"),
+        (4118, Owner::Static("Bun"), "jest"),
+        (4119, Owner::Static("Bun"), "listen"),
+        (4120, Owner::Static("Bun"), "main"),
+        (4122, Owner::Static("Bun"), "mmap"),
+        (4123, Owner::Static("Bun"), "nanoseconds"),
+        (4124, Owner::Static("Bun"), "openInEditor"),
+        (4127, Owner::Static("Bun"), "pathToFileURL"),
+        (4128, Owner::Static("Bun"), "peek"),
+        (4129, Owner::Static("Bun"), "plugin"),
+        (4130, Owner::Static("Bun"), "postgres"),
+        (4131, Owner::Static("Bun"), "randomUUIDv5"),
+        (4132, Owner::Static("Bun"), "randomUUIDv7"),
+        (4133, Owner::Static("Bun"), "readableStreamToArray"),
+        (4134, Owner::Static("Bun"), "readableStreamToArrayBuffer"),
+        (4135, Owner::Static("Bun"), "readableStreamToBlob"),
+        (4136, Owner::Static("Bun"), "readableStreamToBytes"),
+        (4137, Owner::Static("Bun"), "readableStreamToFormData"),
+        (4138, Owner::Static("Bun"), "readableStreamToJSON"),
+        (4139, Owner::Static("Bun"), "readableStreamToText"),
+        (4141, Owner::Static("Bun"), "registerMacro"),
+        (4142, Owner::Static("Bun"), "resolve"),
+        (4143, Owner::Static("Bun"), "resolveSync"),
+        (4148, Owner::Static("Bun"), "serve"),
+        (4149, Owner::Static("Bun"), "sha"),
+        (4150, Owner::Static("Bun"), "shrink"),
+        (4151, Owner::Static("Bun"), "sleep"),
+        (4152, Owner::Static("Bun"), "sleepSync"),
+        (4153, Owner::Static("Bun"), "sliceAnsi"),
+        (4154, Owner::Static("Bun"), "spawn"),
+        (4155, Owner::Static("Bun"), "spawnSync"),
+        (4156, Owner::Static("Bun"), "sql"),
+        (4160, Owner::Static("Bun"), "stringWidth"),
+        (4161, Owner::Static("Bun"), "stripANSI"),
+        (4162, Owner::Static("Bun"), "udpSocket"),
+        (4166, Owner::Static("Bun"), "which"),
+        (4167, Owner::Static("Bun"), "wrapAnsi"),
+        (4168, Owner::Static("Bun"), "write"),
+        (4169, Owner::Static("Bun"), "zstdCompress"),
+        (4170, Owner::Static("Bun"), "zstdCompressSync"),
+        (4171, Owner::Static("Bun"), "zstdDecompress"),
+        (4172, Owner::Static("Bun"), "zstdDecompressSync"),
+        (4173, Owner::Static("ByteLengthQueuingStrategy"), "prototype"),
+        (4174, Owner::Static("CloseEvent"), "prototype"),
+        (4175, Owner::Static("CompressionStream"), "prototype"),
+        (4176, Owner::Static("CountQueuingStrategy"), "prototype"),
+        (4177, Owner::Static("Crypto"), "prototype"),
+        (4178, Owner::Static("CryptoKey"), "prototype"),
+        (4179, Owner::Static("CustomEvent"), "prototype"),
+        (4207, Owner::Static("DOMException"), "prototype"),
+        (4218, Owner::Static("DecompressionStream"), "prototype"),
+        (4230, Owner::Static("ErrorEvent"), "prototype"),
+        (4240, Owner::Static("Event"), "prototype"),
+        (4243, Owner::Static("EventTarget"), "prototype"),
+        (4246, Owner::Static("File"), "prototype"),
+        (4262, Owner::Static("FormData"), "from"),
+        (4265, Owner::Static("FormData"), "prototype"),
+        (4269, Owner::Static("HTMLRewriter"), "prototype"),
+        (4272, Owner::Static("Headers"), "prototype"),
+        (4361, Owner::Static("MessageChannel"), "prototype"),
+        (4362, Owner::Static("MessageEvent"), "prototype"),
+        (4363, Owner::Static("MessagePort"), "prototype"),
+        (4407, Owner::Static("Performance"), "prototype"),
+        (4408, Owner::Static("PerformanceEntry"), "prototype"),
+        (4409, Owner::Static("PerformanceMark"), "prototype"),
+        (4410, Owner::Static("PerformanceMeasure"), "prototype"),
+        (4413, Owner::Static("PerformanceObserver"), "prototype"),
+        (4415, Owner::Static("PerformanceObserverEntryList"), "prototype"),
+        (4416, Owner::Static("PerformanceResourceTiming"), "prototype"),
+        (4417, Owner::Static("PerformanceServerTiming"), "prototype"),
+        (4418, Owner::Static("PerformanceTiming"), "prototype"),
+        (4439, Owner::Static("ReadableByteStreamController"), "prototype"),
+        (4440, Owner::Static("ReadableStream"), "from"),
+        (4443, Owner::Static("ReadableStream"), "prototype"),
+        (4444, Owner::Static("ReadableStreamBYOBReader"), "prototype"),
+        (4445, Owner::Static("ReadableStreamBYOBRequest"), "prototype"),
+        (4446, Owner::Static("ReadableStreamDefaultController"), "prototype"),
+        (4447, Owner::Static("ReadableStreamDefaultReader"), "prototype"),
+        (4493, Owner::Static("Request"), "prototype"),
+        (4494, Owner::Static("ResolveMessage"), "prototype"),
+        (4495, Owner::Static("Response"), "error"),
+        (4496, Owner::Static("Response"), "json"),
+        (4499, Owner::Static("Response"), "prototype"),
+        (4500, Owner::Static("Response"), "redirect"),
+        (4517, Owner::Static("SubtleCrypto"), "prototype"),
+        (4518, Owner::Static("SubtleCrypto"), "supports"),
+        (4555, Owner::Static("TextDecoder"), "prototype"),
+        (4556, Owner::Static("TextDecoderStream"), "prototype"),
+        (4557, Owner::Static("TextEncoder"), "prototype"),
+        (4558, Owner::Static("TextEncoderStream"), "prototype"),
+        (4561, Owner::Static("TransformStream"), "prototype"),
+        (4562, Owner::Static("TransformStreamDefaultController"), "prototype"),
+        (4569, Owner::Static("URL"), "canParse"),
+        (4570, Owner::Static("URL"), "createObjectURL"),
+        (4573, Owner::Static("URL"), "parse"),
+        (4574, Owner::Static("URL"), "prototype"),
+        (4575, Owner::Static("URL"), "revokeObjectURL"),
+        (4576, Owner::Static("URLPattern"), "prototype"),
+        (4579, Owner::Static("URLSearchParams"), "prototype"),
+        (4633, Owner::Static("WebSocket"), "prototype"),
+        (4634, Owner::Static("Worker"), "prototype"),
+        (4637, Owner::Static("WritableStream"), "prototype"),
+        (4638, Owner::Static("WritableStreamDefaultController"), "prototype"),
+        (4639, Owner::Static("WritableStreamDefaultWriter"), "prototype"),
+        (4643, Owner::Static("console"), "assert"),
+        (4644, Owner::Static("console"), "clear"),
+        (4645, Owner::Static("console"), "count"),
+        (4646, Owner::Static("console"), "countReset"),
+        (4647, Owner::Static("console"), "debug"),
+        (4648, Owner::Static("console"), "dir"),
+        (4649, Owner::Static("console"), "dirxml"),
+        (4650, Owner::Static("console"), "error"),
+        (4651, Owner::Static("console"), "group"),
+        (4652, Owner::Static("console"), "groupCollapsed"),
+        (4653, Owner::Static("console"), "groupEnd"),
+        (4654, Owner::Static("console"), "info"),
+        (4655, Owner::Static("console"), "log"),
+        (4656, Owner::Static("console"), "profile"),
+        (4657, Owner::Static("console"), "profileEnd"),
+        (4658, Owner::Static("console"), "table"),
+        (4660, Owner::Static("console"), "time"),
+        (4661, Owner::Static("console"), "timeEnd"),
+        (4662, Owner::Static("console"), "timeLog"),
+        (4663, Owner::Static("console"), "timeStamp"),
+        (4664, Owner::Static("console"), "trace"),
+        (4665, Owner::Static("console"), "warn"),
+        (4666, Owner::Static("console"), "write"),
+        (4680, Owner::Static("fetch"), "preconnect"),
+        (4685, Owner::Static("navigator"), "hardwareConcurrency"),
+        (4686, Owner::Static("navigator"), "platform"),
+        (4687, Owner::Static("navigator"), "userAgent"),
+        (4693, Owner::Static("performance"), "now"),
+        (4696, Owner::Static("process"), "_eval"),
+        (4698, Owner::Static("process"), "_fatalException"),
+        (4699, Owner::Static("process"), "_getActiveHandles"),
+        (4700, Owner::Static("process"), "_getActiveRequests"),
+        (4702, Owner::Static("process"), "_linkedBinding"),
+        (4704, Owner::Static("process"), "_rawDebug"),
+        (4707, Owner::Static("process"), "_tickCallback"),
+        (4708, Owner::Static("process"), "abort"),
+        (4713, Owner::Static("process"), "assert"),
+        (4714, Owner::Static("process"), "availableMemory"),
+        (4715, Owner::Static("process"), "binding"),
+        (4718, Owner::Static("process"), "chdir"),
+        (4720, Owner::Static("process"), "connected"),
+        (4721, Owner::Static("process"), "constrainedMemory"),
+        (4722, Owner::Static("process"), "cpuUsage"),
+        (4723, Owner::Static("process"), "cwd"),
+        (4724, Owner::Static("process"), "debugPort"),
+        (4727, Owner::Static("process"), "dlopen"),
+        (4728, Owner::Static("process"), "emitWarning"),
+        (4732, Owner::Static("process"), "execve"),
+        (4733, Owner::Static("process"), "exit"),
+        (4734, Owner::Static("process"), "exitCode"),
+        (4737, Owner::Static("process"), "getActiveResourcesInfo"),
+        (4738, Owner::Static("process"), "getBuiltinModule"),
+        (4744, Owner::Static("process"), "hasUncaughtExceptionCaptureCallback"),
+        (4745, Owner::Static("process"), "hrtime"),
+        (4748, Owner::Static("process"), "kill"),
+        (4749, Owner::Static("process"), "loadEnvFile"),
+        (4751, Owner::Static("process"), "memoryUsage"),
+        (4753, Owner::Static("process"), "nextTick"),
+        (4756, Owner::Static("process"), "openStdin"),
+        (4760, Owner::Static("process"), "ppid"),
+        (4762, Owner::Static("process"), "ref"),
+        (4765, Owner::Static("process"), "resourceUsage"),
+        (4768, Owner::Static("process"), "setSourceMapsEnabled"),
+        (4769, Owner::Static("process"), "setUncaughtExceptionCaptureCallback"),
+        (4778, Owner::Static("process"), "threadCpuUsage"),
+        (4780, Owner::Static("process"), "title"),
+        (4783, Owner::Static("process"), "umask"),
+        (4784, Owner::Static("process"), "unref"),
+        (4785, Owner::Static("process"), "uptime"),
+        (5417, Owner::Prototype("AbortController"), "abort"),
+        (5418, Owner::Prototype("AbortController"), "constructor"),
+        (5419, Owner::Prototype("AbortController"), "signal"),
+        (5421, Owner::Prototype("AbortSignal"), "aborted"),
+        (5422, Owner::Prototype("AbortSignal"), "constructor"),
+        (5423, Owner::Prototype("AbortSignal"), "onabort"),
+        (5424, Owner::Prototype("AbortSignal"), "reason"),
+        (5425, Owner::Prototype("AbortSignal"), "throwIfAborted"),
+        (5500, Owner::Prototype("Blob"), "arrayBuffer"),
+        (5501, Owner::Prototype("Blob"), "bytes"),
+        (5502, Owner::Prototype("Blob"), "constructor"),
+        (5503, Owner::Prototype("Blob"), "delete"),
+        (5504, Owner::Prototype("Blob"), "exists"),
+        (5505, Owner::Prototype("Blob"), "formData"),
+        (5506, Owner::Prototype("Blob"), "image"),
+        (5507, Owner::Prototype("Blob"), "json"),
+        (5508, Owner::Prototype("Blob"), "lastModified"),
+        (5509, Owner::Prototype("Blob"), "name"),
+        (5510, Owner::Prototype("Blob"), "size"),
+        (5511, Owner::Prototype("Blob"), "slice"),
+        (5512, Owner::Prototype("Blob"), "stat"),
+        (5513, Owner::Prototype("Blob"), "stream"),
+        (5514, Owner::Prototype("Blob"), "text"),
+        (5515, Owner::Prototype("Blob"), "type"),
+        (5516, Owner::Prototype("Blob"), "unlink"),
+        (5517, Owner::Prototype("Blob"), "write"),
+        (5518, Owner::Prototype("Blob"), "writer"),
+        (5523, Owner::Prototype("BroadcastChannel"), "close"),
+        (5524, Owner::Prototype("BroadcastChannel"), "constructor"),
+        (5525, Owner::Prototype("BroadcastChannel"), "name"),
+        (5526, Owner::Prototype("BroadcastChannel"), "onmessage"),
+        (5527, Owner::Prototype("BroadcastChannel"), "onmessageerror"),
+        (5528, Owner::Prototype("BroadcastChannel"), "postMessage"),
+        (5529, Owner::Prototype("BroadcastChannel"), "ref"),
+        (5530, Owner::Prototype("BroadcastChannel"), "unref"),
+        (5533, Owner::Prototype("Buffer"), "asciiSlice"),
+        (5534, Owner::Prototype("Buffer"), "asciiWrite"),
+        (5535, Owner::Prototype("Buffer"), "base64Slice"),
+        (5536, Owner::Prototype("Buffer"), "base64Write"),
+        (5537, Owner::Prototype("Buffer"), "base64urlSlice"),
+        (5538, Owner::Prototype("Buffer"), "base64urlWrite"),
+        (5539, Owner::Prototype("Buffer"), "compare"),
+        (5540, Owner::Prototype("Buffer"), "constructor"),
+        (5541, Owner::Prototype("Buffer"), "copy"),
+        (5542, Owner::Prototype("Buffer"), "equals"),
+        (5543, Owner::Prototype("Buffer"), "fill"),
+        (5544, Owner::Prototype("Buffer"), "hexSlice"),
+        (5545, Owner::Prototype("Buffer"), "hexWrite"),
+        (5546, Owner::Prototype("Buffer"), "includes"),
+        (5547, Owner::Prototype("Buffer"), "indexOf"),
+        (5548, Owner::Prototype("Buffer"), "inspect"),
+        (5549, Owner::Prototype("Buffer"), "lastIndexOf"),
+        (5550, Owner::Prototype("Buffer"), "latin1Slice"),
+        (5551, Owner::Prototype("Buffer"), "latin1Write"),
+        (5552, Owner::Prototype("Buffer"), "offset"),
+        (5553, Owner::Prototype("Buffer"), "parent"),
+        (5554, Owner::Prototype("Buffer"), "readBigInt64"),
+        (5555, Owner::Prototype("Buffer"), "readBigInt64BE"),
+        (5556, Owner::Prototype("Buffer"), "readBigInt64LE"),
+        (5557, Owner::Prototype("Buffer"), "readBigUInt64"),
+        (5558, Owner::Prototype("Buffer"), "readBigUInt64BE"),
+        (5559, Owner::Prototype("Buffer"), "readBigUInt64LE"),
+        (5560, Owner::Prototype("Buffer"), "readBigUint64BE"),
+        (5561, Owner::Prototype("Buffer"), "readBigUint64LE"),
+        (5562, Owner::Prototype("Buffer"), "readDouble"),
+        (5563, Owner::Prototype("Buffer"), "readDoubleBE"),
+        (5564, Owner::Prototype("Buffer"), "readDoubleLE"),
+        (5565, Owner::Prototype("Buffer"), "readFloat"),
+        (5566, Owner::Prototype("Buffer"), "readFloatBE"),
+        (5567, Owner::Prototype("Buffer"), "readFloatLE"),
+        (5568, Owner::Prototype("Buffer"), "readInt16"),
+        (5569, Owner::Prototype("Buffer"), "readInt16BE"),
+        (5570, Owner::Prototype("Buffer"), "readInt16LE"),
+        (5571, Owner::Prototype("Buffer"), "readInt32"),
+        (5572, Owner::Prototype("Buffer"), "readInt32BE"),
+        (5573, Owner::Prototype("Buffer"), "readInt32LE"),
+        (5574, Owner::Prototype("Buffer"), "readInt8"),
+        (5575, Owner::Prototype("Buffer"), "readIntBE"),
+        (5576, Owner::Prototype("Buffer"), "readIntLE"),
+        (5577, Owner::Prototype("Buffer"), "readUInt16BE"),
+        (5578, Owner::Prototype("Buffer"), "readUInt16LE"),
+        (5579, Owner::Prototype("Buffer"), "readUInt32BE"),
+        (5580, Owner::Prototype("Buffer"), "readUInt32LE"),
+        (5581, Owner::Prototype("Buffer"), "readUInt8"),
+        (5582, Owner::Prototype("Buffer"), "readUIntBE"),
+        (5583, Owner::Prototype("Buffer"), "readUIntLE"),
+        (5584, Owner::Prototype("Buffer"), "readUint16BE"),
+        (5585, Owner::Prototype("Buffer"), "readUint16LE"),
+        (5586, Owner::Prototype("Buffer"), "readUint32BE"),
+        (5587, Owner::Prototype("Buffer"), "readUint32LE"),
+        (5588, Owner::Prototype("Buffer"), "readUint8"),
+        (5589, Owner::Prototype("Buffer"), "readUintBE"),
+        (5590, Owner::Prototype("Buffer"), "readUintLE"),
+        (5591, Owner::Prototype("Buffer"), "slice"),
+        (5592, Owner::Prototype("Buffer"), "subarray"),
+        (5593, Owner::Prototype("Buffer"), "swap16"),
+        (5594, Owner::Prototype("Buffer"), "swap32"),
+        (5595, Owner::Prototype("Buffer"), "swap64"),
+        (5596, Owner::Prototype("Buffer"), "toJSON"),
+        (5597, Owner::Prototype("Buffer"), "toLocaleString"),
+        (5598, Owner::Prototype("Buffer"), "toString"),
+        (5599, Owner::Prototype("Buffer"), "ucs2Slice"),
+        (5600, Owner::Prototype("Buffer"), "ucs2Write"),
+        (5601, Owner::Prototype("Buffer"), "utf16leSlice"),
+        (5602, Owner::Prototype("Buffer"), "utf16leWrite"),
+        (5603, Owner::Prototype("Buffer"), "utf8Slice"),
+        (5604, Owner::Prototype("Buffer"), "utf8Write"),
+        (5605, Owner::Prototype("Buffer"), "write"),
+        (5606, Owner::Prototype("Buffer"), "writeBigInt64BE"),
+        (5607, Owner::Prototype("Buffer"), "writeBigInt64LE"),
+        (5608, Owner::Prototype("Buffer"), "writeBigUInt64BE"),
+        (5609, Owner::Prototype("Buffer"), "writeBigUInt64LE"),
+        (5610, Owner::Prototype("Buffer"), "writeBigUint64BE"),
+        (5611, Owner::Prototype("Buffer"), "writeBigUint64LE"),
+        (5612, Owner::Prototype("Buffer"), "writeDouble"),
+        (5613, Owner::Prototype("Buffer"), "writeDoubleBE"),
+        (5614, Owner::Prototype("Buffer"), "writeDoubleLE"),
+        (5615, Owner::Prototype("Buffer"), "writeFloat"),
+        (5616, Owner::Prototype("Buffer"), "writeFloatBE"),
+        (5617, Owner::Prototype("Buffer"), "writeFloatLE"),
+        (5618, Owner::Prototype("Buffer"), "writeInt16BE"),
+        (5619, Owner::Prototype("Buffer"), "writeInt16LE"),
+        (5620, Owner::Prototype("Buffer"), "writeInt32BE"),
+        (5621, Owner::Prototype("Buffer"), "writeInt32LE"),
+        (5622, Owner::Prototype("Buffer"), "writeInt8"),
+        (5623, Owner::Prototype("Buffer"), "writeIntBE"),
+        (5624, Owner::Prototype("Buffer"), "writeIntLE"),
+        (5625, Owner::Prototype("Buffer"), "writeUInt16"),
+        (5626, Owner::Prototype("Buffer"), "writeUInt16BE"),
+        (5627, Owner::Prototype("Buffer"), "writeUInt16LE"),
+        (5628, Owner::Prototype("Buffer"), "writeUInt32"),
+        (5629, Owner::Prototype("Buffer"), "writeUInt32BE"),
+        (5630, Owner::Prototype("Buffer"), "writeUInt32LE"),
+        (5631, Owner::Prototype("Buffer"), "writeUInt8"),
+        (5632, Owner::Prototype("Buffer"), "writeUIntBE"),
+        (5633, Owner::Prototype("Buffer"), "writeUIntLE"),
+        (5634, Owner::Prototype("Buffer"), "writeUint16"),
+        (5635, Owner::Prototype("Buffer"), "writeUint16BE"),
+        (5636, Owner::Prototype("Buffer"), "writeUint16LE"),
+        (5637, Owner::Prototype("Buffer"), "writeUint32"),
+        (5638, Owner::Prototype("Buffer"), "writeUint32BE"),
+        (5639, Owner::Prototype("Buffer"), "writeUint32LE"),
+        (5640, Owner::Prototype("Buffer"), "writeUint8"),
+        (5641, Owner::Prototype("Buffer"), "writeUintBE"),
+        (5642, Owner::Prototype("Buffer"), "writeUintLE"),
+        (5646, Owner::Prototype("BuildMessage"), "column"),
+        (5647, Owner::Prototype("BuildMessage"), "constructor"),
+        (5648, Owner::Prototype("BuildMessage"), "level"),
+        (5649, Owner::Prototype("BuildMessage"), "line"),
+        (5650, Owner::Prototype("BuildMessage"), "message"),
+        (5652, Owner::Prototype("BuildMessage"), "notes"),
+        (5653, Owner::Prototype("BuildMessage"), "position"),
+        (5654, Owner::Prototype("BuildMessage"), "toJSON"),
+        (5655, Owner::Prototype("BuildMessage"), "toString"),
+        (5809, Owner::Prototype("ByteLengthQueuingStrategy"), "constructor"),
+        (5810, Owner::Prototype("ByteLengthQueuingStrategy"), "highWaterMark"),
+        (5811, Owner::Prototype("ByteLengthQueuingStrategy"), "size"),
+        (5814, Owner::Prototype("CloseEvent"), "code"),
+        (5815, Owner::Prototype("CloseEvent"), "constructor"),
+        (5816, Owner::Prototype("CloseEvent"), "reason"),
+        (5817, Owner::Prototype("CloseEvent"), "wasClean"),
+        (5819, Owner::Prototype("CompressionStream"), "constructor"),
+        (5820, Owner::Prototype("CompressionStream"), "readable"),
+        (5821, Owner::Prototype("CompressionStream"), "writable"),
+        (5824, Owner::Prototype("CountQueuingStrategy"), "constructor"),
+        (5825, Owner::Prototype("CountQueuingStrategy"), "highWaterMark"),
+        (5826, Owner::Prototype("CountQueuingStrategy"), "size"),
+        (5829, Owner::Prototype("Crypto"), "constructor"),
+        (5830, Owner::Prototype("Crypto"), "getRandomValues"),
+        (5831, Owner::Prototype("Crypto"), "randomUUID"),
+        (5832, Owner::Prototype("Crypto"), "subtle"),
+        (5833, Owner::Prototype("Crypto"), "timingSafeEqual"),
+        (5835, Owner::Prototype("CustomEvent"), "constructor"),
+        (5836, Owner::Prototype("CustomEvent"), "detail"),
+        (5837, Owner::Prototype("CustomEvent"), "initCustomEvent"),
+        (5864, Owner::Prototype("DOMException"), "code"),
+        (5865, Owner::Prototype("DOMException"), "constructor"),
+        (5866, Owner::Prototype("DOMException"), "message"),
+        (5867, Owner::Prototype("DOMException"), "name"),
+        (5945, Owner::Prototype("DecompressionStream"), "constructor"),
+        (5946, Owner::Prototype("DecompressionStream"), "readable"),
+        (5947, Owner::Prototype("DecompressionStream"), "writable"),
+        (5964, Owner::Prototype("ErrorEvent"), "colno"),
+        (5965, Owner::Prototype("ErrorEvent"), "constructor"),
+        (5966, Owner::Prototype("ErrorEvent"), "error"),
+        (5967, Owner::Prototype("ErrorEvent"), "filename"),
+        (5968, Owner::Prototype("ErrorEvent"), "lineno"),
+        (5969, Owner::Prototype("ErrorEvent"), "message"),
+        (5979, Owner::Prototype("Event"), "bubbles"),
+        (5980, Owner::Prototype("Event"), "cancelBubble"),
+        (5981, Owner::Prototype("Event"), "cancelable"),
+        (5982, Owner::Prototype("Event"), "composed"),
+        (5983, Owner::Prototype("Event"), "composedPath"),
+        (5984, Owner::Prototype("Event"), "constructor"),
+        (5985, Owner::Prototype("Event"), "currentTarget"),
+        (5986, Owner::Prototype("Event"), "defaultPrevented"),
+        (5987, Owner::Prototype("Event"), "eventPhase"),
+        (5988, Owner::Prototype("Event"), "initEvent"),
+        (5989, Owner::Prototype("Event"), "preventDefault"),
+        (5990, Owner::Prototype("Event"), "returnValue"),
+        (5991, Owner::Prototype("Event"), "srcElement"),
+        (5992, Owner::Prototype("Event"), "stopImmediatePropagation"),
+        (5993, Owner::Prototype("Event"), "stopPropagation"),
+        (5994, Owner::Prototype("Event"), "target"),
+        (5995, Owner::Prototype("Event"), "timeStamp"),
+        (5996, Owner::Prototype("Event"), "type"),
+        (5998, Owner::Prototype("EventTarget"), "addEventListener"),
+        (5999, Owner::Prototype("EventTarget"), "constructor"),
+        (6000, Owner::Prototype("EventTarget"), "dispatchEvent"),
+        (6001, Owner::Prototype("EventTarget"), "removeEventListener"),
+        (6013, Owner::Prototype("FormData"), "append"),
+        (6014, Owner::Prototype("FormData"), "constructor"),
+        (6015, Owner::Prototype("FormData"), "delete"),
+        (6016, Owner::Prototype("FormData"), "entries"),
+        (6017, Owner::Prototype("FormData"), "forEach"),
+        (6018, Owner::Prototype("FormData"), "get"),
+        (6019, Owner::Prototype("FormData"), "getAll"),
+        (6020, Owner::Prototype("FormData"), "has"),
+        (6021, Owner::Prototype("FormData"), "keys"),
+        (6022, Owner::Prototype("FormData"), "length"),
+        (6023, Owner::Prototype("FormData"), "set"),
+        (6024, Owner::Prototype("FormData"), "toJSON"),
+        (6025, Owner::Prototype("FormData"), "values"),
+        (6038, Owner::Prototype("HTMLRewriter"), "constructor"),
+        (6039, Owner::Prototype("HTMLRewriter"), "on"),
+        (6040, Owner::Prototype("HTMLRewriter"), "onDocument"),
+        (6041, Owner::Prototype("HTMLRewriter"), "transform"),
+        (6043, Owner::Prototype("Headers"), "append"),
+        (6044, Owner::Prototype("Headers"), "constructor"),
+        (6045, Owner::Prototype("Headers"), "count"),
+        (6046, Owner::Prototype("Headers"), "delete"),
+        (6047, Owner::Prototype("Headers"), "entries"),
+        (6048, Owner::Prototype("Headers"), "forEach"),
+        (6049, Owner::Prototype("Headers"), "get"),
+        (6050, Owner::Prototype("Headers"), "getAll"),
+        (6051, Owner::Prototype("Headers"), "getSetCookie"),
+        (6052, Owner::Prototype("Headers"), "has"),
+        (6053, Owner::Prototype("Headers"), "keys"),
+        (6054, Owner::Prototype("Headers"), "set"),
+        (6055, Owner::Prototype("Headers"), "toJSON"),
+        (6056, Owner::Prototype("Headers"), "values"),
+        (6138, Owner::Prototype("MessageChannel"), "constructor"),
+        (6139, Owner::Prototype("MessageChannel"), "port1"),
+        (6140, Owner::Prototype("MessageChannel"), "port2"),
+        (6142, Owner::Prototype("MessageEvent"), "constructor"),
+        (6143, Owner::Prototype("MessageEvent"), "data"),
+        (6144, Owner::Prototype("MessageEvent"), "initMessageEvent"),
+        (6145, Owner::Prototype("MessageEvent"), "lastEventId"),
+        (6146, Owner::Prototype("MessageEvent"), "origin"),
+        (6147, Owner::Prototype("MessageEvent"), "ports"),
+        (6148, Owner::Prototype("MessageEvent"), "source"),
+        (6150, Owner::Prototype("MessagePort"), "close"),
+        (6151, Owner::Prototype("MessagePort"), "constructor"),
+        (6152, Owner::Prototype("MessagePort"), "hasRef"),
+        (6153, Owner::Prototype("MessagePort"), "onmessage"),
+        (6154, Owner::Prototype("MessagePort"), "onmessageerror"),
+        (6155, Owner::Prototype("MessagePort"), "postMessage"),
+        (6156, Owner::Prototype("MessagePort"), "ref"),
+        (6157, Owner::Prototype("MessagePort"), "start"),
+        (6158, Owner::Prototype("MessagePort"), "unref"),
+        (6179, Owner::Prototype("Performance"), "clearMarks"),
+        (6180, Owner::Prototype("Performance"), "clearMeasures"),
+        (6181, Owner::Prototype("Performance"), "clearResourceTimings"),
+        (6182, Owner::Prototype("Performance"), "constructor"),
+        (6183, Owner::Prototype("Performance"), "getEntries"),
+        (6184, Owner::Prototype("Performance"), "getEntriesByName"),
+        (6185, Owner::Prototype("Performance"), "getEntriesByType"),
+        (6186, Owner::Prototype("Performance"), "mark"),
+        (6187, Owner::Prototype("Performance"), "markResourceTiming"),
+        (6188, Owner::Prototype("Performance"), "measure"),
+        (6189, Owner::Prototype("Performance"), "onresourcetimingbufferfull"),
+        (6190, Owner::Prototype("Performance"), "setResourceTimingBufferSize"),
+        (6191, Owner::Prototype("Performance"), "timeOrigin"),
+        (6192, Owner::Prototype("Performance"), "timing"),
+        (6193, Owner::Prototype("Performance"), "toJSON"),
+        (6195, Owner::Prototype("PerformanceEntry"), "constructor"),
+        (6196, Owner::Prototype("PerformanceEntry"), "duration"),
+        (6197, Owner::Prototype("PerformanceEntry"), "entryType"),
+        (6198, Owner::Prototype("PerformanceEntry"), "name"),
+        (6199, Owner::Prototype("PerformanceEntry"), "startTime"),
+        (6200, Owner::Prototype("PerformanceEntry"), "toJSON"),
+        (6203, Owner::Prototype("PerformanceMark"), "constructor"),
+        (6204, Owner::Prototype("PerformanceMark"), "detail"),
+        (6205, Owner::Prototype("PerformanceMark"), "toJSON"),
+        (6207, Owner::Prototype("PerformanceMeasure"), "constructor"),
+        (6208, Owner::Prototype("PerformanceMeasure"), "detail"),
+        (6209, Owner::Prototype("PerformanceMeasure"), "toJSON"),
+        (6211, Owner::Prototype("PerformanceObserver"), "constructor"),
+        (6212, Owner::Prototype("PerformanceObserver"), "disconnect"),
+        (6213, Owner::Prototype("PerformanceObserver"), "observe"),
+        (6214, Owner::Prototype("PerformanceObserver"), "takeRecords"),
+        (6216, Owner::Prototype("PerformanceObserverEntryList"), "constructor"),
+        (6217, Owner::Prototype("PerformanceObserverEntryList"), "getEntries"),
+        (6218, Owner::Prototype("PerformanceObserverEntryList"), "getEntriesByName"),
+        (6219, Owner::Prototype("PerformanceObserverEntryList"), "getEntriesByType"),
+        (6221, Owner::Prototype("PerformanceResourceTiming"), "connectEnd"),
+        (6222, Owner::Prototype("PerformanceResourceTiming"), "connectStart"),
+        (6223, Owner::Prototype("PerformanceResourceTiming"), "constructor"),
+        (6224, Owner::Prototype("PerformanceResourceTiming"), "decodedBodySize"),
+        (6225, Owner::Prototype("PerformanceResourceTiming"), "domainLookupEnd"),
+        (6226, Owner::Prototype("PerformanceResourceTiming"), "domainLookupStart"),
+        (6227, Owner::Prototype("PerformanceResourceTiming"), "encodedBodySize"),
+        (6228, Owner::Prototype("PerformanceResourceTiming"), "fetchStart"),
+        (6229, Owner::Prototype("PerformanceResourceTiming"), "initiatorType"),
+        (6230, Owner::Prototype("PerformanceResourceTiming"), "nextHopProtocol"),
+        (6231, Owner::Prototype("PerformanceResourceTiming"), "redirectEnd"),
+        (6232, Owner::Prototype("PerformanceResourceTiming"), "redirectStart"),
+        (6233, Owner::Prototype("PerformanceResourceTiming"), "requestStart"),
+        (6234, Owner::Prototype("PerformanceResourceTiming"), "responseEnd"),
+        (6235, Owner::Prototype("PerformanceResourceTiming"), "responseStart"),
+        (6236, Owner::Prototype("PerformanceResourceTiming"), "secureConnectionStart"),
+        (6237, Owner::Prototype("PerformanceResourceTiming"), "serverTiming"),
+        (6238, Owner::Prototype("PerformanceResourceTiming"), "toJSON"),
+        (6239, Owner::Prototype("PerformanceResourceTiming"), "transferSize"),
+        (6240, Owner::Prototype("PerformanceResourceTiming"), "workerStart"),
+        (6242, Owner::Prototype("PerformanceServerTiming"), "constructor"),
+        (6243, Owner::Prototype("PerformanceServerTiming"), "description"),
+        (6244, Owner::Prototype("PerformanceServerTiming"), "duration"),
+        (6245, Owner::Prototype("PerformanceServerTiming"), "name"),
+        (6246, Owner::Prototype("PerformanceServerTiming"), "toJSON"),
+        (6248, Owner::Prototype("PerformanceTiming"), "connectEnd"),
+        (6249, Owner::Prototype("PerformanceTiming"), "connectStart"),
+        (6250, Owner::Prototype("PerformanceTiming"), "constructor"),
+        (6251, Owner::Prototype("PerformanceTiming"), "domComplete"),
+        (6252, Owner::Prototype("PerformanceTiming"), "domContentLoadedEventEnd"),
+        (6253, Owner::Prototype("PerformanceTiming"), "domContentLoadedEventStart"),
+        (6254, Owner::Prototype("PerformanceTiming"), "domInteractive"),
+        (6255, Owner::Prototype("PerformanceTiming"), "domLoading"),
+        (6256, Owner::Prototype("PerformanceTiming"), "domainLookupEnd"),
+        (6257, Owner::Prototype("PerformanceTiming"), "domainLookupStart"),
+        (6258, Owner::Prototype("PerformanceTiming"), "fetchStart"),
+        (6259, Owner::Prototype("PerformanceTiming"), "loadEventEnd"),
+        (6260, Owner::Prototype("PerformanceTiming"), "loadEventStart"),
+        (6261, Owner::Prototype("PerformanceTiming"), "navigationStart"),
+        (6262, Owner::Prototype("PerformanceTiming"), "redirectEnd"),
+        (6263, Owner::Prototype("PerformanceTiming"), "redirectStart"),
+        (6264, Owner::Prototype("PerformanceTiming"), "requestStart"),
+        (6265, Owner::Prototype("PerformanceTiming"), "responseEnd"),
+        (6266, Owner::Prototype("PerformanceTiming"), "responseStart"),
+        (6267, Owner::Prototype("PerformanceTiming"), "secureConnectionStart"),
+        (6268, Owner::Prototype("PerformanceTiming"), "toJSON"),
+        (6269, Owner::Prototype("PerformanceTiming"), "unloadEventEnd"),
+        (6270, Owner::Prototype("PerformanceTiming"), "unloadEventStart"),
+        (6281, Owner::Prototype("ReadableByteStreamController"), "byobRequest"),
+        (6282, Owner::Prototype("ReadableByteStreamController"), "close"),
+        (6283, Owner::Prototype("ReadableByteStreamController"), "constructor"),
+        (6284, Owner::Prototype("ReadableByteStreamController"), "desiredSize"),
+        (6285, Owner::Prototype("ReadableByteStreamController"), "enqueue"),
+        (6286, Owner::Prototype("ReadableByteStreamController"), "error"),
+        (6289, Owner::Prototype("ReadableStream"), "blob"),
+        (6290, Owner::Prototype("ReadableStream"), "bytes"),
+        (6291, Owner::Prototype("ReadableStream"), "cancel"),
+        (6292, Owner::Prototype("ReadableStream"), "constructor"),
+        (6293, Owner::Prototype("ReadableStream"), "getReader"),
+        (6294, Owner::Prototype("ReadableStream"), "json"),
+        (6295, Owner::Prototype("ReadableStream"), "locked"),
+        (6296, Owner::Prototype("ReadableStream"), "pipeThrough"),
+        (6297, Owner::Prototype("ReadableStream"), "pipeTo"),
+        (6298, Owner::Prototype("ReadableStream"), "tee"),
+        (6299, Owner::Prototype("ReadableStream"), "text"),
+        (6300, Owner::Prototype("ReadableStream"), "values"),
+        (6307, Owner::Prototype("ReadableStreamBYOBReader"), "cancel"),
+        (6308, Owner::Prototype("ReadableStreamBYOBReader"), "closed"),
+        (6309, Owner::Prototype("ReadableStreamBYOBReader"), "constructor"),
+        (6310, Owner::Prototype("ReadableStreamBYOBReader"), "read"),
+        (6311, Owner::Prototype("ReadableStreamBYOBReader"), "releaseLock"),
+        (6314, Owner::Prototype("ReadableStreamBYOBRequest"), "constructor"),
+        (6315, Owner::Prototype("ReadableStreamBYOBRequest"), "respond"),
+        (6316, Owner::Prototype("ReadableStreamBYOBRequest"), "respondWithNewView"),
+        (6317, Owner::Prototype("ReadableStreamBYOBRequest"), "view"),
+        (6320, Owner::Prototype("ReadableStreamDefaultController"), "close"),
+        (6321, Owner::Prototype("ReadableStreamDefaultController"), "constructor"),
+        (6322, Owner::Prototype("ReadableStreamDefaultController"), "desiredSize"),
+        (6323, Owner::Prototype("ReadableStreamDefaultController"), "enqueue"),
+        (6324, Owner::Prototype("ReadableStreamDefaultController"), "error"),
+        (6327, Owner::Prototype("ReadableStreamDefaultReader"), "cancel"),
+        (6328, Owner::Prototype("ReadableStreamDefaultReader"), "closed"),
+        (6329, Owner::Prototype("ReadableStreamDefaultReader"), "constructor"),
+        (6330, Owner::Prototype("ReadableStreamDefaultReader"), "read"),
+        (6331, Owner::Prototype("ReadableStreamDefaultReader"), "readMany"),
+        (6332, Owner::Prototype("ReadableStreamDefaultReader"), "releaseLock"),
+        (6360, Owner::Prototype("Request"), "arrayBuffer"),
+        (6361, Owner::Prototype("Request"), "blob"),
+        (6362, Owner::Prototype("Request"), "body"),
+        (6363, Owner::Prototype("Request"), "bodyUsed"),
+        (6364, Owner::Prototype("Request"), "bytes"),
+        (6365, Owner::Prototype("Request"), "cache"),
+        (6366, Owner::Prototype("Request"), "clone"),
+        (6367, Owner::Prototype("Request"), "constructor"),
+        (6368, Owner::Prototype("Request"), "credentials"),
+        (6369, Owner::Prototype("Request"), "destination"),
+        (6370, Owner::Prototype("Request"), "formData"),
+        (6371, Owner::Prototype("Request"), "headers"),
+        (6372, Owner::Prototype("Request"), "integrity"),
+        (6373, Owner::Prototype("Request"), "json"),
+        (6374, Owner::Prototype("Request"), "method"),
+        (6375, Owner::Prototype("Request"), "mode"),
+        (6376, Owner::Prototype("Request"), "redirect"),
+        (6377, Owner::Prototype("Request"), "referrer"),
+        (6378, Owner::Prototype("Request"), "referrerPolicy"),
+        (6379, Owner::Prototype("Request"), "signal"),
+        (6380, Owner::Prototype("Request"), "text"),
+        (6381, Owner::Prototype("Request"), "textStream"),
+        (6382, Owner::Prototype("Request"), "url"),
+        (6384, Owner::Prototype("ResolveMessage"), "code"),
+        (6385, Owner::Prototype("ResolveMessage"), "column"),
+        (6386, Owner::Prototype("ResolveMessage"), "constructor"),
+        (6387, Owner::Prototype("ResolveMessage"), "importKind"),
+        (6388, Owner::Prototype("ResolveMessage"), "level"),
+        (6389, Owner::Prototype("ResolveMessage"), "line"),
+        (6390, Owner::Prototype("ResolveMessage"), "message"),
+        (6392, Owner::Prototype("ResolveMessage"), "position"),
+        (6393, Owner::Prototype("ResolveMessage"), "referrer"),
+        (6394, Owner::Prototype("ResolveMessage"), "requireStack"),
+        (6395, Owner::Prototype("ResolveMessage"), "specifier"),
+        (6396, Owner::Prototype("ResolveMessage"), "stack"),
+        (6397, Owner::Prototype("ResolveMessage"), "toJSON"),
+        (6398, Owner::Prototype("ResolveMessage"), "toString"),
+        (6401, Owner::Prototype("Response"), "arrayBuffer"),
+        (6402, Owner::Prototype("Response"), "blob"),
+        (6403, Owner::Prototype("Response"), "body"),
+        (6404, Owner::Prototype("Response"), "bodyUsed"),
+        (6405, Owner::Prototype("Response"), "bytes"),
+        (6406, Owner::Prototype("Response"), "clone"),
+        (6407, Owner::Prototype("Response"), "constructor"),
+        (6408, Owner::Prototype("Response"), "formData"),
+        (6409, Owner::Prototype("Response"), "headers"),
+        (6410, Owner::Prototype("Response"), "json"),
+        (6411, Owner::Prototype("Response"), "ok"),
+        (6412, Owner::Prototype("Response"), "redirected"),
+        (6413, Owner::Prototype("Response"), "status"),
+        (6414, Owner::Prototype("Response"), "statusText"),
+        (6415, Owner::Prototype("Response"), "text"),
+        (6416, Owner::Prototype("Response"), "textStream"),
+        (6417, Owner::Prototype("Response"), "type"),
+        (6418, Owner::Prototype("Response"), "url"),
+        (6499, Owner::Prototype("SubtleCrypto"), "constructor"),
+        (6500, Owner::Prototype("SubtleCrypto"), "decapsulateBits"),
+        (6501, Owner::Prototype("SubtleCrypto"), "decapsulateKey"),
+        (6502, Owner::Prototype("SubtleCrypto"), "decrypt"),
+        (6503, Owner::Prototype("SubtleCrypto"), "deriveBits"),
+        (6504, Owner::Prototype("SubtleCrypto"), "deriveKey"),
+        (6505, Owner::Prototype("SubtleCrypto"), "digest"),
+        (6506, Owner::Prototype("SubtleCrypto"), "encapsulateBits"),
+        (6507, Owner::Prototype("SubtleCrypto"), "encapsulateKey"),
+        (6508, Owner::Prototype("SubtleCrypto"), "encrypt"),
+        (6509, Owner::Prototype("SubtleCrypto"), "exportKey"),
+        (6510, Owner::Prototype("SubtleCrypto"), "generateKey"),
+        (6511, Owner::Prototype("SubtleCrypto"), "getPublicKey"),
+        (6512, Owner::Prototype("SubtleCrypto"), "importKey"),
+        (6513, Owner::Prototype("SubtleCrypto"), "sign"),
+        (6514, Owner::Prototype("SubtleCrypto"), "unwrapKey"),
+        (6515, Owner::Prototype("SubtleCrypto"), "verify"),
+        (6516, Owner::Prototype("SubtleCrypto"), "wrapKey"),
+        (6579, Owner::Prototype("TextDecoder"), "constructor"),
+        (6580, Owner::Prototype("TextDecoder"), "decode"),
+        (6581, Owner::Prototype("TextDecoder"), "encoding"),
+        (6582, Owner::Prototype("TextDecoder"), "fatal"),
+        (6583, Owner::Prototype("TextDecoder"), "ignoreBOM"),
+        (6585, Owner::Prototype("TextDecoderStream"), "constructor"),
+        (6586, Owner::Prototype("TextDecoderStream"), "encoding"),
+        (6587, Owner::Prototype("TextDecoderStream"), "fatal"),
+        (6588, Owner::Prototype("TextDecoderStream"), "ignoreBOM"),
+        (6589, Owner::Prototype("TextDecoderStream"), "readable"),
+        (6590, Owner::Prototype("TextDecoderStream"), "writable"),
+        (6593, Owner::Prototype("TextEncoder"), "constructor"),
+        (6594, Owner::Prototype("TextEncoder"), "encode"),
+        (6595, Owner::Prototype("TextEncoder"), "encodeInto"),
+        (6596, Owner::Prototype("TextEncoder"), "encoding"),
+        (6598, Owner::Prototype("TextEncoderStream"), "constructor"),
+        (6599, Owner::Prototype("TextEncoderStream"), "encoding"),
+        (6600, Owner::Prototype("TextEncoderStream"), "readable"),
+        (6601, Owner::Prototype("TextEncoderStream"), "writable"),
+        (6604, Owner::Prototype("TransformStream"), "constructor"),
+        (6605, Owner::Prototype("TransformStream"), "readable"),
+        (6606, Owner::Prototype("TransformStream"), "writable"),
+        (6609, Owner::Prototype("TransformStreamDefaultController"), "constructor"),
+        (6610, Owner::Prototype("TransformStreamDefaultController"), "desiredSize"),
+        (6611, Owner::Prototype("TransformStreamDefaultController"), "enqueue"),
+        (6612, Owner::Prototype("TransformStreamDefaultController"), "error"),
+        (6613, Owner::Prototype("TransformStreamDefaultController"), "terminate"),
+        (6624, Owner::Prototype("URL"), "constructor"),
+        (6625, Owner::Prototype("URL"), "hash"),
+        (6626, Owner::Prototype("URL"), "host"),
+        (6627, Owner::Prototype("URL"), "hostname"),
+        (6628, Owner::Prototype("URL"), "href"),
+        (6629, Owner::Prototype("URL"), "origin"),
+        (6630, Owner::Prototype("URL"), "password"),
+        (6631, Owner::Prototype("URL"), "pathname"),
+        (6632, Owner::Prototype("URL"), "port"),
+        (6633, Owner::Prototype("URL"), "protocol"),
+        (6634, Owner::Prototype("URL"), "search"),
+        (6635, Owner::Prototype("URL"), "searchParams"),
+        (6636, Owner::Prototype("URL"), "toJSON"),
+        (6637, Owner::Prototype("URL"), "toString"),
+        (6638, Owner::Prototype("URL"), "username"),
+        (6641, Owner::Prototype("URLPattern"), "constructor"),
+        (6642, Owner::Prototype("URLPattern"), "exec"),
+        (6643, Owner::Prototype("URLPattern"), "hasRegExpGroups"),
+        (6644, Owner::Prototype("URLPattern"), "hash"),
+        (6645, Owner::Prototype("URLPattern"), "hostname"),
+        (6646, Owner::Prototype("URLPattern"), "password"),
+        (6647, Owner::Prototype("URLPattern"), "pathname"),
+        (6648, Owner::Prototype("URLPattern"), "port"),
+        (6649, Owner::Prototype("URLPattern"), "protocol"),
+        (6650, Owner::Prototype("URLPattern"), "search"),
+        (6651, Owner::Prototype("URLPattern"), "test"),
+        (6652, Owner::Prototype("URLPattern"), "username"),
+        (6654, Owner::Prototype("URLSearchParams"), "append"),
+        (6655, Owner::Prototype("URLSearchParams"), "constructor"),
+        (6656, Owner::Prototype("URLSearchParams"), "delete"),
+        (6657, Owner::Prototype("URLSearchParams"), "entries"),
+        (6658, Owner::Prototype("URLSearchParams"), "forEach"),
+        (6659, Owner::Prototype("URLSearchParams"), "get"),
+        (6660, Owner::Prototype("URLSearchParams"), "getAll"),
+        (6661, Owner::Prototype("URLSearchParams"), "has"),
+        (6662, Owner::Prototype("URLSearchParams"), "keys"),
+        (6663, Owner::Prototype("URLSearchParams"), "length"),
+        (6664, Owner::Prototype("URLSearchParams"), "set"),
+        (6665, Owner::Prototype("URLSearchParams"), "size"),
+        (6666, Owner::Prototype("URLSearchParams"), "sort"),
+        (6667, Owner::Prototype("URLSearchParams"), "toJSON"),
+        (6668, Owner::Prototype("URLSearchParams"), "toString"),
+        (6669, Owner::Prototype("URLSearchParams"), "values"),
+        (6740, Owner::Prototype("WritableStream"), "abort"),
+        (6741, Owner::Prototype("WritableStream"), "close"),
+        (6742, Owner::Prototype("WritableStream"), "constructor"),
+        (6743, Owner::Prototype("WritableStream"), "getWriter"),
+        (6744, Owner::Prototype("WritableStream"), "locked"),
+        (6747, Owner::Prototype("WritableStreamDefaultController"), "constructor"),
+        (6748, Owner::Prototype("WritableStreamDefaultController"), "error"),
+        (6749, Owner::Prototype("WritableStreamDefaultController"), "signal"),
+        (6752, Owner::Prototype("WritableStreamDefaultWriter"), "abort"),
+        (6753, Owner::Prototype("WritableStreamDefaultWriter"), "close"),
+        (6754, Owner::Prototype("WritableStreamDefaultWriter"), "closed"),
+        (6755, Owner::Prototype("WritableStreamDefaultWriter"), "constructor"),
+        (6756, Owner::Prototype("WritableStreamDefaultWriter"), "desiredSize"),
+        (6757, Owner::Prototype("WritableStreamDefaultWriter"), "ready"),
+        (6758, Owner::Prototype("WritableStreamDefaultWriter"), "releaseLock"),
+        (6759, Owner::Prototype("WritableStreamDefaultWriter"), "write"),
+    ];
+    pub(crate) const FRESH_ARRAY_METHODS: &[(&str, &str)] = &[
+        ("FormData", "getAll"),
+        ("Headers", "getAll"),
+        ("Headers", "getSetCookie"),
+        ("Performance", "getEntries"),
+        ("Performance", "getEntriesByName"),
+        ("Performance", "getEntriesByType"),
+        ("PerformanceObserver", "takeRecords"),
+        ("PerformanceObserverEntryList", "getEntries"),
+        ("PerformanceObserverEntryList", "getEntriesByName"),
+        ("PerformanceObserverEntryList", "getEntriesByType"),
+        ("ReadableStream", "tee"),
+        ("URLSearchParams", "getAll"),
+    ];
+}
+
+pub(crate) mod ty {
+    pub const CELL: u8 = 0;
+    pub const STRING: u8 = 2;
+    pub const HEAP_BIG_INT: u8 = 3;
+    pub const SYMBOL: u8 = 4;
+    pub const GETTER_SETTER: u8 = 5;
+    pub const NATIVE_EXECUTABLE: u8 = 8;
+    pub const JS_CELL_BUTTERFLY: u8 = 19;
+    pub const COMPILED_ENVIRONMENT: u8 = 33;
+    pub const OBJECT: u8 = 34;
+    pub const FINAL_OBJECT: u8 = 35;
+    pub const JS_FUNCTION: u8 = 37;
+    pub const COMPILED_CLOSURE: u8 = 38;
+    pub const INTERNAL_FUNCTION: u8 = 39;
+    pub const BOOLEAN_OBJECT: u8 = 41;
+    pub const NUMBER_OBJECT: u8 = 42;
+    pub const ERROR_INSTANCE: u8 = 43;
+    pub const DIRECT_ARGUMENTS: u8 = 45;
+    pub const ARRAY: u8 = 48;
+    pub const ARRAY_BUFFER: u8 = 50;
+    pub const INT8_ARRAY: u8 = 51;
+    pub const BIG_UINT64_ARRAY: u8 = 62;
+    pub const DATA_VIEW: u8 = 63;
+    pub const REG_EXP_OBJECT: u8 = 74;
+    pub const JS_DATE: u8 = 75;
+    pub const PROXY_OBJECT: u8 = 76;
+    pub const JS_GENERATOR: u8 = 77;
+    pub const JS_ASYNC_GENERATOR: u8 = 79;
+    pub const JS_ARRAY_ITERATOR: u8 = 80;
+    pub const JS_MAP_ITERATOR: u8 = 83;
+    pub const JS_SET_ITERATOR: u8 = 84;
+    pub const JS_STRING_ITERATOR: u8 = 85;
+    pub const JS_REG_EXP_STRING_ITERATOR: u8 = 87;
+    pub const JS_ASYNC_FROM_SYNC_ITERATOR: u8 = 88;
+    pub const JS_PROMISE: u8 = 89;
+    pub const JS_MAP: u8 = 90;
+    pub const JS_SET: u8 = 91;
+    pub const JS_WEAK_MAP: u8 = 92;
+    pub const JS_WEAK_SET: u8 = 93;
+    pub const COMPILED_OBJECT: u8 = 97;
+    pub const SLIM_CLOSURE: u8 = 98;
+    pub const STRING_OBJECT: u8 = 100;
+}
+
+pub(crate) mod class {
+    pub const ARRAY: u32 = 7;
+    pub const ARRAY_BUFFER: u32 = 8;
+    pub const ARRAY_ITERATOR: u32 = 10;
+    pub const ASYNC_FROM_SYNC_ITERATOR: u32 = 12;
+    pub const ASYNC_GENERATOR: u32 = 14;
+    pub const BIG_INT: u32 = 18;
+    pub const BIG_INT64_ARRAY: u32 = 19;
+    pub const BIG_UINT64_ARRAY: u32 = 21;
+    pub const BOOLEAN: u32 = 25;
+    pub const BOUND_FUNCTION: u32 = 26;
+    pub const DATA_VIEW: u32 = 50;
+    pub const DATE: u32 = 51;
+    pub const ERROR: u32 = 61;
+    pub const FINALIZATION_REGISTRY: u32 = 89;
+    pub const FLOAT16_ARRAY: u32 = 90;
+    pub const FLOAT32_ARRAY: u32 = 91;
+    pub const FLOAT64_ARRAY: u32 = 92;
+    pub const FUNCTION: u32 = 96;
+    pub const GENERATOR: u32 = 97;
+    pub const INT16_ARRAY: u32 = 113;
+    pub const INT32_ARRAY: u32 = 114;
+    pub const INT8_ARRAY: u32 = 115;
+    pub const MAP: u32 = 135;
+    pub const MAP_ITERATOR: u32 = 136;
+    pub const NUMBER: u32 = 163;
+    pub const PROMISE: u32 = 177;
+    pub const PROXY: u32 = 178;
+    pub const REG_EXP: u32 = 194;
+    pub const SET: u32 = 213;
+    pub const SET_ITERATOR: u32 = 214;
+    pub const STRING: u32 = 221;
+    pub const STRING_ITERATOR: u32 = 222;
+    pub const SYMBOL: u32 = 226;
+    pub const TYPED_ARRAY: u32 = 251;
+    pub const UINT16_ARRAY: u32 = 258;
+    pub const UINT32_ARRAY: u32 = 259;
+    pub const UINT8_ARRAY: u32 = 260;
+    pub const UINT8_CLAMPED_ARRAY: u32 = 261;
+    pub const WEAK_MAP: u32 = 263;
+    pub const WEAK_REF: u32 = 264;
+    pub const WEAK_SET: u32 = 265;
+}
+#[rustfmt::skip]
+pub(crate) const CLASS_PARENTS: &[u16] = &[u16::MAX, 66, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, 128, 96, 16, 96, u16::MAX, u16::MAX, u16::MAX, 251, u16::MAX, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 96, 66, 260, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 196, 66, u16::MAX, u16::MAX, u16::MAX, 64, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 64, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 110, u16::MAX, u16::MAX, u16::MAX, 64, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 22, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 251, 251, 251, u16::MAX, 128, u16::MAX, u16::MAX, 128, 96, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, 251, 251, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, 64, 66, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 66, u16::MAX, 167, 167, u16::MAX, u16::MAX, 167, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 16, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 110, u16::MAX, 61, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 22, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, 61, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 128, 251, 251, 251, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, 61, 61, u16::MAX, u16::MAX, u16::MAX, 66, 66, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX];
+
+pub(crate) mod put_mode {
+    pub const STRICT: u32 = 0;
+}
+
+#[allow(dead_code)]
+pub(crate) mod slot_kind {
+    pub const EMPTY: u8 = 0;
+    pub const VALUE: u8 = 1;
+    pub const FAR_VALUE: u8 = 2;
+    pub const ABSENT: u8 = 3;
+    pub const GETTER: u8 = 4;
+    pub const SETTER: u8 = 5;
+    pub const CUSTOM_GETTER: u8 = 6;
+    pub const CUSTOM_SETTER: u8 = 7;
+    pub const FIELD: u8 = 8;
+    pub const FIELD_GETTER: u8 = 9;
+    pub const FIELD_CREATION: u8 = 10;
+    pub const FIELD_OR_INHERITED: u8 = 11;
+    pub const FIELD_OR_INHERITED_ACCESSOR: u8 = 12;
+    pub const INHERITED_FIELD: u8 = 13;
+    pub const FIELD_OR_INHERITED_FIELD: u8 = 14;
+    pub const VARIABLE: u8 = 15;
+    pub const EXTRA_PROPERTY: u8 = 16;
+    pub const EXTRA_GETTER: u8 = 17;
+    pub const EXTRA_SETTER: u8 = 18;
+    pub const EXTRA_PROPERTY_ADDITION: u8 = 19;
+    pub const TRANSITION: u8 = 20;
+    pub const ARRAY_LENGTH: u8 = 21;
+    pub const TYPED_ARRAY_LENGTH: u8 = 22;
+    pub const STRING_LENGTH: u8 = 23;
+    pub const CLOSURE_LENGTH: u8 = 24;
+    pub const CLOSURE_NAME: u8 = 25;
+    pub const CONSTANT: u8 = 26;
+    pub const UNCACHEABLE: u8 = 27;
+    pub const REMOVAL: u8 = 28;
+    pub const EXTRA_PROPERTY_REMOVAL: u8 = 29;
+    pub const FIELD_REMOVAL: u8 = 30;
+    pub const NOTHING_TO_REMOVE: u8 = 31;
+}
+
+pub(crate) mod method_kind {
+    pub const METHOD: u32 = 0;
+    pub const GETTER: u32 = 1;
+    pub const SETTER: u32 = 2;
+}
+
+pub(crate) mod global_step {
+    pub const FIND_DUPLICATE: u32 = 0;
+    pub const CHECK_PROPERTY: u32 = 1;
+    pub const CREATE: u32 = 2;
+}
+pub(crate) mod module_kind {
+    pub const SOURCE_TEXT: u8 = 0;
+    pub const COMMON_JS: u8 = 1;
+    pub const DATA: u8 = 2;
+    pub const RUNTIME_SOURCE: u8 = 3;
+    pub const RUNTIME: u8 = 4;
+    pub const EXTERNAL: u8 = 5;
+}
+pub(crate) mod export_kind {
+    pub const VARIABLE: u8 = 0;
+    pub const NAMESPACE: u8 = 1;
+    pub const INDIRECT: u8 = 2;
+    pub const FIELD: u8 = 3;
+}
+pub(crate) mod require_result {
+    pub const MODULE_EXPORTS: u8 = 1;
+    pub const DEFAULT_EXPORT: u8 = 2;
+}
+pub(crate) mod slot_repr {
+    pub const DEFERRED_CLOSURE: u8 = 18;
+}
+
 #[allow(dead_code)]
 pub(crate) mod op {
     pub const SCOPE_HAS_BINDING: usize = 0;
@@ -672,6 +2788,393 @@ pub(crate) const RAW_ENTRIES: &[(usize, usize)] = &[
     (op::RAW_NEW_ARRAY, op::NEW_ARRAY),
 ];
 
+pub(crate) mod opcode {
+    pub const PROP_GET: u32 = 32;
+    pub const SUPER_GET: u32 = 51;
+    pub const GET_CONSTRUCT_PROTOTYPE: u32 = 112;
+    pub const GET_DEFERRED_CLOSURE_SLOT: u32 = 261;
+    pub const GET_DEFERRED_CLOSURE_SLOT_OR_UNDEFINED: u32 = 262;
+    pub const CHECK_ITERATION_RESTART: u32 = 508;
+    pub const CHECK_INLINEE_FALLBACK: u32 = 509;
+}
+pub(crate) mod side_byte {
+    pub const FLAGS: usize = 0;
+    pub const FRAME_CHANGES_SIZE: usize = 1;
+    pub const FIRST_FRAME_CHANGE: usize = 2;
+    pub const LATER_FRAME_CHANGE: usize = 3;
+    pub const FRAME: usize = 4;
+    pub const FRAME_MAP_START: usize = 5;
+    pub const FRAME_MAP_START_CONTINUATION: usize = 6;
+    pub const FRAME_MAP_SIZE: usize = 7;
+    pub const HANDLER_ROWS: usize = 8;
+    pub const HANDLER_START: usize = 9;
+    pub const HANDLER_SITES: usize = 10;
+    pub const HANDLER_TARGET: usize = 11;
+    pub const HANDLER_TARGET_CONTINUATION: usize = 12;
+    pub const CONSTRUCTED_CALLEE: usize = 13;
+    pub const CALL_SITE_HEAD: usize = 14;
+    pub const CALL_SITE_HEAD_CONTINUATION: usize = 15;
+    pub const PROLOGUE_CHECK_COUNT: usize = 16;
+    pub const PROLOGUE_CALL: usize = 17;
+    pub const PROLOGUE_CALL_CONTINUATION: usize = 18;
+    pub const PROLOGUE_RESUME: usize = 19;
+    pub const SITES_WITHOUT_CODE: usize = 20;
+    pub const INLINE_FRAME_COUNT: usize = 21;
+    pub const SITES_WITH_DETAILS: usize = 25;
+    pub const SITES_SKIPPED: usize = 26;
+    pub const SITE_DETAILS: usize = 27;
+    pub const SITE_DETAILS_CONTINUATION: usize = 28;
+    pub const SITE_DETAILS_AFTER_INLINED: usize = 29;
+    pub const SITE_DETAILS_AFTER_INLINED_CONTINUATION: usize = 30;
+    pub const CALLED_BUILTIN: usize = 31;
+    pub const CALLED_BUILTIN_CONTINUATION: usize = 32;
+    pub const DISTANCE: usize = 33;
+    pub const DISTANCE_CONTINUATION: usize = 34;
+    pub const DISTANCE_AFTER_DETAILS: usize = 35;
+    pub const DISTANCE_AFTER_DETAILS_CONTINUATION: usize = 36;
+    pub const CONTINUATION: usize = 37;
+}
+pub(crate) mod throw_kind {
+    pub const NULLISH_READ: u32 = 0;
+    pub const NULLISH_WRITE: u32 = 1;
+    pub const NULLISH_ITERATE: u32 = 2;
+    pub const NULLISH_SPREAD: u32 = 3;
+    pub const UNINITIALIZED_BINDING: u32 = 4;
+    pub const NOT_A_FUNCTION: u32 = 5;
+    pub const ERROR_WITH_MESSAGE: u32 = 6;
+    pub const NULLISH_UPDATE: u32 = 7;
+}
+pub(crate) mod throw_source {
+    pub const WORDS_AFTER_CALL: u32 = 0;
+    pub const WORD_IN_REGISTER: u32 = 1;
+    pub const FAULT_SITE: u32 = 2;
+}
+pub(crate) mod stub_family {
+    pub const HANDLE_EXCEPTION: u64 = 5;
+    pub const REJECT_IN_FRAME: u64 = 10;
+    pub const REJECT_AWAITED_CALL: u64 = 11;
+    pub const ALLOCATE_CELL: u64 = 18;
+    pub const ALLOCATE_INSTANCE: u64 = 21;
+    pub const BUILTIN_CELL: u64 = 34;
+    pub const DID_CREATE_FIELD_OF_SLOT: u64 = 254;
+    pub const PUT_SLOT_OR_ADD: u64 = 255;
+}
+pub(crate) mod stub_frame {
+    pub const ADAPTER: u8 = 1;
+    pub const CONSTRUCT_ADAPTER: u8 = 2;
+    pub const SAVED_FRAME_ADAPTER: u8 = 3;
+    pub const HANDLER_OF_JOB: u8 = 4;
+    pub const ENGINE_CALLEE: u8 = 5;
+    pub const BELOW_SPILLED_ARGUMENTS: u8 = 12;
+    pub const PLAIN_FUNCTION_CONSTRUCT: u8 = 13;
+    pub const PLAIN_FUNCTION_CONSTRUCT_MAKES_THIS: u8 = 14;
+    pub const CONSTRUCT_ADAPTER_MAKES_THIS: u8 = 15;
+    pub const AT_STUB_ENTRY: u8 = 16;
+    pub const IN_HOST_CALL_FRAME: u8 = 17;
+    pub const MODULE_START: u8 = 19;
+}
+
+#[rustfmt::skip]
+pub(crate) const CAN_THROW: [bool; 651] = [
+    true, false, true, true, true, true, false, true, true, true, true, true, true, true, true, true,
+    true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, false, false, false, true, false, false, false, false, false, true, true, true,
+    true, true, true, true, false, false, false, false, false, false, true, false, false, true, true, false,
+    true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false,
+    false, false, false, false, true, true, true, true, true, true, false, false, false, false, true, true,
+    true, true, true, true, true, true, true, true, true, false, false, false, false, true, true, false,
+    true, true, true, true, false, true, true, false, true, true, true, true, true, true, false, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, false, true, false, false, false, true, true, true, true, true, true, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, true, true, false, true, true, true, false, true,
+    false, true, true, false, false, false, true, true, true, true, true, true, true, true, true, false,
+    true, true, true, true, true, false, false, false, false, true, true, true, true, false, false, false,
+    false, true, true, false, false, false, true, false, false, false, false, false, false, false, false, false,
+    false, false, true, true, true, true, true, false, false, false, false, false, true, true, true, true,
+    false, false, true, true, true, false, false, true, true, false, true, true, true, true, true, true,
+    false, false, false, false, true, true, true, false, false, false, true, false, false, true, true, false,
+    true, true, false, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false,
+    false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, true,
+    true, true, true, true, true, true, false, false, false, false, true, true, true, true, true, true,
+    true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, false, true, true, true, true, true, true,
+    true, true, false, true, true, false, true, false, false, true, true, true, true, false, true, true,
+    true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false,
+    true, true, true, false, true, false, false, false, false, true, false, false, false, false, true, true,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true,
+    true, false, true, true, true, true, true, true, true, true, true, false, false, false, false, true,
+    true, false, false, true, true, true, true, true, true, true, true, false, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, false, false, true, true, true, true, false, false,
+    false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, true, true, true, true, false, false, true, true,
+];
+
+pub(crate) const LINK_TIME_CONSTANTS: &[&str] = &[
+    "addDisposableResource",
+    "arrayIteratorNextHelper",
+    "builtinMapIterable",
+    "builtinSetIterable",
+    "closeAllIterators",
+    "createArrayWithoutPrototype",
+    "createDisposableResource",
+    "createInspectorInjectedScript",
+    "createObjectWithoutPrototype",
+    "crossRealmThrow",
+    "defaultAsyncFromAsyncArrayLike",
+    "defaultAsyncFromAsyncIterator",
+    "flatIntoArray",
+    "flatIntoArrayWithCallback",
+    "generatorResume",
+    "getAsyncDisposeMethod",
+    "getDisposeMethod",
+    "getIteratorFlattenable",
+    "getIteratorSync",
+    "getOptionsObject",
+    "iteratorCloseAllNormal",
+    "iteratorZip",
+    "performIteration",
+    "performProxyObjectGet",
+    "performProxyObjectGetByVal",
+    "performProxyObjectHas",
+    "performProxyObjectHasByVal",
+    "performProxyObjectSetByValSloppy",
+    "performProxyObjectSetByValStrict",
+    "performProxyObjectSetSloppy",
+    "performProxyObjectSetStrict",
+    "removeFirstFromList",
+    "wrapRemoteValue",
+    "wrappedIterator",
+    "throwTypeErrorFunction",
+    "importModule",
+    "mapStorage",
+    "mapIterationNext",
+    "mapIterationEntry",
+    "mapIterationEntryKey",
+    "mapIterationEntryValue",
+    "setStorage",
+    "setIterationNext",
+    "setIterationEntry",
+    "setIterationEntryKey",
+    "setPrototypeDirect",
+    "setPrototypeDirectOrThrow",
+    "copyDataProperties",
+    "cloneObject",
+    "resolvePromise",
+    "rejectPromise",
+    "fulfillPromise",
+    "markPromiseAsHandled",
+    "isPromiseStatePending",
+    "resolvePromiseWithFirstResolvingFunctionCallCheck",
+    "rejectPromiseWithFirstResolvingFunctionCallCheck",
+    "fulfillPromiseWithFirstResolvingFunctionCallCheck",
+    "newResolvedPromise",
+    "newRejectedPromise",
+    "resolveWithInternalMicrotaskForAsyncAwait",
+    "asyncGeneratorPrototypeNext",
+    "asyncIteratorPrototypeSymbolAsyncIterator",
+    "asyncFunctionDrive",
+    "newHandledRejectedPromise",
+    "promiseReturnUndefinedOnFulfilled",
+    "promiseResolve",
+    "promiseReject",
+    "promiseResolveWithThen",
+    "performPromiseThen",
+    "makeTypeError",
+    "AggregateError",
+    "typedArrayLength",
+    "toIntegerOrInfinity",
+    "toLength",
+    "isTypedArrayView",
+    "isSharedTypedArrayView",
+    "isResizableOrGrowableSharedTypedArrayView",
+    "typedArrayFromFast",
+    "isDetached",
+    "isTypedArrayOutOfBounds",
+    "isFinite",
+    "instanceOf",
+    "BuiltinLog",
+    "BuiltinDescribe",
+    "RegExp",
+    "Iterator",
+    "min",
+    "Promise",
+    "defaultPromiseThen",
+    "repeatCharacter",
+    "isArray",
+    "Set",
+    "Map",
+    "importInRealm",
+    "evalFunction",
+    "evalInRealm",
+    "moveFunctionToRealm",
+    "isConstructor",
+    "sameValue",
+    "regExpProtoFlagsGetter",
+    "regExpProtoGlobalGetter",
+    "regExpProtoHasIndicesGetter",
+    "regExpProtoIgnoreCaseGetter",
+    "regExpProtoMultilineGetter",
+    "regExpProtoSourceGetter",
+    "regExpProtoStickyGetter",
+    "regExpProtoDotAllGetter",
+    "regExpProtoUnicodeGetter",
+    "regExpProtoUnicodeSetsGetter",
+    "regExpBuiltinExec",
+    "regExpCreate",
+    "isRegExp",
+    "regExpSearchFast",
+    "regExpPrototypeSymbolMatch",
+    "regExpPrototypeSymbolMatchAll",
+    "regExpPrototypeSymbolReplace",
+    "stringIncludesInternal",
+    "stringIndexOfInternal",
+    "stringSubstring",
+    "handleNegativeProxyHasTrapResult",
+    "handlePositiveProxySetTrapResult",
+    "handleProxyGetTrapResult",
+    "Object",
+    "Array",
+    "applyFunction",
+    "callFunction",
+    "hasOwnPropertyFunction",
+    "reflectConstructFunction",
+    "createPrivateSymbol",
+    "emptyPropertyNameEnumerator",
+    "sentinelString",
+    "orderedHashTableSentinel",
+    "createRemoteFunction",
+    "isRemoteFunction",
+    "arrayFromFastWithoutMapFn",
+    "jsonParse",
+    "jsonStringify",
+    "String",
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float16Array",
+    "Float32Array",
+    "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array",
+    "wrapForValidIteratorCreate",
+    "asyncFromSyncIteratorCreate",
+    "regExpStringIteratorCreate",
+    "iteratorHelperCreate",
+    "ownKeys",
+    "ReferenceError",
+    "SuppressedError",
+    "DisposableStack",
+    "AsyncDisposableStack",
+    "enqueueJob",
+];
+
+#[allow(dead_code)]
+pub(crate) mod runtime_error {
+    pub const UNINITIALIZED_BINDING: u32 = 0;
+    pub const CONSTANT_ASSIGNMENT: u32 = 1;
+    pub const UNINITIALIZED_THIS: u32 = 2;
+    pub const THIS_ALREADY_BOUND: u32 = 3;
+    pub const DELETE_SUPER_PROPERTY: u32 = 4;
+    pub const UNRESOLVABLE_REFERENCE: u32 = 5;
+    pub const IMPORT_ASSIGNMENT: u32 = 6;
+    pub const NOT_DESTRUCTURABLE: u32 = 7;
+    pub const DERIVED_CONSTRUCTOR_RESULT: u32 = 8;
+    pub const STATIC_PROTO_KEY: u32 = 9;
+    pub const ITERATOR_RESULT_NOT_OBJECT: u32 = 10;
+    pub const ITERATOR_WITHOUT_THROW_METHOD: u32 = 11;
+    pub const ITERATOR_NOT_OBJECT: u32 = 12;
+    pub const INVALID_PRIVATE_READ: u32 = 13;
+    pub const INVALID_PRIVATE_WRITE: u32 = 14;
+    pub const INVALID_PRIVATE_BRAND: u32 = 15;
+    pub const PRIVATE_FIELD_EXISTS: u32 = 16;
+    pub const PRIVATE_METHOD_WRITE: u32 = 17;
+    pub const PRIVATE_ACCESSOR_WITHOUT_GETTER: u32 = 18;
+    pub const PRIVATE_ACCESSOR_WITHOUT_SETTER: u32 = 19;
+    pub const STATIC_PRIVATE_IN_NOT_OBJECT: u32 = 20;
+    pub const SPREAD_RESULT_NOT_OBJECT: u32 = 21;
+    pub const OMITTED_FROM_EXECUTABLE: u32 = 22;
+    pub const FUNCTION_NOT_COMPILED: u32 = 23;
+    pub const ASYNC_FROM_SYNC_ITERATOR_MISSING: u32 = 24;
+    pub const ASYNC_FROM_SYNC_ITERATOR_NOT_OBJECT: u32 = 25;
+    pub const RESOURCE_NOT_OBJECT: u32 = 26;
+    pub const DISPOSE_METHOD_ABSENT: u32 = 27;
+    pub const DISPOSE_METHOD_NOT_CALLABLE: u32 = 28;
+}
+#[allow(dead_code)]
+pub(crate) mod resume_mode {
+    pub const NEXT: u32 = 0;
+    pub const THROW: u32 = 1;
+    pub const RETURN: u32 = 2;
+}
+#[allow(dead_code)]
+pub(crate) mod suspended_iteration_kind {
+    pub const KEYS: u32 = 0;
+    pub const VALUES: u32 = 1;
+    pub const ENTRIES: u32 = 2;
+    pub const PROTOCOL: u32 = 3;
+    pub const STATE: u32 = 4;
+    pub const MATCHES: u32 = 5;
+}
+#[allow(dead_code)]
+pub(crate) mod call_site {
+    pub const PLAIN: u8 = 0;
+    pub const CONSTRUCT: u8 = 1;
+    pub const TAIL_CALL: u8 = 2;
+    pub const TAIL_CONSTRUCT: u8 = 3;
+    pub const FIRST_READ: u8 = 4;
+    pub const INSIDE_BUILTIN: u8 = 5;
+    pub const INSIDE_CALLEE: u8 = 6;
+    pub const INSIDE_BUILTIN_CALLEE: u8 = 7;
+    pub const CONSTRUCT_INSIDE_BUILTIN: u8 = 8;
+    pub const CONSTRUCT_INSIDE_BUILTIN_CALLEE: u8 = 9;
+    pub const AWAITED_CALL: u8 = 10;
+}
+#[allow(dead_code)]
+pub(crate) mod representation {
+    pub const UNCHOSEN: u32 = 0;
+    pub const VOID: u32 = 1;
+    pub const BOOLEAN: u32 = 2;
+    pub const INT32: u32 = 3;
+    pub const INT64: u32 = 4;
+    pub const DOUBLE: u32 = 5;
+    pub const OPTIONAL_INT64: u32 = 6;
+    pub const OPTIONAL_DOUBLE: u32 = 7;
+    pub const CELL: u32 = 8;
+    pub const CELL32: u32 = 9;
+    pub const JS_VALUE: u32 = 10;
+    pub const RAW_WORD: u32 = 11;
+}
+pub(crate) mod cell_test {
+    pub const IS_OBJECT: u8 = 0;
+    pub const IS_CALLABLE: u8 = 1;
+    pub const CELL_TYPE_IS: u8 = 2;
+    pub const SHAPE_IN: u8 = 3;
+    pub const INHERITS_CLASS_INFO: u8 = 4;
+    pub const IS_PRISTINE: u8 = 5;
+    pub const IS_BUILTIN_CELL: u8 = 6;
+    pub const IS_CLOSURE_OF: u8 = 7;
+    pub const IS_SYMBOL: u8 = 8;
+    pub const SHARING_MODE_IS: u8 = 9;
+    pub const IS_NAMESPACE_OF: u8 = 10;
+}
+
+#[rustfmt::skip]
+pub(crate) const BOXED_METHODS: &[u32] = &[5431, 5445, 5446, 3990, 5447, 5452, 5453, 5456, 5457, 5458, 5460, 5461, 5466, 5467, 5876, 5877, 5878, 5879, 5880, 5881, 5882, 5883, 5887, 5888, 5889, 5890, 5891, 5892, 5893, 5894, 5897, 5898, 5899, 5900, 5902, 5903, 5904, 5905, 6030, 936, 4308, 6123, 6125, 6128, 6131, 6133, 6134, 4347, 4348, 4386, 4392, 6173, 4395, 4396, 4397, 4398, 4405, 6272, 4429, 6275, 6342, 6351, 6420, 6421, 6423, 6427, 6433, 6447, 6451, 6452, 6453, 6456, 6460, 6461, 6462, 6464, 6467, 6468, 6474, 6475, 6477, 6479, 6480, 6483, 6484, 6488, 6490, 6492, 6493, 6496, 5262, 6687, 6690, 6691, 6696, 6699];
+
 #[rustfmt::skip]
 macro_rules! runtime_operations {
     ($emit:ident) => { $emit! {
@@ -1328,6 +3831,7 @@ macro_rules! runtime_operations {
         650 => "RawNewArray",
     } };
 }
+pub(crate) use runtime_operations;
 
 macro_rules! operation_names {
     ($($id:literal => $name:literal,)*) => { [$($name),*] };

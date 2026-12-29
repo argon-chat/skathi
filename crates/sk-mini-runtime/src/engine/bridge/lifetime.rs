@@ -1,0 +1,341 @@
+use super::*;
+use redjs::capi::{JSObjectRef, JSValueRef};
+use std::ptr::null_mut;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, LazyLock, Mutex, Weak,
+};
+use std::time::Duration;
+
+type Pins = HashMap<V, usize>;
+// A worker may release a pin without ever touching the VM or its context slot.
+static PINS: LazyLock<Mutex<HashMap<usize, Pins>>> = LazyLock::new(Default::default);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSValueProtect(g: G, value: JSValueRef) {
+    let v = dec(value as u64);
+    if idx(v).is_some()
+        && let Some(pins) = PINS.lock().unwrap().get_mut(&(g as usize))
+    {
+        *pins.entry(v).or_default() += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSValueUnprotect(g: G, value: JSValueRef) {
+    let v = dec(value as u64);
+    if let Some(pins) = PINS.lock().unwrap().get_mut(&(g as usize))
+        && let Some(n) = pins.get_mut(&v)
+    {
+        *n -= 1;
+        if *n == 0 {
+            pins.remove(&v);
+        }
+    }
+}
+
+type Finalizer = unsafe extern "C" fn(usize);
+type DestroyMap = unsafe extern "C" fn(G, G);
+
+struct WeakMap {
+    values: HashMap<usize, V>,
+    data: G,
+    destroyed: DestroyMap,
+}
+
+#[derive(Default)]
+pub(super) struct WeakCallbacks {
+    collected: Vec<(usize, Finalizer)>,
+    destroyed: HashMap<usize, Box<WeakMap>>,
+}
+
+impl WeakCallbacks {
+    pub(super) fn is_empty(&self) -> bool {
+        self.collected.is_empty() && self.destroyed.is_empty()
+    }
+
+    pub(super) fn run(self) {
+        for (index, done) in self.collected {
+            // SAFETY: detach removes the trampoline registration exactly once.
+            unsafe { done(index) }
+        }
+        for (ptr, map) in self.destroyed {
+            // SAFETY: the box keeps the map and its callback data live through the call.
+            unsafe { (map.destroyed)(ptr as G, map.data) }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WeakState {
+    key: usize,
+    maps: HashMap<usize, Box<WeakMap>>,
+    weak: Vec<Weak<AtomicU64>>,
+    finalizers: Vec<(V, usize, Finalizer)>,
+    requested: bool,
+    full_requested: bool,
+    extra: u64,
+    stats: ffi::RjsGcStats,
+    observing: bool,
+}
+
+impl WeakState {
+    pub(super) fn attach(&mut self, g: G) {
+        self.key = g as usize;
+        PINS.lock().unwrap().insert(self.key, Pins::new());
+        self.observing = true;
+        self.stats.ram_size = physical_memory();
+    }
+
+    fn expire(&mut self, alive: impl Fn(V) -> bool, pending: &mut WeakCallbacks) {
+        self.weak.retain(|entry| {
+            let Some(handle) = entry.upgrade() else {
+                return false;
+            };
+            if alive(dec(handle.load(Ordering::Acquire))) {
+                return true;
+            }
+            handle.store(0, Ordering::Release);
+            false
+        });
+        self.finalizers.retain(|&(v, index, done)| {
+            if alive(v) {
+                return true;
+            }
+            pending.collected.push((index, done));
+            false
+        });
+    }
+
+    pub(super) fn sweep(&mut self, marked: &[bool], full: bool, pending: &mut WeakCallbacks) {
+        self.expire(|v| live(v, marked), pending);
+        for map in self.maps.values_mut() {
+            map.values.retain(|_, v| live(*v, marked));
+        }
+        if full {
+            self.full_requested = false;
+        }
+        self.requested = self.full_requested;
+        self.extra = 0;
+    }
+
+    pub(super) fn clear(&mut self, pending: &mut WeakCallbacks) {
+        PINS.lock().unwrap().remove(&self.key);
+        self.expire(|_| false, pending);
+        pending.destroyed = std::mem::take(&mut self.maps);
+    }
+}
+
+impl Vm {
+    pub(in crate::engine) fn gc_requested(&self) -> bool {
+        self.bridge.weak.requested
+    }
+    pub(in crate::engine) fn full_requested(&self) -> bool {
+        self.bridge.weak.full_requested
+    }
+    pub(in crate::engine) fn record_gc(&mut self, full: bool, elapsed: Duration) {
+        let w = &mut self.bridge.weak;
+        if !w.observing {
+            return;
+        }
+        let stats = &mut w.stats;
+        stats.last_ms = elapsed.as_secs_f64() * 1000.;
+        if full {
+            stats.full_collections += 1;
+            stats.full_ms += stats.last_ms;
+        } else {
+            stats.eden_collections += 1;
+            stats.eden_ms += stats.last_ms;
+        }
+    }
+    pub(in crate::engine) fn trace_pins(&mut self, todo: &mut Vec<V>) {
+        let w = &mut self.bridge.weak;
+        if let Some(pins) = PINS.lock().unwrap().get(&w.key) {
+            todo.extend(pins.keys().copied().filter(|v| live_cell(*v, &self.heap)));
+        }
+    }
+}
+
+fn live_cell(v: V, heap: &[Option<Cell>]) -> bool {
+    idx(v).is_some_and(|i| heap.get(i).is_some_and(Option::is_some))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_on_collect(g: G, object: u64, index: usize, done: Finalizer) {
+    unsafe { vm(g) }
+        .bridge
+        .weak
+        .finalizers
+        .push((dec(object), index, done));
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSContextGetGroup(g: G) -> G {
+    g
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakCreate(group: G, object: JSObjectRef) -> G {
+    let handle = Arc::new(AtomicU64::new(object as u64));
+    unsafe { vm(group) }
+        .bridge
+        .weak
+        .weak
+        .push(Arc::downgrade(&handle));
+    Arc::into_raw(handle) as G
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakGetObject(weak: G) -> JSObjectRef {
+    // SAFETY: JSWeakRelease ends the lifetime of this weak handle.
+    unsafe { weak.cast::<AtomicU64>().as_ref() }
+        .map_or(null_mut(), |h| h.load(Ordering::Acquire) as JSObjectRef)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakRelease(_group: G, weak: G) {
+    if !weak.is_null() {
+        // SAFETY: this releases the reference from JSWeakCreate.
+        unsafe { Arc::decrement_strong_count(weak.cast::<AtomicU64>()) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakObjectMapCreate(g: G, data: G, destroyed: DestroyMap) -> G {
+    let mut map = Box::new(WeakMap {
+        values: Default::default(),
+        data,
+        destroyed,
+    });
+    let key = std::ptr::from_mut(&mut *map).cast::<c_void>();
+    unsafe { vm(g) }.bridge.weak.maps.insert(key as usize, map);
+    key
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_global_weak_object_map(g: G, data: G, destroyed: DestroyMap) -> G {
+    unsafe { JSWeakObjectMapCreate(g, data, destroyed) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakObjectMapSet(g: G, map: G, key: G, object: JSObjectRef) {
+    if let Some(map) = unsafe { vm(g) }.bridge.weak.maps.get_mut(&(map as usize)) {
+        map.values.insert(key as usize, dec(object as u64));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakObjectMapGet(g: G, map: G, key: G) -> JSObjectRef {
+    unsafe { vm(g) }
+        .bridge
+        .weak
+        .maps
+        .get(&(map as usize))
+        .and_then(|map| map.values.get(&(key as usize)))
+        .map_or(null_mut(), |&v| enc(v) as JSObjectRef)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSWeakObjectMapRemove(g: G, map: G, key: G) {
+    if let Some(map) = unsafe { vm(g) }.bridge.weak.maps.get_mut(&(map as usize)) {
+        map.values.remove(&(key as usize));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_gc(g: G, mode: i32) {
+    let m = unsafe { vm(g) };
+    // The FFI caller can still hold unregistered handles until the next safepoint.
+    m.bridge.weak.requested = true;
+    m.bridge.weak.full_requested |= mode != 1;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_gc_timers_due_s(g: G) -> f64 {
+    if unsafe { vm(g) }.bridge.weak.requested {
+        0.0
+    } else {
+        -1.0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_marked_by_last_collection(g: G, v: u64) -> i32 {
+    i32::from(unsafe { vm(g) }.gc.was_marked(dec(v)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_report_extra_memory(g: G, bytes: u64) {
+    let m = vm(g);
+    m.gc.charge(bytes as usize);
+    let weak = &mut m.bridge.weak;
+    weak.extra = weak.extra.saturating_add(bytes);
+}
+
+fn usage(m: &Vm) -> ffi::RjsHeapUsage {
+    let w = &m.bridge.weak;
+    let count = (m.heap.len() - m.free.len()) as u64;
+    let cell = std::mem::size_of::<Option<Cell>>() as u64;
+    let buffers = m.bridge.buffers.byte_usage();
+    let extra = w.extra.saturating_add(buffers);
+    ffi::RjsHeapUsage {
+        size: (count * cell).saturating_add(extra),
+        capacity: (m.heap.capacity() as u64 * cell).saturating_add(extra),
+        extra_memory: extra,
+        array_buffers: buffers,
+        object_count: count,
+        protected_object_count: PINS
+            .lock()
+            .unwrap()
+            .get(&w.key)
+            .map_or(0, |p| p.len() as u64),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_heap_stats(g: G, out: *mut ffi::RjsHeapStats) {
+    if let Some(out) = unsafe { out.as_mut() } {
+        let u = usage(unsafe { vm(g) });
+        *out = ffi::RjsHeapStats {
+            heap_size: u.size,
+            heap_capacity: u.capacity,
+            extra_memory: u.extra_memory,
+            object_count: u.object_count,
+            protected_object_count: u.protected_object_count,
+            global_object_count: 1,
+        };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_heap_usage(g: G, out: *mut ffi::RjsHeapUsage) {
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = usage(unsafe { vm(g) });
+    }
+}
+
+fn physical_memory() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(kib: *mut u64) -> i32;
+    }
+    let mut kib = 0;
+    // SAFETY: Windows writes one u64 to our output parameter.
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0 {
+        kib.saturating_mul(1024)
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_gc_observe(g: G, on: i32) {
+    unsafe { vm(g) }.bridge.weak.observing = on != 0;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_gc_stats(g: G, out: *mut ffi::RjsGcStats) {
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = unsafe { vm(g) }.bridge.weak.stats;
+    }
+}

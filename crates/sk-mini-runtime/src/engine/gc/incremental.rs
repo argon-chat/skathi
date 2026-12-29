@@ -15,11 +15,29 @@ impl Vm {
     fn scan_range(&self, cycle: &mut MarkCycle, i: usize, start: usize) {
         let next = start + 128;
         let more = match &self.heap[i] {
+            Some(Cell::Aot(cell)) => {
+                if start == 0 {
+                    self.header(i, &mut cycle.work);
+                }
+                let edges = cell.references();
+                // Inline array pops may shorten the visible prefix between slices.
+                self.native_cells.trace(
+                    &edges[start.min(edges.len())..edges.len().min(next)],
+                    &mut cycle.work,
+                );
+                next < edges.len()
+            }
             Some(Cell::List(xs)) => {
+                if start == 0 {
+                    self.header(i, &mut cycle.work);
+                }
                 cycle.work.extend(&xs[start..xs.len().min(next)]);
                 next < xs.len()
             }
             Some(Cell::Map(entries)) => {
+                if start == 0 {
+                    self.header(i, &mut cycle.work);
+                }
                 for &(k, v) in &entries[start..entries.len().min(next)] {
                     cycle.work.extend([k, v]);
                 }
@@ -90,6 +108,9 @@ impl Vm {
                 budget = budget.saturating_sub(if stress { 1 } else { 1 + edges / 8 });
             }
         }
+        if !self.gc.weak_collections.is_empty() {
+            self.mark_weak_values(&mut cycle.marks, &mut cycle.work);
+        }
         if self.gc.verify {
             self.roots(&mut cycle.work);
             let mut reference = vec![false; self.heap.len()];
@@ -106,8 +127,9 @@ impl Vm {
         self.gc.marking = false;
         self.gc.incremental += 1;
         let marks = std::mem::replace(&mut cycle.marks, std::mem::take(&mut self.gc.marked));
+        let previous = cycle.elapsed;
         self.gc.cycle = cycle;
         self.sweep(marks, true);
-        self.pause(start.elapsed(), true);
+        self.timing(start.elapsed(), true, previous);
     }
 }
