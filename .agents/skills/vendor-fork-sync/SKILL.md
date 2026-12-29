@@ -1,6 +1,6 @@
 ---
 name: vendor-fork-sync
-description: Update Skathi's forked dependencies from upstream — skathi-taffy from DioxusLabs/taffy, and the JavaScriptCore (Bun WebKit) build behind redjs and sk-aot. Use when asked to bump taffy, or bump JSC/WebKit.
+description: Update Skathi's taffy fork or its JavaScriptCore (Bun WebKit) and sk-aot pins, including the mini runtime ABI and compatibility checks.
 ---
 
 # Sync the vendor forks
@@ -40,3 +40,49 @@ Skathi's root `Cargo.toml` pins taffy for gpui and patches it by path.
    `gh workflow run sk-aot.yml -R argon-chat/skathi --ref <branch>`.
 6. Worker/worklet AOT images that "cannot be placed beside the app's image" point at a placement bug;
    a fresh `SK_AOT_CACHE_DIR` per launch reproduces those.
+
+### Mini runtime on Windows x64
+
+Mini runs the same native images without linking JSC. Treat the image ABI as part of each
+engine or frontend bump, even when the image version stays the same.
+
+1. Match `packages/cli/aot/toolchain.lock.json` to the Bun frontend, redjs engine pin, archive
+   hashes and the new builtin table. Check `BUN_WEBKIT_DIR` before using an override. Run
+   `bun tools/sk-aot/setup.ts` from the SDK, then `cargo build --release --target x86_64-pc-windows-msvc`
+   from `tools/sk-aot`. Resolve pin, receipt or schema mismatches at their source.
+2. From the SDK run `bun scripts/aot/mini-abi.ts`. Review the generated diff in
+   `crates/sk-mini-runtime/src/aot/abi.rs`. Change the generator and Rust references together.
+   The frontend's `aot_builtin_table.json` supplies builtin IDs. WebKit's builtin names can
+   have different IDs. Check the runtime operation order, reserved traps, thunk, pointer slots,
+   raw front ends and throwing signatures against the pinned headers.
+3. Compare changed declarations and layouts against the corresponding WebKit revision.
+   Check the x64 calling convention, result registers, instance offsets, cell headers,
+   compressed fields, stack maps and suspended frames. Update `aot.rs`, `aot/layout.rs`,
+   `aot/cell.rs` and the affected entry handlers as needed. Verify GC ownership across callbacks.
+   Bind new classes with `#[skathi_macros::aot_class(...)]` or the host's redjs `ClassSpec`.
+4. Run these checks in PowerShell from the SDK. The compiler-dependent tests are ignored
+   by a plain cargo test. The table test catches missing entries, while compiled fixtures
+   exercise the calling convention and results.
+
+   ```powershell
+   bun scripts/aot/mini-abi.ts --check
+   $env:SK_AOT_COMPILER = (Resolve-Path tools/sk-aot/target/x86_64-pc-windows-msvc/release/sk-aot.exe).Path
+   $env:SK_GC_STRESS = '1'
+   cargo test --target x86_64-pc-windows-msvc -p sk-mini-runtime --features mini --lib -- --include-ignored
+   cargo test --target x86_64-pc-windows-msvc -p sk-app --no-default-features --features mini,audio,storages --lib -- --include-ignored
+   cargo build --target x86_64-pc-windows-msvc -p sk-app --no-default-features --features mini,audio,storages
+   $env:SK_MINI_HOST = (Resolve-Path target/x86_64-pc-windows-msvc/debug/sk-app.exe).Path
+   $env:SK_TEST_ARTIFACTS_READY = '1'
+   bun test packages/test/specs/mini-starters.spec.ts
+   bun test packages/test/specs/mini-devtools.spec.ts packages/test/specs/mini-scripts.spec.ts
+   ```
+
+   `SK_TEST_ARTIFACTS_READY` preserves other runs' scratch directories in `.sk-test-artifacts`.
+   The script test needs the matching `skimage.dll` beside the workload or in the SDK release output.
+
+5. Recompile app, worker and audio worklet images with the matching compiler. Check a worker
+   message round trip and rendered audio samples. Compare `invariant` and `full` dates and
+   numbers in separate processes because ICU chooses its data once. Inspect the host link map
+   for JavaScriptCore objects and verify that the mini payload contains no source or bytecode.
+   Report gaps in behavior separately from registered entries. Never fill a new slot with
+   a placeholder to make the count pass.

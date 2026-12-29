@@ -56,6 +56,7 @@ import { TEMPLATE_NAME } from "./image-sections";
 import { MACHO_TEMPLATE_NAME } from "./image-macho";
 import { PAYLOAD_NAME } from "./stamp";
 import { protocolMismatch } from "./protocol";
+import { SKBANK_FORMAT } from "./skbank";
 
 export { protocolMismatch };
 
@@ -155,7 +156,7 @@ export interface HostAot extends CompilerInfo {
 export interface ResolvedHost {
   exe: string;
   info: HostInfo;
-  source: "--workload" | "SK_HOST" | "repo" | "cache";
+  source: "--workload" | "SK_HOST" | "SK_MINI_HOST" | "repo" | "cache";
   unverified?: string;
 }
 
@@ -357,10 +358,44 @@ function versionMismatch(exe: string, info: HostInfo, allowMismatch: boolean): s
 export function resolveEmbedderHost(path: string, allowMismatch = false, edition: Edition = DESKTOP): ResolvedHost {
   const exe = resolve(path);
   const info = hostInfo(exe);
+  if (info.variant === "mini") throw new HostError(`${exe} is a mini workload. Build an executable with --mini.`);
   if (info.mode !== "prod") throw new HostError(`${exe} must be built with the Skathi prod feature`);
   const mismatch = editionMismatch(exe, info, edition) ?? versionMismatch(exe, info, allowMismatch);
   if (mismatch) throw new HostError(mismatch);
   return { exe, info, source: "--workload" };
+}
+
+/** Mini is an opt-in local workload. A standard release or cache entry must never substitute for it. */
+export function resolveMiniHost(named?: string, allowMismatch = false): ResolvedHost {
+  const override = named ?? process.env.SK_MINI_HOST;
+  const exe =
+    override !== undefined ? resolve(override) : REPO_ROOT && repoHostExe(REPO_ROOT, hostsFor("windows"), "compact");
+  if (!exe || !statSync(exe, { throwIfNoEntry: false })?.isFile()) {
+    throw new HostError(
+      `No Windows x64 mini workload found${exe ? " at " + exe : ""}. Pass --workload <exe> or set SK_MINI_HOST.`,
+    );
+  }
+  const pe = readPe(exe);
+  if (!pe.is64 || pe.machine !== 0x8664) throw new HostError(`${exe} must be a Windows x64 mini workload.`);
+  const info = hostInfo(exe);
+  if (
+    info.mode !== "prod" ||
+    info.variant !== "mini" ||
+    !Array.isArray(info.features) ||
+    !info.features.includes("no-jsc") ||
+    !info.features.includes("native-aot") ||
+    !info.aot ||
+    typeof info.devtools !== "boolean" ||
+    info.devtools === info.features.includes("no-devtools") ||
+    info.payloadFormat !== SKBANK_FORMAT
+  ) {
+    throw new HostError(
+      `${exe} does not meet the --mini requirements. Use a prod mini workload with native-aot, no-jsc and SkBank v${SKBANK_FORMAT}.`,
+    );
+  }
+  const mismatch = editionMismatch(exe, info, DESKTOP) ?? versionMismatch(exe, info, allowMismatch);
+  if (mismatch) throw new HostError(mismatch);
+  return { exe, info, source: named !== undefined ? "--workload" : override !== undefined ? "SK_MINI_HOST" : "repo" };
 }
 
 function newestHostSource(): number {

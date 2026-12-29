@@ -113,6 +113,21 @@ describe("checkHost", () => {
     expect(meta(true).publishDevtools).toBe(true);
   });
 
+  test("mini allows DevTools in debug and requires explicit opt-in for a published image", () => {
+    const meta = (mode: "debug" | "release", publishDevtools: boolean, devtools = true) => {
+      const host: ResolvedHost = {
+        exe: "sk-app.exe",
+        source: "--workload",
+        info: { ...info, variant: "mini", devtools, features: ["native-aot", "no-jsc"] },
+      };
+      return JSON.parse(appMeta(loadAppConfig(app({ publishDevtools })), "mini", host, 0, [], mode));
+    };
+    expect(meta("debug", false).publishDevtools).toBe(true);
+    expect(meta("debug", false, false).publishDevtools).toBe(false);
+    expect(meta("release", false).publishDevtools).toBe(false);
+    expect(meta("release", true).publishDevtools).toBe(true);
+  });
+
   test("a host with the whole engine passes", () => {
     expect(checkHost("current.exe", info, "standard", false)).toBeNull();
     expect(checkHost("current.exe", info, null, false)).toBeNull();

@@ -46,6 +46,7 @@ import {
   aotPlatformProblem,
   buildNative,
   buildScriptImages,
+  checkMiniImage,
   compileKernels,
   hostAot,
   kernel32Target,
@@ -60,6 +61,7 @@ import { windowsSigningHook, type AzureSigningOptions, type WindowsSigningOption
 import { appSidecars, copyAppLibraries } from "./ffi-libs";
 import {
   ConfigError,
+  DESKTOP,
   loadAppConfig,
   NO_JIT_DEVTOOLS_VARIANT,
   NO_JIT_VARIANT,
@@ -82,7 +84,9 @@ import {
   imageTemplatePath,
   installCommand,
   PKG_DIR,
+  REPO_RELEASE_EXE,
   resolveEmbedderHost,
+  resolveMiniHost,
   type ResolvedHost,
   workloadCpu,
 } from "./host";
@@ -149,6 +153,8 @@ export interface BuildOptions {
   aotInputs?: boolean;
   /** Compile the app to a native image (over sk.config.json "aot"). */
   aot?: boolean | undefined;
+  /** Embed the same AOT image without app.prod.js in a Windows x64 mini workload. */
+  mini?: boolean;
   /** The sk-aot to use instead of the checkout's or the release's. */
   aotCompiler?: string | undefined;
   /** The redslangc that compiles the app's effect shaders instead of the pinned release. */
@@ -319,6 +325,10 @@ function stampedPayload(inputs: SkpkInput[], host: ResolvedHost) {
     : (skew: number) => writeSkpk(inputs, { skew });
 }
 
+function miniDevtools(config: AppConfig, host: ResolvedHost | null, mode: BuildOptions["mode"]): boolean {
+  return host?.info.variant === "mini" && host.info.devtools && (mode !== "release" || config.publishDevtools);
+}
+
 /** The META entry. No timestamps — two builds of one tree are byte-identical. */
 export function appMeta(
   config: AppConfig,
@@ -326,6 +336,7 @@ export function appMeta(
   host: ResolvedHost | null,
   assetCount: number,
   packs: BuiltPack[] = [],
+  mode?: BuildOptions["mode"],
 ): string {
   const entry = relative(config.appRoot, config.entry).split(sep).join("/");
   return JSON.stringify({
@@ -337,6 +348,7 @@ export function appMeta(
     host: { version: host?.info.skathi ?? CLI_VERSION, variant },
     runtime: runtimeStamp(),
     ...(host?.info.features.includes("no-jit") && { publishDevtools: config.publishDevtools }),
+    ...(variant === "mini" && { publishDevtools: miniDevtools(config, host, mode) }),
     entry,
     assets: assetCount,
     launch: config.launch,
@@ -420,6 +432,13 @@ function writeSidecars(dir: string, { packs, icu, containers }: Sidecars) {
 
 function readTemplate(host: ResolvedHost, platform: Platform): Uint8Array {
   const path = imageTemplatePath(host, platform);
+  if (!existsSync(path) && host.info.variant === "mini") {
+    const template = REPO_RELEASE_EXE && imageTemplatePath({ exe: REPO_RELEASE_EXE }, platform);
+    if (template && existsSync(template)) return new Uint8Array(readFileSync(template));
+    throw new HostError(
+      `Worker and AudioWorklet images require ${basename(path)}. Copy the empty container from a Windows x64 AOT workload beside ${host.exe}.`,
+    );
+  }
   if (!existsSync(path)) {
     throw new HostError(
       `the workload has no ${basename(path)} beside ${host.exe}: the empty container a native image is written into — ` +
@@ -692,9 +711,19 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     windowsSigningHook(platform, config.windows.sign, signingOptions);
   requireAppDependencies(config.appRoot, dirname(config.entry));
   const warnings = [...config.warnings];
-  const aot = options.aot ?? config.aot;
-  let variant: Variant =
-    options.variant === undefined ? modeVariant(config, options.mode, aot) : parseVariant(options.variant, "--variant");
+  const mini = options.mini === true;
+  if (mini) {
+    if (platform !== "windows" || process.platform !== "win32" || process.arch !== "x64" || config.edition !== DESKTOP)
+      throw new ConfigError("--mini requires a Windows x64 desktop build on Windows x64.");
+    if (options.aot === false || options.payloadOnly || options.variant !== undefined)
+      throw new ConfigError("--mini requires an embedded AOT image. Omit --no-aot, --payload-only and --variant.");
+  }
+  const aot = mini || (options.aot ?? config.aot);
+  let variant: Variant = mini
+    ? "mini"
+    : options.variant === undefined
+      ? modeVariant(config, options.mode, aot)
+      : parseVariant(options.variant, "--variant");
   if (noJitVariant(variant) && !aot) {
     throw new ConfigError(
       `the ${variant} workload has no JIT and runs only native images — build with --aot (or "aot": true in sk.config.json)`,
@@ -711,7 +740,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         "--aot --payload-only needs --workload <exe> to compile against your embedder's native AOT loader",
       );
   }
-  const singleFile = config.publishSingleFile && options.mode === "release" && !options.payloadOnly;
+  const singleFile = mini || (config.publishSingleFile && options.mode === "release" && !options.payloadOnly);
   if (singleFile && platform === "macos") {
     throw new ConfigError(
       '"publishSingleFile": true has no macOS form. Distribute the .app bundle, which contains its resources and native image libraries. Remove this option for --platform macos.',
@@ -723,20 +752,21 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
 
   // The host first: a missing or mismatched host should fail before a bundle is spent on it.
   if (!options.payloadOnly || options.host) progress.step("workload");
-  const host =
-    aot && options.payloadOnly && options.host
-      ? resolveEmbedderHost(options.host, options.allowHostMismatch, config.edition)
-      : options.payloadOnly && !options.host
-        ? null
-        : await resolveOrFetchHost({
-            host: options.host,
-            variant,
-            allowMismatch: options.allowHostMismatch,
-            platform,
-            edition: config.edition,
-            log,
-            onBytes: (done, total) => progress.bytes(done, total),
-          });
+  let host: ResolvedHost | null;
+  if (mini) host = resolveMiniHost(options.host, options.allowHostMismatch);
+  else if (aot && options.payloadOnly && options.host)
+    host = resolveEmbedderHost(options.host, options.allowHostMismatch, config.edition);
+  else if (options.payloadOnly && !options.host) host = null;
+  else
+    host = await resolveOrFetchHost({
+      host: options.host,
+      variant,
+      allowMismatch: options.allowHostMismatch,
+      platform,
+      edition: config.edition,
+      log,
+      onBytes: (done, total) => progress.bytes(done, total),
+    });
   if (host) {
     if (options.payloadOnly) variant = host.info.variant;
     progress.detail(`${host.info.variant} · Skathi ${host.info.skathi} ${host.info.profile} · ${host.source}`);
@@ -750,6 +780,11 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const format = payloadFormat(host);
   const hostNative = aot && host ? hostAot(host) : null;
   const noJit = host?.info.features.includes("no-jit") ?? false;
+  if (mini && options.mode === "release" && config.publishDevtools && !host?.info.devtools) {
+    throw new HostError(
+      'This mini workload has no DevTools. Use a mini workload with DevTools or set "publishDevtools": false.',
+    );
+  }
   if (noJit && config.publishDevtools && !host?.info.devtools) {
     throw new HostError('this no-JIT host has no devtools — use a devtools workload or set "publishDevtools": false');
   }
@@ -793,6 +828,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
     ...(options.mode === "debug" ? ["--no-minify"] : []),
+    ...(miniDevtools(config, host, options.mode) ? ["--define=__VUE_PROD_DEVTOOLS__=true"] : []),
     `--source-map=${sourceMap}`,
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
     ...(cpu ? [`--host-cpu=${JSON.stringify(cpu)}`] : []),
@@ -828,6 +864,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     else progress.info(text);
   }
   const script = readFileSync(jsOut);
+  const scripts = readBuilderScripts(scriptsJson);
   const windowJson = readFileSync(join(work, "window.json"));
   const styles: BuildStyles | undefined = existsSync(stylesJson)
     ? JSON.parse(readFileSync(stylesJson, "utf8"))
@@ -835,7 +872,15 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const msBundle = performance.now() - tb;
   if (aot) {
     const color = options.color ?? false;
-    await aotCheck(options.target, options.configPath, progress, color, host?.info.stdModules, options.shaderCompiler);
+    await aotCheck(
+      options.target,
+      options.configPath,
+      progress,
+      color,
+      host?.info.stdModules,
+      options.shaderCompiler,
+      mini,
+    );
   } else {
     const allow = parseCheckConfig(config.raw.check).allow;
     const framework = frameworkBuildLines({ appRoot: config.appRoot, entry: config.entry, styles, allow });
@@ -872,6 +917,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   const keepAsset = signingFileFilter(signingFiles);
   if (keepAsset) collected.files = collected.files.filter((asset) => keepAsset(asset.path));
+  if (mini && scripts.length) {
+    const keys = new Set(scripts.map((s) => s.key));
+    collected.files = collected.files.filter((file) => !keys.has(file.key));
+  }
   collected.files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   collected.totalBytes = collected.files.reduce((n, f) => n + f.size, 0);
   const msAssets = performance.now() - ta;
@@ -898,10 +947,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     {
       name: NAMES.META,
       kind: KIND.META,
-      data: enc.encode(appMeta(config, variant, host, collected.files.length, packs)),
+      data: enc.encode(appMeta(config, variant, host, collected.files.length, packs, options.mode)),
     },
     { name: NAMES.WINDOW, kind: KIND.WINDOW, data: windowJson },
-    { name: NAMES.SCRIPT, kind: KIND.SCRIPT, data: script },
+    ...(mini ? [] : [{ name: NAMES.SCRIPT, kind: KIND.SCRIPT, data: script }]),
     ...split.own.map((f) => ({ name: f.key, kind: KIND.ASSET, data: new Uint8Array(readFileSync(f.path)) })),
     ...(effects?.inputs ?? []),
     ...shaderInputs(shadersJson),
@@ -961,7 +1010,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       source: script,
       kernels,
       aot: hostNative,
-      compilerPath: options.aotCompiler,
+      compilerPath: options.aotCompiler ?? (mini ? (process.env.SK_AOT_COMPILER ?? process.env.SK_AOT_EXE) : undefined),
       work: join(work, "aot"),
       removed: removedFeatures(host?.info.features ?? []),
       workload: host?.info.variant ?? variant,
@@ -977,8 +1026,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       const container = appendImageSections(readTemplate(host!, platform), native.image, APP_SECTIONS, kernels);
       containers.set(appContainer, withUnwindTable(container, [APP_SECTIONS]));
     }
-    const scripts = readBuilderScripts(scriptsJson);
-    if (scripts.length && singleFile) {
+    if (scripts.length && singleFile && !mini) {
       progress.info(
         `the app's ${scripts.length} worker and worklet script(s) run from their JavaScript: ` +
           `"publishSingleFile" builds compile only the app into an image`,
@@ -1037,6 +1085,16 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     }
   }
   writeSidecars(work, sidecars);
+  if (mini) {
+    if (!host || !native) throw new HostError("--mini requires a workload and a native AOT image.");
+    progress.step("verify mini image");
+    const warning = checkMiniImage(
+      host.exe,
+      native.manifestPath,
+      scriptImages && { manifest: scriptImages.manifestPath, directory: work },
+    );
+    if (warning) warnings.push(warning);
+  }
   // The host refuses an unsigned image library; an embedder who bundles it signs it again.
   if (options.payloadOnly && platform === "macos" && process.platform === "darwin") {
     const codesign = Bun.which("codesign");
@@ -1123,7 +1181,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     arch: process.arch,
     engine: native ? ("aot" as const) : ("jit" as const),
   };
-  const workers = readBuilderScripts(scriptsJson).flatMap(({ kind, key }) => {
+  const workers = scripts.flatMap(({ kind, key }) => {
     const asset = kind === "worklet" ? undefined : known.get(key);
     return asset ? [{ key, script: new Uint8Array(readFileSync(asset.path)) }] : [];
   });
@@ -1243,7 +1301,7 @@ export function summary(r: BuildResult, color = false): string {
   lines.push(
     row(
       "bundle",
-      `${kib(r.bundleBytes)} script, ${r.assets.length} asset(s) ${kib(r.assets.reduce((n, a) => n + a.size, 0))}`,
+      `${kib(r.bundleBytes)} ${r.variant === "mini" ? "AOT input" : "script"}, ${r.assets.length} asset(s) ${kib(r.assets.reduce((n, a) => n + a.size, 0))}`,
     ),
     row("payload", `${kib(r.payloadBytes)} ${p.dim(r.skpk)}`),
   );

@@ -66,7 +66,7 @@ export function hostsFor(platform: Platform, arch: string = process.arch): Platf
 }
 
 /** Where cargo puts the checkout's host: under CARGO_TARGET_DIR when that is set, as cargo does. */
-export function repoHostExe(repoRoot: string, hosts: PlatformHosts, profile: "release" | "debug"): string {
+export function repoHostExe(repoRoot: string, hosts: PlatformHosts, profile: "release" | "debug" | "compact"): string {
   const target = process.env.CARGO_TARGET_DIR
     ? resolve(repoRoot, process.env.CARGO_TARGET_DIR)
     : join(repoRoot, "target");

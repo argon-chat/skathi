@@ -126,7 +126,9 @@ export function loadPayload(path: string): LoadedPayload {
       format: isSkBank(found.bytes) ? SKBANK_FORMAT : readHeader(found.bytes).format,
       bytes: found.bytes.length,
       entries: payload.entries.length,
-      aot: payload.entries.some((e) => e.kind === KIND.NATIVE_IMAGE),
+      aot:
+        !!payload.find(KIND.NATIVE_MANIFEST, NAMES.NATIVE_MANIFEST) ||
+        payload.entries.some((e) => e.kind === KIND.NATIVE_IMAGE),
       meta: meta as PayloadMeta,
     },
   };

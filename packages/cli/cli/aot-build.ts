@@ -1,5 +1,5 @@
 // `sk build --aot`: the app's production bundle compiled to a native image. Its manifest travels in the payload
-// beside app.prod.js (which stays: the host checks the image against it, and stacks name it); the image goes into a
+// beside app.prod.js (omitted for --mini, where the workload checks the image before stamping); the image goes into a
 // container beside the exe, or into the exe's own sections (image-sections.ts).
 //
 //   sk check (errors refuse the build) -> sk-aot matching the host (--aot-compiler, the checkout's
@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   AotError,
   compileNative,
@@ -24,7 +24,7 @@ import {
   type ScriptImage,
 } from "../aot/native";
 import { scriptContainerName } from "./image-sections";
-import type { CompilerInfo } from "../aot/pin";
+import { loadPin, pinnedCompilerInfo, type CompilerInfo } from "../aot/pin";
 import { CLOSED_PRELUDES_TRANSFORM, TRANSFORM } from "../aot/transform";
 import { diagnosticLine } from "../check/finding";
 import { exitCode, formatPretty, runCheck, type CheckReport } from "../check/index";
@@ -85,6 +85,14 @@ export function hostAot(host: ResolvedHost): HostAot {
     throw new HostError(`${host.exe} reports different JavaScriptCore pins in jscPin and its native AOT identity`);
   }
   const scripts = aot.preludeScripts;
+  if (host.info.variant === "mini") {
+    const mismatch = compilerMismatch(aot, pinnedCompilerInfo(loadPin(), "x86_64-windows"));
+    if (mismatch || !scripts) {
+      throw new HostError(
+        `${host.exe} ${mismatch ?? "does not provide AOT preludes"}. Use a mini workload matching this SDK.`,
+      );
+    }
+  }
   if (
     scripts !== undefined &&
     (!Array.isArray(scripts) ||
@@ -94,6 +102,26 @@ export function hostAot(host: ResolvedHost): HostAot {
   )
     throw new HostError(`${host.exe} reports invalid AOT prelude scripts or a mismatched preludeSha256`);
   return aot;
+}
+
+export function checkMiniImage(
+  exe: string,
+  manifest: string,
+  scripts?: { manifest: string; directory: string } | null,
+): string {
+  const image = join(dirname(manifest), "app.image");
+  const args = ["--sk-check-image", image, manifest];
+  if (scripts) args.push(scripts.manifest, scripts.directory);
+  const checked = spawnSync(exe, args, {
+    windowsHide: true,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (checked.error || checked.status !== 0) {
+    const reason = checked.stderr?.trim() || checked.error?.message || checked.signal || `exit ${checked.status}`;
+    throw new HostError(`The mini workload could not validate the AOT image. No executable was written.\n${reason}`);
+  }
+  return checked.stdout.trim();
 }
 
 export interface CompilerChoice {
@@ -150,8 +178,16 @@ export async function aotCheck(
   color: boolean,
   stdModules?: readonly string[],
   shaderCompiler?: string,
+  mini = false,
 ): Promise<CheckReport> {
   const report = await runCheck({ target, configPath, toolVersion: CLI_VERSION, progress, stdModules, shaderCompiler });
+  if (mini) {
+    for (const diagnostic of report.diagnostics) {
+      if (diagnostic.code === "SK2011")
+        diagnostic.message =
+          "The mini host only runs bundled script images. Use a static new URL with import.meta.url or a ?worker or ?worklet import.";
+    }
+  }
   const code = exitCode(report, false);
   if (code !== 0) {
     throw new ConfigError(
