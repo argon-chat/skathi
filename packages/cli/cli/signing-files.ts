@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { resolve } from "node:path";
+import { excludeFiles } from "./assets";
 import type { AppConfig } from "./config";
 import type { WindowsSigningOptions } from "./windows-signing";
 
@@ -21,15 +22,8 @@ export function signingKeyPaths(app: Pick<AppConfig, "windows" | "raw">, options
   return [...new Set(files.filter((file): file is string => !!file).map((file) => resolve(file)))];
 }
 
-/** Check both the configured path and filesystem identity so links cannot become payload assets. */
 export function signingFileFilter(paths: readonly string[]) {
-  if (!paths.length) return undefined;
-  const keys = paths.map((path) => ({ path, stat: statSync(path, { bigint: true, throwIfNoEntry: false }) }));
-  return (path: string) => {
-    if (keys.some((key) => relative(key.path, path) === "")) return false;
-    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return !stat?.ino || !keys.some((key) => key.stat?.ino === stat.ino && key.stat.dev === stat.dev);
-  };
+  return paths.length ? excludeFiles(paths) : undefined;
 }
 
 export function signingSourceGuard(paths: readonly string[]) {

@@ -55,7 +55,7 @@ import {
   type ScriptImages,
   type ScriptSource,
 } from "./aot-build";
-import { collectAssets, type AssetFile } from "./assets";
+import { collectAssets, excludeFiles, type AssetFile } from "./assets";
 import { signingFileFilter, signingKeyPaths } from "./signing-files";
 import { windowsSigningHook, type AzureSigningOptions, type WindowsSigningOptions } from "./windows-signing";
 import { appSidecars, copyAppLibraries } from "./ffi-libs";
@@ -919,7 +919,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   if (keepAsset) collected.files = collected.files.filter((asset) => keepAsset(asset.path));
   if (mini && scripts.length) {
     const keys = new Set(scripts.map((s) => s.key));
-    collected.files = collected.files.filter((file) => !keys.has(file.key));
+    const keepAssetFile = excludeFiles(scripts.map((s) => s.source));
+    collected.files = collected.files.filter((file) => !keys.has(file.key) && keepAssetFile(file.path));
   }
   collected.files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   collected.totalBytes = collected.files.reduce((n, f) => n + f.size, 0);

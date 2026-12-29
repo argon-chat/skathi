@@ -180,21 +180,24 @@ export async function aotCheck(
   shaderCompiler?: string,
   mini = false,
 ): Promise<CheckReport> {
-  const report = await runCheck({ target, configPath, toolVersion: CLI_VERSION, progress, stdModules, shaderCompiler });
-  if (mini) {
-    for (const diagnostic of report.diagnostics) {
-      if (diagnostic.code === "SK2011")
-        diagnostic.message =
-          "The mini host only runs bundled script images. Use a static new URL with import.meta.url or a ?worker or ?worklet import.";
-    }
-  }
+  const report = await runCheck({
+    target,
+    configPath,
+    toolVersion: CLI_VERSION,
+    progress,
+    stdModules,
+    shaderCompiler,
+    mini,
+  });
   const code = exitCode(report, false);
   if (code !== 0) {
     throw new ConfigError(
       `sk check found what a native image cannot run, so the AOT build stops here:\n\n${formatPretty(report, { color })}\n\n` +
         (report.diagnostics.some((d) => d.code === "SK7002" || d.code === "SK7003")
           ? "Fix the kernel errors before building. Run sk explain <CODE> for details."
-          : "Fix the errors (sk explain <CODE> says how), or build with --no-aot."),
+          : mini
+            ? "Fix the errors or build without --mini."
+            : "Fix the errors (sk explain <CODE> says how), or build with --no-aot."),
     );
   }
   for (const d of report.diagnostics) progress.warn(diagnosticLine(d));
