@@ -84,6 +84,7 @@ pub(crate) struct Array {
 
 #[derive(Clone, Copy)]
 pub(super) struct IndexAttributes {
+    pub accessor: Option<u32>,
     pub writable: bool,
     pub enumerable: bool,
     pub configurable: bool,
@@ -205,6 +206,10 @@ impl Array {
         self.restrictions.as_ref()?.indices.get(&i).copied()
     }
 
+    pub(super) fn accessor(&self, i: usize) -> Option<u32> {
+        self.attributes(i)?.accessor
+    }
+
     pub(super) fn enumerable(&self, i: usize) -> bool {
         self.attributes(i).is_none_or(|a| a.enumerable)
     }
@@ -215,6 +220,9 @@ impl Array {
         value: u64,
         attrs: IndexAttributes,
     ) -> Result<(), String> {
+        if attrs.accessor.is_some() {
+            self.guard_inherited_elements();
+        }
         self.write(index, value)?;
         if attrs.writable && attrs.enumerable && attrs.configurable {
             if let Some(limits) = &mut self.restrictions {
@@ -230,7 +238,7 @@ impl Array {
         let Some(r) = &self.restrictions else {
             return true;
         };
-        let present = self.elements().nth(i).is_some_and(|v| v != 0);
+        let present = self.accessor(i).is_some() || self.elements().nth(i).is_some_and(|v| v != 0);
         if value == 0 {
             !present
                 || (r.level < Integrity::Sealed && r.indices.get(&i).is_none_or(|a| a.configurable))
@@ -250,15 +258,19 @@ impl Array {
                 return Ok(false);
             }
             if len < prev {
-                if r.level >= Integrity::Sealed {
-                    if let Some(last) = self.storage[len + 1..=prev]
+                let sealed = r.level >= Integrity::Sealed;
+                if sealed
+                    && let Some(last) = self.storage[len + 1..=prev]
                         .iter()
                         .rposition(|&v| kind.boxed(v) != 0)
-                    {
-                        len += last + 1;
-                    }
-                } else if let Some((&last, _)) =
-                    r.indices.range(len..).rev().find(|(_, a)| !a.configurable)
+                {
+                    len += last + 1;
+                }
+                if let Some((&last, _)) = r
+                    .indices
+                    .range(len..)
+                    .rev()
+                    .find(|(_, a)| sealed || !a.configurable)
                 {
                     len = last + 1;
                 }
@@ -395,24 +407,7 @@ impl Array {
             return Err("Invalid array replacement range.".into());
         }
         let end = len - remove + items.len();
-        if self.restrictions.is_some() {
-            if end > len {
-                for i in (at + remove..len).rev() {
-                    self.put(i + (end - len), self.kind().boxed(self.storage[i + 1]))?;
-                }
-            } else if end < len {
-                for i in at + remove..len {
-                    self.put(i - (len - end), self.kind().boxed(self.storage[i + 1]))?;
-                }
-                for i in (end..len).rev() {
-                    self.put(i, 0)?;
-                }
-            }
-            for (i, &item) in items.iter().enumerate() {
-                self.put(at + i, item)?;
-            }
-            return self.set_len(end);
-        }
+        debug_assert!(self.allows_bulk_writes());
         if end > len {
             self.set_len(end)?;
         }

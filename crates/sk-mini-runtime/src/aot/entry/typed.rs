@@ -116,7 +116,7 @@ impl ViewKind {
 }
 
 // The operand of NewTypedArray uses JSC's order, while redjs assigns its own kind numbers.
-const TYPES: [ViewKind; 10] = [
+const TYPES: [ViewKind; 12] = [
     ViewKind::new(&builtin::Int8Array, 1, 1),
     ViewKind::new(&builtin::Uint8Array, UINT8_KIND, 1),
     ViewKind::new(&builtin::Uint8ClampedArray, 3, 1),
@@ -127,6 +127,8 @@ const TYPES: [ViewKind; 10] = [
     ViewKind::new(&builtin::Float16Array, 13, 2),
     ViewKind::new(&builtin::Float32Array, 8, 4),
     ViewKind::new(&builtin::Float64Array, 9, 8),
+    ViewKind::new(&builtin::BigInt64Array, 10, 8),
+    ViewKind::new(&builtin::BigUint64Array, 11, 8),
 ];
 
 impl Instance<'_> {
@@ -141,22 +143,54 @@ impl Instance<'_> {
             self.bindings.intrinsics.insert(id, function);
             self.bindings.handlers.insert(id, linked);
         }
+        let length = self.layout.intern(&self.image, "length")?;
+        let name = self.layout.intern(&self.image, "name")?;
+        for method in builtin::DataView.methods {
+            let arity = if method.name.starts_with("get") {
+                1
+            } else if method.name.starts_with("set") {
+                2
+            } else {
+                continue;
+            };
+            let label = self.string(method.name)?;
+            for (key, value) in [(length, enc_i32(arity)), (name, label.bits)] {
+                self.intrinsic_property(method.id, key, value, super::descriptors::CONFIGURABLE);
+            }
+        }
+        for method in builtin::TypedArray.methods {
+            if method.id & super::host::GETTER != 0
+                || matches!(method.name, "constructor" | "iterator" | "toString")
+            {
+                continue;
+            }
+            let arity = match method.name {
+                "entries" | "keys" | "of" | "reverse" | "toLocaleString" | "toReversed"
+                | "values" => 0,
+                "copyWithin" | "slice" | "subarray" | "with" => 2,
+                _ => 1,
+            };
+            let label = self.string(method.name)?;
+            self.intrinsic_property(
+                method.id,
+                name,
+                label.bits,
+                super::descriptors::CONFIGURABLE,
+            );
+            self.intrinsic_property(
+                method.id,
+                length,
+                enc_i32(arity),
+                super::descriptors::CONFIGURABLE,
+            );
+        }
         let width_key = self.layout.intern(&self.image, "BYTES_PER_ELEMENT")?;
         for ViewKind { class, width, .. } in TYPES {
+            self.member(class.prototype.unwrap(), "constructor", class.id)?;
+            let label = self.string(class.name)?;
+            self.intrinsic_property(class.id, name, label.bits, super::descriptors::CONFIGURABLE);
             for id in [class.id, class.prototype.unwrap()] {
-                let holder = self.bindings.intrinsics[&id].bits;
-                let cells = &mut self.vm.native_cells;
-                cells
-                    .members
-                    .entry(holder)
-                    .or_default()
-                    .insert(width_key, enc_i32(width));
-                cells.added_keys.entry(holder).or_default().push(width_key);
-                cells
-                    .descriptors
-                    .entry(holder)
-                    .or_default()
-                    .insert(width_key, 0);
+                self.intrinsic_property(id, width_key, enc_i32(width), 0);
             }
         }
         Ok(())
@@ -286,9 +320,29 @@ pub(super) fn view(c: &Calls<'_>, base: u64) -> Option<V> {
 
 pub(super) fn checked_length(c: &Calls<'_>, handle: V) -> Result<usize, String> {
     c.vm.aot_view_kind(handle)
-        .and_then(|_| c.vm.items(handle))
-        .map(Vec::len)
+        .and_then(|_| c.vm.typed_len(handle))
         .ok_or_else(|| "The typed array is detached or out of bounds.".into())
+}
+
+pub(super) fn read(c: &mut Calls<'_>, handle: V, index: usize) -> Result<Option<u64>, String> {
+    if let Some(value) = c.vm.aot_typed_get(handle, index) {
+        return Ok(Some(value));
+    }
+    match c.vm.bigint_word(handle, index) {
+        Some((kind, word)) => Ok(Some(super::bigint::from_word(c.vm, kind, word)?.bits)),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn write(c: &mut Calls<'_>, handle: V, index: usize, value: u64) -> Result<(), String> {
+    if c.vm.bigint_view(handle) {
+        let word = super::bigint::to_u64(c, value)?;
+        c.vm.write_bigint(handle, index, word);
+    } else {
+        let number = numbers::coerce(c, value)?;
+        c.vm.buffer_write(handle, index, number);
+    }
+    Ok(())
 }
 
 pub(super) fn property(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
@@ -305,12 +359,12 @@ pub(super) fn property(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<
     };
     if (FIRST_TYPED_ARRAY_TYPE..=LAST_TYPED_ARRAY_TYPE).contains(&kind) {
         if name == "length" {
-            return Ok(c.vm.items(handle).map(|xs| enc_i32(xs.len() as i32)));
+            return Ok(c.vm.typed_len(handle).map(|len| enc_i32(len as i32)));
         }
         if let Ok(index) = name.parse::<usize>()
             && index.to_string() == name
         {
-            return Ok(c.vm.aot_typed_get(handle, index));
+            return read(c, handle, index);
         }
     }
     if kind == DATA_VIEW_TYPE
@@ -340,11 +394,62 @@ pub(super) fn output(c: &mut Calls<'_>, k: u32, len: usize) -> Result<(u64, V), 
     Ok((bits, handle))
 }
 
+fn custom_species(c: &mut Calls<'_>, receiver: u64, k: u32) -> Result<Option<u64>, String> {
+    let key = c.layout.intern(&c.image, "constructor")?;
+    let ctor = objects::get(c, receiver, key)?.unwrap_or(UNDEF);
+    if ctor == UNDEF {
+        return Ok(None);
+    }
+    if !numbers::is_object(c, ctor) {
+        return Err("A typed array constructor must be an object.".into());
+    }
+    let symbol = c.bindings.intrinsics[&js::SYMBOL_SPECIES].bits;
+    let species = super::keyed::read(c, ctor, symbol)?;
+    if matches!(species, UNDEF | redjs::webapi::util::NULL)
+        || TYPES
+            .iter()
+            .any(|r| r.kind == k && c.bindings.intrinsics[&r.class.id].bits == species)
+    {
+        return Ok(None);
+    }
+    if !super::proxy::constructible(c, species) {
+        return Err("The typed array species must be a constructor.".into());
+    }
+    Ok(Some(species))
+}
+
+fn construct_species(
+    c: &mut Calls<'_>,
+    ctor: u64,
+    k: u32,
+    args: &[u64],
+    minimum: usize,
+) -> Result<(u64, V), String> {
+    let bits = super::classes::construct(c, ctor, ctor, args)?;
+    let handle = view(c, bits).ok_or("The species constructor must return a typed array.")?;
+    if checked_length(c, handle)? < minimum || c.vm.bigint_view(handle) != matches!(k, 10 | 11) {
+        return Err("The species constructor returned an incompatible typed array.".into());
+    }
+    Ok((bits, handle))
+}
+
+pub(super) fn species_output(
+    c: &mut Calls<'_>,
+    receiver: u64,
+    k: u32,
+    len: usize,
+) -> Result<(u64, V), String> {
+    if let Some(ctor) = custom_species(c, receiver, k)? {
+        construct_species(c, ctor, k, &[enc_i32(len as i32)], len)
+    } else {
+        output(c, k, len)
+    }
+}
+
 pub(super) fn from_values(c: &mut Calls<'_>, k: u32, values: &[u64]) -> Result<u64, String> {
     let (bits, handle) = output(c, k, values.len())?;
     for (i, &v) in values.iter().enumerate() {
-        let x = numbers::coerce(c, if v == 0 { UNDEF } else { v })?;
-        c.vm.buffer_write(handle, i, x);
+        write(c, handle, i, if v == 0 { UNDEF } else { v })?;
     }
     Ok(bits)
 }
@@ -372,8 +477,7 @@ fn from_source(c: &mut Calls<'_>, k: u32, args: &[u64]) -> Result<u64, String> {
         if mapper != UNDEF {
             item = c.host_call(mapper, this, &[item, enc_i32(i as i32)])?;
         }
-        let n = numbers::coerce(c, item)?;
-        c.vm.buffer_write(handle, i, n);
+        write(c, handle, i, item)?;
     }
     Ok(bits)
 }
@@ -389,7 +493,9 @@ struct View;
     Uint32Array,
     Float16Array,
     Float32Array,
-    Float64Array
+    Float64Array,
+    BigInt64Array,
+    BigUint64Array
 )]
 impl View {
     #[dispatch]
@@ -537,13 +643,15 @@ mod basic_tests {
                 buf.resize(6);
                 t.set([1,2,3,4,5,6]);
                 t[copy](0, {valueOf(){buf.resize(4);return 3;}});
-                return filled + "|" + t.join();
+                const copied = t.join();
+                t[copy](0, {valueOf(){buf.resize(2);return 3;}});
+                return filled + "|" + copied + "|" + t.join();
             }"#,
             |m, f| {
                 let args = [m.string("fill").unwrap(), m.string("copyWithin").unwrap()];
                 // SAFETY: the entry accesses a length-tracking view through checked methods.
                 let result = unsafe { m.call(f, &args) }.unwrap();
-                assert_eq!(m.text(&result).unwrap(), "7,7,0,0|4,2,3,4");
+                assert_eq!(m.text(&result).unwrap(), "7,7,0,0|4,2,3,4|4,2");
             },
         );
     }

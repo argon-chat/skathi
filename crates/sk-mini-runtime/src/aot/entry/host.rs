@@ -14,7 +14,7 @@ use std::ffi::c_void;
 const BUILTIN_CELLS: usize = 59;
 const BUILTIN_MASK: u32 = 0x00ff_ffff;
 pub(super) const GETTER: u32 = 1 << 24;
-const SETTER: u32 = 2 << 24;
+pub(super) const SETTER: u32 = 2 << 24;
 const VALUE: u32 = 3 << 24;
 
 #[cfg(test)]
@@ -426,7 +426,12 @@ impl Calls<'_> {
         Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
     }
 
-    pub(super) fn host_construct(&mut self, callee: u64, args: &[u64]) -> Result<u64, String> {
+    pub(super) fn host_construct(
+        &mut self,
+        callee: u64,
+        new_target: u64,
+        args: &[u64],
+    ) -> Result<u64, String> {
         if let Some(&NativeCell::Method(_, handle)) = self.vm.native_cell(callee)
             && self.vm.is_host_constructor(handle)
         {
@@ -438,7 +443,7 @@ impl Calls<'_> {
             }
             return Ok(bits);
         }
-        self.dispatch_host(callee, super::UNDEF, args, true)
+        self.dispatch_host(callee, new_target, args, true)
     }
 
     pub(super) fn host_call(
@@ -640,7 +645,7 @@ unsafe extern "sysv64" fn callback<const CONSTRUCT: bool>(
         (calls, *words.add(3), cf_this(frame), args)
     };
     let result = if CONSTRUCT {
-        calls.host_construct(callee, args)
+        calls.host_construct(callee, callee, args)
     } else {
         calls.host_call(callee, receiver, args)
     };

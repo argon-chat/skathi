@@ -1,5 +1,6 @@
 mod atoms;
 mod bridge;
+use crate::aot::{cell::NativeCell, entry::bigint};
 pub use bridge::script_runtime;
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -21,6 +22,7 @@ struct Continuation {
 }
 mod stdlib;
 pub type V = u64;
+pub(crate) const SYMBOL_TO_PRIMITIVE: &str = "\0s4";
 const TAG: u64 = 0x7ff9000000000000;
 pub const U: V = TAG;
 pub const N: V = TAG + 1;
@@ -157,7 +159,7 @@ enum Cell {
     Native(String),
     Iter(V, usize, IterMode),
     Map(Vec<(V, V)>),
-    Typed(Vec<V>, String),
+    Typed,
 }
 impl Cell {
     fn object(&self) -> Option<&Object> {
@@ -309,8 +311,33 @@ impl Vm {
     }
     pub(crate) fn alloc_native(
         &mut self,
-        mut cell: crate::aot::cell::NativeCell,
+        cell: crate::aot::cell::NativeCell,
     ) -> Result<crate::aot::Value, String> {
+        // Generated string truth tests compare the cell address with the realm's empty string.
+        let empty = cell.is_empty_string();
+        if empty && let Some(value) = &self.native_cells.empty_string {
+            return Ok(value.clone());
+        }
+        let (address, handle) = self.publish_native(cell)?;
+        let value = self.native_cells.insert(address, handle);
+        if empty {
+            self.native_cells.empty_string = Some(value.clone());
+        }
+        Ok(value)
+    }
+    pub(crate) fn alloc_image_array(
+        &mut self,
+        array: crate::aot::cell::Array,
+    ) -> Result<u64, String> {
+        // A temporary in image code needs a handle. Only values exported to Rust need root tokens.
+        let (address, handle) = self.publish_native(crate::aot::cell::NativeCell::Array(array))?;
+        self.native_cells.insert_unrooted(address, handle);
+        Ok(address)
+    }
+    fn publish_native(
+        &mut self,
+        mut cell: crate::aot::cell::NativeCell,
+    ) -> Result<(u64, V), String> {
         let address = cell.publish();
         let handle = self.alloc(Cell::Aot(cell));
         if handle == U {
@@ -319,7 +346,7 @@ impl Vm {
                 .take()
                 .unwrap_or_else(|| "Cannot allocate an AOT cell.".into()));
         }
-        Ok(self.native_cells.insert(address, handle))
+        Ok((address, handle))
     }
     pub(crate) fn native_cell(&self, address: u64) -> Option<&crate::aot::cell::NativeCell> {
         match self.cell(self.native_cells.live_handle(address)?)? {
@@ -438,10 +465,33 @@ impl Vm {
         }))
     }
     pub(crate) fn items(&self, v: V) -> Option<&Vec<V>> {
-        if let Cell::List(xs) | Cell::Typed(xs, _) = self.cell(v)? {
+        if let Cell::List(xs) = self.cell(v)? {
             Some(xs)
         } else {
             None
+        }
+    }
+    pub(crate) fn sequence_len(&self, v: V) -> Option<usize> {
+        match self.cell(v)? {
+            Cell::List(xs) => Some(xs.len()),
+            Cell::Typed => self.typed_len(v),
+            _ => None,
+        }
+    }
+    pub(crate) fn sequence_item(&mut self, v: V, i: usize) -> Option<V> {
+        match self.cell(v)? {
+            Cell::List(xs) => xs.get(i).copied(),
+            Cell::Typed => self.typed_get(v, i),
+            _ => None,
+        }
+    }
+    pub(crate) fn sequence_snapshot(&mut self, v: V) -> Option<Vec<V>> {
+        match self.cell(v)? {
+            Cell::List(xs) => Some(xs.clone()),
+            Cell::Typed => (0..self.typed_len(v)?)
+                .map(|i| self.typed_get(v, i))
+                .collect(),
+            _ => None,
         }
     }
     pub(crate) fn mutate_items<R>(
@@ -450,12 +500,12 @@ impl Vm {
         edit: impl FnOnce(&mut Vec<V>) -> R,
     ) -> Option<R> {
         self.mutate_cell(v, |cell| match cell {
-            Cell::List(xs) | Cell::Typed(xs, _) => Some(edit(xs)),
+            Cell::List(xs) => Some(edit(xs)),
             _ => None,
         })?
     }
     pub(crate) fn items_mut(&mut self, v: V) -> Option<&mut [V]> {
-        if let Cell::List(xs) | Cell::Typed(xs, _) = self.cell_mut(v)? {
+        if let Cell::List(xs) = self.cell_mut(v)? {
             Some(xs)
         } else {
             None
@@ -562,6 +612,7 @@ impl Vm {
             },
             _ if let Some(s) = self.str_ref(v) => s.to_owned(),
             _ => match self.cell(v) {
+                Some(Cell::Aot(NativeCell::BigInt(words))) => bigint::read(words).to_string(),
                 Some(Cell::List(xs)) => xs
                     .iter()
                     .map(|&x| {
@@ -592,6 +643,9 @@ impl Vm {
                 let x = f64::from_bits(v);
                 x != 0. && !x.is_nan()
             }
+            _ if let Some(Cell::Aot(NativeCell::BigInt(words))) = self.cell(v) => {
+                !bigint::is_zero(words)
+            }
             _ => self.str_ref(v) != Some(""),
         }
     }
@@ -601,6 +655,11 @@ impl Vm {
         }
         if a == b {
             return true;
+        }
+        if let (Some(Cell::Aot(NativeCell::BigInt(x))), Some(Cell::Aot(NativeCell::BigInt(y)))) =
+            (self.cell(a), self.cell(b))
+        {
+            return bigint::equal(x, y);
         }
         let (Some(left), Some(right)) = (self.str_ref(a), self.str_ref(b)) else {
             return false;

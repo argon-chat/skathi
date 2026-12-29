@@ -278,7 +278,7 @@ pub(in crate::aot::entry) fn set_operation(
 
 #[cfg(test)]
 mod tests {
-    use crate::aot::entry::tests::fixture;
+    use crate::aot::entry::tests::{compare_with_jsc_options, fixture};
 
     fn assert_text(source: &str, want: &str) {
         fixture(source, |m, f| {
@@ -286,6 +286,165 @@ mod tests {
             let value = unsafe { m.call(f, &[]) }.unwrap_or_else(|e| panic!("{source}: {e}"));
             assert_eq!(m.text(&value).unwrap(), want, "{source}");
         });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn replaced_adders_and_size_reads_match_jsc() {
+        compare_with_jsc_options(
+            r#"
+            const seen = [];
+            const set = Map.prototype.set;
+            const add = Set.prototype.add;
+            Map.prototype.set = function(k, v) {
+                seen.push(k, v);
+                return set.call(this, k, v);
+            };
+            Set.prototype.add = function(x) {
+                seen.push(x);
+                return add.call(this, x);
+            };
+            const map = new Map([["a", 1], ["b", 2], ["a", 3]]);
+            const values = new Set([1, 2, 1]);
+            const sizes = [map.size, values.size];
+            Object.defineProperty(Map.prototype, "size", {get() { return 11; }});
+            Object.defineProperty(Set.prototype, "size", {get() { return 12; }});
+            globalThis.__sk_aot_probe = JSON.stringify([
+                seen.join(), sizes.join(), [map.size, values.size].join()
+            ]);
+            "#,
+            3,
+            &["--option", "admit=replaced-builtins"],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn collection_method_descriptors_follow_their_arities_and_aliases() {
+        assert_text(
+            r#"() {
+                const has = Map.prototype.has;
+                const d = Object.getOwnPropertyDescriptor(has, "length");
+                if (!d) return "missing length";
+                return [d.value,d.writable,d.enumerable,d.configurable,has.name,
+                    Map.prototype.set.length,Set.prototype.add.length,Set.prototype.keys.name,
+                    Reflect.deleteProperty(has,"length"),Object.hasOwn(has,"length")].join();
+            }"#,
+            "1,false,false,true,has,2,1,values,true,false",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn literal_constructors_read_the_adder_once_and_pass_duplicates() {
+        assert_text(
+            r#"() {
+                const add = Set.prototype.add, set = Map.prototype.set, seen = [];
+                Object.defineProperty(Set.prototype, "add", {get() {
+                    seen.push("get");
+                    return function(x) { seen.push(x); return add.call(this,x); };
+                }});
+                Object.defineProperty(Map.prototype, "set", {value(k,v) {
+                    seen.push(k,v);
+                    return set.call(this,k,v);
+                }});
+                const a=new Set([1,2,1]);
+                const b=new Map([[1,4],[2,5],[1,6]]);
+                return [seen.join(),a.size,b.size,b.get(1)].join("/");
+            }"#,
+            "get,1,2,1,1,4,2,5,1,6/2/2/6",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn packed_literals_observe_adder_getters_and_array_iteration() {
+        assert_text(
+            r#"() {
+                const add = Set.prototype.add;
+                let reads = 0;
+                Object.defineProperty(Set.prototype, "add", {get() {
+                    ++reads;
+                    add.call(this, "seed");
+                    return add;
+                }});
+                const seeded = new Set(["a","b"]);
+                Object.defineProperty(Set.prototype, "add", {value:add});
+                Object.defineProperty(Array.prototype, Symbol.iterator, {value() {
+                    return ["custom"].values();
+                }});
+                const altered = new Set(["a","b"]);
+                return [reads,seeded.size,seeded.has("seed"),altered.size,altered.has("custom")].join();
+            }"#,
+            "1,3,true,1,true",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn derived_constructors_call_overrides_with_the_allocated_collection() {
+        assert_text(
+            r#"() {
+                const receivers = [], entries = [];
+                class S extends Set<number> {
+                    add(x) { receivers.push(this); entries.push(x); return super.add(x); }
+                }
+                class M extends Map<string,number> {
+                    constructor(input: [string,number][]) { super(input); }
+                    set(k,v) { receivers.push(this); entries.push(k,v); return super.set(k,v); }
+                }
+                const s=new S([1,2,1]);
+                const m=new M([["a",3],["a",4]]);
+                return [receivers[0]===s,receivers[4]===m,entries.join(),s.size,m.get("a")].join("/");
+            }"#,
+            "true/true/1,2,1,a,3,a,4/2/4",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn failed_map_adder_closes_once_and_keeps_the_first_exception() {
+        assert_text(
+            r#"() {
+                const first = {}, last = {};
+                let calls=0, closed=0, step=0;
+                class M extends Map<number,number> {
+                    constructor(input: Iterable<[number,number]>) { super(input); }
+                    set(): never { ++calls; throw first; }
+                }
+                const input = {
+                    [Symbol.iterator]() {
+                        return {
+                            next() { return {value:[1,2] as [number,number], done:step++>0}; },
+                            return() { ++closed; throw last; }
+                        };
+                    }
+                };
+                try { new M(input); } catch (e) { return [e===first,calls,closed].join(); }
+                return "missing throw";
+            }"#,
+            "true,1,1",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn derived_set_dispatches_overrides_with_private_state() {
+        assert_text(
+            r#"() {
+                class TrackedSet extends Set {
+                    #version = {value:0};
+                    constructor(){ super(); }
+                    has(key){ const hit=super.has(key); this.#version.value++; return hit }
+                    add(key){ if(!super.has(key)){super.add(key);this.#version.value+=10}return this }
+                    delete(key){const hit=super.delete(key);if(hit)this.#version.value+=100;return hit}
+                    get version(){return this.#version.value}
+                }
+                const set=new TrackedSet();
+                return [set.has("a"),set.add("a")===set,set.has("a"),set.delete("a"),set.has("a"),set.version].join();
+            }"#,
+            "false,true,true,true,false,113",
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub(crate) mod js {
     pub const ASYNC_ITERATOR_PROTOTYPE: u32 = 8;
     pub const GENERATOR_PROTOTYPE: u32 = 53;
     pub const IMPORT_META: u32 = 65;
+    pub const ITERATOR_HELPER_PROTOTYPE: u32 = 71;
     pub const LINK_TIME_CONSTANT_ARRAY_FROM_FAST_WITHOUT_MAP_FN: u32 = 72;
     pub const LINK_TIME_CONSTANT_IS_TYPED_ARRAY_OUT_OF_BOUNDS: u32 = 76;
     pub const LINK_TIME_CONSTANT_TYPED_ARRAY_FROM_FAST: u32 = 84;
@@ -23,6 +24,7 @@ pub(crate) mod js {
     pub const REG_EXP_STRING_ITERATOR_PROTOTYPE: u32 = 123;
     pub const SET_ITERATOR_PROTOTYPE: u32 = 133;
     pub const STRING_ITERATOR_PROTOTYPE: u32 = 138;
+    pub const WRAP_FOR_VALID_ITERATOR_PROTOTYPE: u32 = 153;
     pub const ARRAY: u32 = 793;
     pub const ARRAY_BUFFER: u32 = 794;
     pub const BIG_INT: u32 = 797;
@@ -53,6 +55,7 @@ pub(crate) mod js {
     pub const ASYNC_GENERATOR_PROTO_THROW: u32 = 967;
     pub const ASYNC_GENERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 968;
     pub const ASYNC_ITERATOR_PROTO_SYMBOL_ASYNC_ITERATOR: u32 = 971;
+    pub const COMPILER_HELPERS_NEXT_OF_STEPS_OVER_TEXT: u32 = 1069;
     pub const GENERATOR_PROTO_NEXT: u32 = 1252;
     pub const GENERATOR_PROTO_RETURN: u32 = 1253;
     pub const GENERATOR_PROTO_THROW: u32 = 1254;
@@ -60,6 +63,9 @@ pub(crate) mod js {
     pub const IMPORT_META_REQUIRE: u32 = 1341;
     pub const IMPORT_META_RESOLVE: u32 = 1342;
     pub const IMPORT_META_RESOLVE_SYNC: u32 = 1343;
+    pub const ITERATOR_HELPER_PROTO_NEXT: u32 = 1351;
+    pub const ITERATOR_HELPER_PROTO_RETURN: u32 = 1352;
+    pub const ITERATOR_HELPER_PROTO_SYMBOL_TO_STRING_TAG: u32 = 1353;
     pub const MAP_ITERATOR_PROTO_NEXT: u32 = 1368;
     pub const MAP_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 1369;
     pub const MODULE_OBJECT_EXPORTS: u32 = 1381;
@@ -73,6 +79,9 @@ pub(crate) mod js {
     pub const STRING_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2171;
     pub const TYPED_ARRAY_OF: u32 = 2328;
     pub const TYPED_ARRAY_PROTOTYPE: u32 = 2329;
+    pub const WRAP_FOR_VALID_ITERATOR_PROTO_NEXT: u32 = 2360;
+    pub const WRAP_FOR_VALID_ITERATOR_PROTO_RETURN: u32 = 2361;
+    pub const WRAP_FOR_VALID_ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 2362;
     pub const ARRAY_PROTOTYPE: u32 = 3994;
     pub const ARRAY_BUFFER_IS_VIEW: u32 = 3996;
     pub const ARRAY_BUFFER_PROTOTYPE: u32 = 3999;
@@ -312,7 +321,20 @@ pub(crate) mod js {
     pub const FUNCTION_PROTO_CALL: u32 = 6031;
     pub const INTL_DATE_TIME_FORMAT_PROTOTYPE: u32 = 6071;
     pub const INTL_NUMBER_FORMAT_PROTOTYPE: u32 = 6090;
+    pub const ITERATOR_PROTO_CONSTRUCTOR: u32 = 6105;
+    pub const ITERATOR_PROTO_DROP: u32 = 6106;
+    pub const ITERATOR_PROTO_EVERY: u32 = 6107;
+    pub const ITERATOR_PROTO_FILTER: u32 = 6108;
+    pub const ITERATOR_PROTO_FIND: u32 = 6109;
+    pub const ITERATOR_PROTO_FLAT_MAP: u32 = 6110;
+    pub const ITERATOR_PROTO_FOR_EACH: u32 = 6111;
+    pub const ITERATOR_PROTO_MAP: u32 = 6114;
+    pub const ITERATOR_PROTO_REDUCE: u32 = 6115;
+    pub const ITERATOR_PROTO_SOME: u32 = 6116;
+    pub const ITERATOR_PROTO_TAKE: u32 = 6117;
+    pub const ITERATOR_PROTO_TO_ARRAY: u32 = 6118;
     pub const ITERATOR_PROTO_SYMBOL_ITERATOR: u32 = 6121;
+    pub const ITERATOR_PROTO_SYMBOL_TO_STRING_TAG: u32 = 6122;
     pub const MAP_PROTO_ENTRIES: u32 = 6126;
     pub const MAP_PROTO_GET_OR_INSERT_COMPUTED: u32 = 6130;
     pub const MAP_PROTO_KEYS: u32 = 6132;
@@ -494,6 +516,22 @@ pub(crate) mod builtin {
             Method::new(5492, "toLocaleString", true, None, None),
             Method::new(5493, "toString", true, None, None),
             Method::new(5494, "valueOf", true, None, None),
+        ],
+    };
+    pub(crate) const BigInt64Array: Class = Class {
+        id: 798, name: "BigInt64Array", prototype: Some(4027),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(5497, "constructor", true, None, Some(798)),
+        ],
+    };
+    pub(crate) const BigUint64Array: Class = Class {
+        id: 799, name: "BigUint64Array", prototype: Some(4031),
+        global: true, constructor: true,
+        parent: Some(146), prototype_parent: Some(2329),
+        methods: &[
+            Method::new(5499, "constructor", true, None, Some(799)),
         ],
     };
     pub(crate) const Boolean: Class = Class {
@@ -726,6 +764,36 @@ pub(crate) mod builtin {
             Method::new(7211, "formatRangeToParts", true, None, None),
             Method::new(7212, "formatToParts", true, None, None),
             Method::new(7213, "resolvedOptions", true, None, None),
+        ],
+    };
+    pub(crate) const Iterator: Class = Class {
+        id: 838, name: "Iterator", prototype: Some(4302),
+        global: true, constructor: true,
+        parent: None, prototype_parent: None,
+        methods: &[
+            Method::new(4298, "concat", false, None, None),
+            Method::new(4299, "from", false, None, None),
+            Method::new(4303, "zip", false, None, None),
+            Method::new(4304, "zipKeyed", false, None, None),
+            Method::new(6104, "chunks", true, None, None),
+            Method::getter(6105, "constructor", true, None, None),
+            Method::new(6106, "drop", true, None, None),
+            Method::new(6107, "every", true, None, None),
+            Method::new(6108, "filter", true, None, None),
+            Method::new(6109, "find", true, None, None),
+            Method::new(6110, "flatMap", true, None, None),
+            Method::new(6111, "forEach", true, None, None),
+            Method::new(6112, "includes", true, None, None),
+            Method::new(6113, "join", true, None, None),
+            Method::new(6114, "map", true, None, None),
+            Method::new(6115, "reduce", true, None, None),
+            Method::new(6116, "some", true, None, None),
+            Method::new(6117, "take", true, None, None),
+            Method::new(6118, "toArray", true, None, None),
+            Method::new(6119, "windows", true, None, None),
+            Method::new(6120, "dispose", true, Some(4524), None),
+            Method::new(6121, "iterator", true, Some(4528), None),
+            Method::getter(6122, "toStringTag", true, Some(4540), None),
         ],
     };
     pub(crate) const JSON: Class = Class {
@@ -2211,9 +2279,11 @@ pub(crate) mod ty {
     pub const JS_GENERATOR: u8 = 77;
     pub const JS_ASYNC_GENERATOR: u8 = 79;
     pub const JS_ARRAY_ITERATOR: u8 = 80;
+    pub const JS_ITERATOR_HELPER: u8 = 82;
     pub const JS_MAP_ITERATOR: u8 = 83;
     pub const JS_SET_ITERATOR: u8 = 84;
     pub const JS_STRING_ITERATOR: u8 = 85;
+    pub const JS_WRAP_FOR_VALID_ITERATOR: u8 = 86;
     pub const JS_REG_EXP_STRING_ITERATOR: u8 = 87;
     pub const JS_ASYNC_FROM_SYNC_ITERATOR: u8 = 88;
     pub const JS_PROMISE: u8 = 89;
@@ -2251,6 +2321,7 @@ pub(crate) mod class {
     pub const INT8_ARRAY: u32 = 115;
     pub const INTL_DATE_TIME_FORMAT: u32 = 117;
     pub const INTL_NUMBER_FORMAT: u32 = 122;
+    pub const ITERATOR_HELPER: u32 = 129;
     pub const MAP: u32 = 135;
     pub const MAP_ITERATOR: u32 = 136;
     pub const NUMBER: u32 = 163;
@@ -2271,6 +2342,7 @@ pub(crate) mod class {
     pub const WEAK_MAP: u32 = 263;
     pub const WEAK_REF: u32 = 264;
     pub const WEAK_SET: u32 = 265;
+    pub const WRAP_FOR_VALID_ITERATOR: u32 = 280;
 }
 #[rustfmt::skip]
 pub(crate) const CLASS_PARENTS: &[u16] = &[u16::MAX, 66, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, 128, 96, 16, 96, u16::MAX, u16::MAX, u16::MAX, 251, u16::MAX, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 96, 66, 260, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 196, 66, u16::MAX, u16::MAX, u16::MAX, 64, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 64, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 110, u16::MAX, u16::MAX, u16::MAX, 64, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 22, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 251, 251, 251, u16::MAX, 128, u16::MAX, u16::MAX, 128, 96, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, 251, 251, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, 64, 66, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 66, u16::MAX, 167, 167, u16::MAX, u16::MAX, 167, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 16, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 110, u16::MAX, 61, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 22, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 128, u16::MAX, u16::MAX, 61, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 128, 251, 251, 251, 251, u16::MAX, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, u16::MAX, 61, u16::MAX, u16::MAX, 61, 61, u16::MAX, u16::MAX, u16::MAX, 66, 66, 128, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX];

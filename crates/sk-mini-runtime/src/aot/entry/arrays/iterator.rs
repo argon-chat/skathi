@@ -27,6 +27,15 @@ impl ProtocolIterator {
         c: &mut Calls<'_>,
         source: u64,
     ) -> Result<Option<Self>, String> {
+        Self::from_iterable(c, source)?
+            .map(|object| Self::direct(c, object))
+            .transpose()
+    }
+
+    pub(in crate::aot::entry) fn from_iterable(
+        c: &mut Calls<'_>,
+        source: u64,
+    ) -> Result<Option<u64>, String> {
         let symbol = c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits;
         let key = descriptors::property_key(c, symbol)?;
         let method = if let Some(method) = objects::get(c, source, key)? {
@@ -47,30 +56,45 @@ impl ProtocolIterator {
         if matches!(method, UNDEF | super::NULL) {
             return Ok(None);
         }
-        let object = c.host_call(method, source, &[])?;
-        Self::direct(c, object).map(Some)
+        c.host_call(method, source, &[]).map(Some)
     }
 
     pub(in crate::aot::entry) fn direct(c: &mut Calls<'_>, object: u64) -> Result<Self, String> {
+        let record = Self::get_direct(c, object)?;
+        if !c.callable(record.next) {
+            return Err("Expected an iterator with a callable next method.".into());
+        }
+        Ok(record)
+    }
+
+    pub(in crate::aot::entry) fn get_direct(
+        c: &mut Calls<'_>,
+        object: u64,
+    ) -> Result<Self, String> {
         if !super::super::numbers::is_object(c, object) {
             return Err("Expected an object from the iterator method.".into());
         }
         let key = c.layout.intern(&c.image, "next")?;
-        let next = objects::get(c, object, key)?
-            .filter(|&v| c.callable(v))
-            .ok_or("Expected an iterator with a callable next method.")?;
+        let next = objects::get(c, object, key)?.unwrap_or(UNDEF);
         Ok(Self { object, next })
     }
 
-    pub(in crate::aot::entry) fn close(&self, c: &mut Calls<'_>) -> Result<(), String> {
+    pub(in crate::aot::entry) fn call_return(
+        c: &mut Calls<'_>,
+        object: u64,
+    ) -> Result<Option<u64>, String> {
         let key = c.layout.intern(&c.image, "return")?;
-        if let Some(f) = objects::get(c, self.object, key)?
-            && !matches!(f, UNDEF | super::NULL)
+        match objects::get(c, object, key)? {
+            None | Some(UNDEF | super::NULL) => Ok(None),
+            Some(method) => c.host_call(method, object, &[]).map(Some),
+        }
+    }
+
+    pub(in crate::aot::entry) fn close(&self, c: &mut Calls<'_>) -> Result<(), String> {
+        if let Some(value) = Self::call_return(c, self.object)?
+            && !super::super::numbers::is_object(c, value)
         {
-            let value = c.host_call(f, self.object, &[])?;
-            if !super::super::numbers::is_object(c, value) {
-                return Err("Iterator.return must return an object.".into());
-            }
+            return Err("Iterator.return must return an object.".into());
         }
         Ok(())
     }
@@ -91,6 +115,17 @@ impl ProtocolIterator {
                 return collections::step(c, self.object);
             }
         }
+        let Some(record) = self.step_result(c)? else {
+            return Ok(None);
+        };
+        let value = c.layout.intern(&c.image, "value")?;
+        Ok(Some(objects::get(c, record, value)?.unwrap_or(UNDEF)))
+    }
+
+    pub(in crate::aot::entry) fn step_result(
+        &self,
+        c: &mut Calls<'_>,
+    ) -> Result<Option<u64>, String> {
         let record = c.host_call(self.next, self.object, &[])?;
         if !super::super::numbers::is_object(c, record) {
             return Err("Iterator.next must return an object.".into());
@@ -99,8 +134,7 @@ impl ProtocolIterator {
         if objects::get(c, record, done)?.is_some_and(|v| c.truthy(v)) {
             return Ok(None);
         }
-        let value = c.layout.intern(&c.image, "value")?;
-        Ok(Some(objects::get(c, record, value)?.unwrap_or(UNDEF)))
+        Ok(Some(record))
     }
 
     pub(in crate::aot::entry) fn close_after_error(&self, c: &mut Calls<'_>) {
@@ -135,13 +169,12 @@ impl ProtocolIterator {
 
 impl Instance<'_> {
     pub(in crate::aot::entry) fn bind_array_iterators(&mut self) -> Result<(), String> {
-        let parent = self.object(&[])?;
+        let parent = self.bindings.intrinsics[&ITERATOR_PROTOTYPE].bits;
         let prototype = self.object(&[])?;
         self.vm
             .native_cells
             .prototypes
-            .insert(prototype.bits, parent.bits);
-        self.bindings.intrinsics.insert(ITERATOR_PROTOTYPE, parent);
+            .insert(prototype.bits, parent);
         self.bindings
             .intrinsics
             .insert(ARRAY_ITERATOR_PROTOTYPE, prototype);

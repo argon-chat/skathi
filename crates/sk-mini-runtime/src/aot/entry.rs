@@ -23,7 +23,7 @@ mod json;
 mod locale;
 pub(crate) use json::import_json;
 pub(super) use locale::pattern::Formatter;
-mod bigint;
+pub(crate) mod bigint;
 mod boxed;
 mod math;
 mod numbers;
@@ -33,9 +33,10 @@ mod regexp;
 mod side;
 mod sort;
 pub(crate) use callbacks::{
-    coerce_string, construct, define_property, delete_property, dispatch, has_property,
-    image_error, json_unbox, own_data, own_keys, plain_object, proxy_target, read_property,
-    read_symbol, registered_symbol, throw_host, write_property,
+    coerce_bigint_word, coerce_string, construct, define_property, delete_property, dispatch,
+    has_property, image_error, json_unbox, own_data, own_keys, plain_object, proxy_key_list,
+    proxy_target, read_global, read_property, read_symbol, reflect_construct, registered_symbol,
+    throw_host, wrapper_method, write_property,
 };
 mod constants;
 mod control;
@@ -46,6 +47,7 @@ mod guard;
 mod host;
 mod instanceof;
 mod intrinsics;
+mod iterators;
 mod module;
 mod object_class;
 mod symbols;
@@ -327,7 +329,7 @@ struct OperationResult {
 
 impl Calls<'_> {
     fn invoke_callback(&mut self, callee: u64, receiver: u64, args: &[u64]) -> Result<u64, String> {
-        self.invoke_entry(callee, receiver, args, false)
+        self.invoke_entry(callee, receiver, args, None)
     }
 
     fn invoke_entry(
@@ -335,7 +337,7 @@ impl Calls<'_> {
         callee: u64,
         receiver: u64,
         args: &[u64],
-        constructing: bool,
+        constructor: Option<u64>,
     ) -> Result<u64, String> {
         if self.depth >= 64 {
             return Err("Maximum AOT callback depth exceeded.".into());
@@ -343,11 +345,11 @@ impl Calls<'_> {
         let Some(NativeCell::Closure(closure)) = self.vm.native_cell(callee) else {
             return Err("Expected a callable image closure.".into());
         };
-        let word = closure.word();
+        let word = constructor.unwrap_or_else(|| closure.word());
         let pc = word as u32 as usize;
         let argc = args.len();
         if word & (1 << 62) == 0
-            || (!constructing && word >> 63 != 0)
+            || (constructor.is_none() && word >> 63 != 0)
             || argc > 15
             || !(1..self.image.executable().len()).contains(&pc)
         {
@@ -441,6 +443,7 @@ mod classes;
 mod collections;
 mod data;
 mod descriptors;
+pub(crate) use descriptors::typed_index_name;
 mod enumeration;
 mod keyed;
 mod objects;

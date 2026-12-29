@@ -6,6 +6,89 @@ use super::{
 use crate::aot::abi::op;
 use crate::aot::{abi::ty, array::Array};
 
+pub(super) fn symbol_split(
+    c: &mut Calls<'_>,
+    input: u64,
+    receiver: u64,
+    limit: u64,
+) -> Result<u64, String> {
+    use super::{builtin, exec, get, js};
+    use crate::aot::entry::{
+        classes, numbers,
+        objects::lookup::{lookup, Lookup},
+        strings,
+    };
+    use redjs::webapi::util::NULL;
+
+    let ctor = exec::species(c, receiver)?;
+    let flags = get(c, receiver, "flags")?;
+    let flags = strings::text(c, flags)?;
+    let mut flags = c.primitive_units(flags)?;
+    let unicode = flags.contains(&u16::from(b'u')) || flags.contains(&u16::from(b'v'));
+    if !flags.contains(&u16::from(b'y')) {
+        flags.push(u16::from(b'y'));
+    }
+    let flags = string(c, &flags)?;
+    let splitter = classes::construct(c, ctor, ctor, &[receiver, flags])?;
+    let limit = if limit == UNDEF {
+        u32::MAX
+    } else {
+        numbers::coerce(c, limit)?.trunc().rem_euclid(4294967296.) as u32
+    };
+    if limit == 0 {
+        return c.vm.alloc_image_array(Array::new(&[])?);
+    }
+    if ctor == c.bindings.intrinsics[&builtin::RegExp.id].bits
+        && let Some(key) = c.layout.lookup(&c.image, "exec")
+        && let Lookup::Data(method) = lookup(c, splitter, key, false)
+        && method == c.bindings.intrinsics[&js::REG_EXP_PROTO_EXEC].bits
+        && let Some(result) = split(c, input, splitter, limit)?
+    {
+        return Ok(result);
+    }
+    let limit = limit as usize;
+    let s = c.primitive_units(input)?;
+    let mut result = Array::new(&[])?;
+    let (mut start, mut position) = (0, 0);
+    if s.is_empty() {
+        if exec::regexp_exec(c, splitter, input)? == NULL {
+            result.put(0, input)?;
+        }
+    } else {
+        while position < s.len() && result.len() < limit {
+            exec::set_index(c, splitter, position)?;
+            let found = exec::regexp_exec(c, splitter, input)?;
+            let end = if found == NULL {
+                start
+            } else {
+                exec::last_index(c, splitter)?.min(s.len())
+            };
+            if end == start {
+                position = advance(&s, position, if unicode { super::UNICODE } else { 0 });
+                continue;
+            }
+            result.put(result.len(), string(c, &s[start..position])?)?;
+            start = end;
+            position = end;
+            if result.len() == limit {
+                break;
+            }
+            let length = get(c, found, "length")?;
+            let count = numbers::coerce(c, length)? as usize;
+            for index in 1..count {
+                result.put(result.len(), get(c, found, &index.to_string())?)?;
+                if result.len() == limit {
+                    break;
+                }
+            }
+        }
+        if result.len() < limit {
+            result.put(result.len(), string(c, &s[start..])?)?;
+        }
+    }
+    c.vm.alloc_image_array(result)
+}
+
 pub(in crate::aot::entry) fn split(
     c: &mut Calls<'_>,
     base: u64,
@@ -84,6 +167,7 @@ pub(super) unsafe extern "sysv64" fn operation(
 
 #[cfg(test)]
 mod tests {
+    use super::super::check;
     use super::*;
     use crate::aot::{
         entry::{tests, Instance},
@@ -103,6 +187,86 @@ mod tests {
                 _ => panic!("Expected a string or an unmatched capture"),
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn split_reads_exec_only_for_actual_attempts() {
+        check(
+            r#"
+            const re = /a/;
+            const splitter = /a/y;
+            let zero = true, reads = 0;
+            Object.defineProperty(splitter, "exec", {
+                get() {
+                    if (zero) throw new Error("unexpected exec read");
+                    reads++;
+                    return () => null;
+                }
+            });
+            re.constructor = { [Symbol.species]: function () { return splitter; } };
+            const empty = re[Symbol.split]("ab", 0);
+            zero = false;
+            const fields = re[Symbol.split]("ab", 1);
+            globalThis.result = [empty.length, fields.join(), reads].join("|");
+            "#,
+            "0|ab|2",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn split_observes_an_inherited_exec_getter_returning_the_builtin() {
+        tests::compare_with_jsc_options(
+            r#"
+            const exec = RegExp.prototype.exec;
+            let reads = 0;
+            Object.defineProperty(RegExp.prototype, "exec", {
+                get() { reads++; return exec; }
+            });
+            const fields = /b/[Symbol.split]("abc");
+            globalThis.__sk_aot_probe = JSON.stringify([fields.join(), String(reads)]);
+            "#,
+            2,
+            &["--option", "admit=replaced-builtins"],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn split_advances_using_the_receivers_unicode_flag() {
+        check(
+            r#"
+            const re = /(?:)/u;
+            re.constructor = { [Symbol.species]: function () { return /(?:)/y; } };
+            const fields = re[Symbol.split]("🦀");
+            globalThis.result = [fields.length, fields[0]].join("|");
+            "#,
+            "1|🦀",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn split_accepts_matches_that_move_last_index_backwards() {
+        check(
+            r#"
+            const re = /x/;
+            let end = 2;
+            function Splitter() {
+                return {
+                    exec() {
+                        if (!end) return null;
+                        this.lastIndex = end--;
+                        return { length: 1 };
+                    }
+                };
+            }
+            re.constructor = { [Symbol.species]: Splitter };
+            globalThis.result = re[Symbol.split]("abc").join("|");
+            "#,
+            "||bc",
+        );
     }
 
     #[test]

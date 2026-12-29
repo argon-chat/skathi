@@ -8,6 +8,30 @@ use crate::aot::{
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn dynamic_empty_strings_compare_and_branch_like_literals() {
+    fixture(
+        r#"(source: string) {
+            const lines: string[] = [];
+            for (const raw of source.split("\n")) {
+                const text = (raw.split(";")[0] ?? "").trim();
+                if (!text) continue;
+                lines.push(text);
+            }
+            return lines.join("|") === "one|two" && source.slice(1, 1) === ""
+                && !source.repeat(0) && !Boolean(source.replace(/[\s\S]/g, ""));
+        }"#,
+        |m, f| {
+            let source = m.string("\n; comment\n  \none ; text\ntwo\n").unwrap();
+            m.collect(true);
+            // SAFETY: the synchronous fixture borrows the rooted input string.
+            let result = unsafe { m.call(f, &[source]) }.unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn match_step_returns_null_at_exhaustion() {
     fixture(r#"(s:string){return s.matchAll(/a/g);}"#, |m, f| {
         let text = m.string("aba").unwrap();

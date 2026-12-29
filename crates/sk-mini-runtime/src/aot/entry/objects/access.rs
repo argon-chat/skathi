@@ -224,7 +224,14 @@ impl Field {
         Ok(held.bits)
     }
 
-    fn write(&self, c: &mut Calls<'_>, base: u64, value: u64, create: bool) -> Result<(), String> {
+    fn write(
+        &self,
+        c: &mut Calls<'_>,
+        base: u64,
+        value: u64,
+        create: bool,
+        non_default: bool,
+    ) -> Result<(), String> {
         let key = self.name();
         let was_present = self.present(c, base)?;
         if !was_present && !create {
@@ -247,8 +254,8 @@ impl Field {
             &mut *o
         };
         let change_attributes = !was_present && self.row[5] & ATTRIBUTES != 0;
-        if change_attributes || slot.write(words, value).is_err() {
-            // Removing the original storage forces compiled reads to consult the extra properties.
+        if non_default || change_attributes || slot.write(words, value).is_err() {
+            // Direct reads and writes to a populated slot bypass dynamic descriptors.
             slot.clear(words)?;
             c.layout.guard_stores(o)?;
             o[1] = (o[1] | FIELD_OUTSIDE_SLOT | HAS_EXTRA_PROPERTIES) & !UNMARKED;
@@ -283,7 +290,20 @@ pub(in crate::aot::entry) fn resolved_own(
     base: u64,
     key: u32,
 ) -> Result<Option<u64>, String> {
+    if let Some(handle) = super::super::typed::view(c, base)
+        && let Some(index) = descriptors::typed_index(c, key)
+    {
+        return super::super::typed::read(c, handle, index);
+    }
     let result = own(c, base, key);
+    if matches!(result, Ok(None))
+        && matches!(c.vm.native_cell(base), Some(NativeCell::Closure(_)))
+        && c.layout.lookup(&c.image, "prototype") == Some(key)
+        && proxy::constructible(c, base)
+    {
+        return super::super::classes::init_prototype(c, base, key, descriptors::WRITABLE)
+            .map(Some);
+    }
     if result.is_err()
         && let Ok(o) = object(c, base)
         && let Some(field) = Field::named(&c.image, o, key)?
@@ -301,6 +321,7 @@ pub(super) fn store_named(
     base: u64,
     key: u32,
     value: u64,
+    non_default: bool,
 ) -> Result<bool, String> {
     let Some(NativeCell::Object(o)) = c.vm.native_cell(base) else {
         return Ok(false);
@@ -322,7 +343,7 @@ pub(super) fn store_named(
     let Some(field) = field else {
         return Ok(false);
     };
-    field.write(c, base, value, true)?;
+    field.write(c, base, value, true, non_default)?;
     Ok(true)
 }
 
@@ -432,7 +453,7 @@ unsafe extern "sysv64" fn write<const CREATE: bool>(
                 "AOT field creation requires an extensible record with an available slot.".into(),
             );
         }
-        field.write(c, base, value, CREATE)
+        field.write(c, base, value, CREATE, false)
     });
     if let Err(e) = result {
         c.fail(e);

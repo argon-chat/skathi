@@ -1,4 +1,5 @@
-use super::{abi::ty, array::Array, closure::Closure, string::FlatString};
+pub(crate) use super::array::Array;
+use super::{abi::ty, closure::Closure, string::FlatString};
 use crate::engine::V;
 use redjs::webapi::util::{dec_f64, enc_bool, enc_f64, is_cell, FALSE, NULL, TRUE, UNDEF};
 use std::collections::{HashMap, HashSet};
@@ -252,6 +253,22 @@ impl Clone for Words {
 }
 
 impl Words {
+    pub(super) fn global_object(header: u64) -> Self {
+        const FIRST_WATCHPOINT: usize = 0xb50 / 8;
+        const VIEW_TYPES: usize = (ty::DATA_VIEW - ty::INT8_ARRAY + 1) as usize;
+        const WATCHPOINT_COUNT: usize = 40 + 2 * VIEW_TYPES;
+        const INVALIDATED: u64 = (2 << 1) | 1;
+        let mut words = Self::new(0x4000 / 8);
+        words[0] = header;
+        // Sloppy ToThis loads JSGlobalObject::globalThis directly from the ABI prefix.
+        words[0x70 / 8] = words.address();
+        // A zero InlineWatchpointSet is a null pointer. Force the checked slow paths.
+        words[FIRST_WATCHPOINT..FIRST_WATCHPOINT + WATCHPOINT_COUNT].fill(INVALIDATED);
+        // The global's ABI prefix contains no inline JS property slots for the collector.
+        words.len = 2;
+        words
+    }
+
     pub(super) fn new(len: usize) -> Self {
         Self::with_capacity(len, len)
     }
@@ -347,6 +364,14 @@ pub(crate) enum NativeCell {
 }
 
 impl NativeCell {
+    pub(crate) fn array_with_length(len: usize) -> Result<Self, String> {
+        Array::holes(super::array::Kind::Boxed, len, len | 1).map(Self::Array)
+    }
+
+    pub(crate) fn is_empty_string(&self) -> bool {
+        matches!(self, Self::String(s) if s.len() == 0)
+    }
+
     pub(crate) fn string(text: &str) -> Self {
         Self::String(FlatString::new(Header::string(), text))
     }
@@ -563,6 +588,8 @@ pub(super) enum Integrity {
 pub(crate) struct Registry {
     pub(crate) owner: *mut (),
     pub(crate) active: *mut (),
+    pub(crate) empty_string: Option<Value>,
+    pub(crate) host_strings: HashMap<V, u64>,
     handles: HashMap<u64, V>,
     pub(super) poisoned: HashMap<u64, u32>,
     pub(crate) wrappers: HashMap<V, u64>,
@@ -584,9 +611,14 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn insert_unrooted(&mut self, bits: u64, handle: V) {
+        if self.handles.insert(bits, handle).is_some() {
+            self.roots.remove(&bits);
+        }
+    }
     pub(crate) fn insert(&mut self, bits: u64, handle: V) -> Value {
         let root = Rc::new(());
-        self.handles.insert(bits, handle);
+        self.insert_unrooted(bits, handle);
         self.roots.insert(bits, Rc::downgrade(&root));
         Value {
             bits,
@@ -755,6 +787,22 @@ mod tests {
         assert_eq!(Header::closure().kind, 98);
         assert_eq!(Header::full_closure().kind, 38);
     }
+    #[test]
+    fn image_temporaries_only_gain_roots_when_exported() {
+        let mut registry = Registry::default();
+        registry.insert_unrooted(16, 1);
+        assert!(registry.roots.is_empty());
+        assert_eq!(registry.live_handle(16), Some(1));
+        let value = registry.root(16).unwrap();
+        let mut todo = vec![];
+        registry.roots(&mut todo);
+        assert_eq!(todo, [1]);
+        drop(value);
+        todo.clear();
+        registry.roots(&mut todo);
+        assert!(todo.is_empty());
+    }
+
     #[test]
     fn reusing_an_address_does_not_revive_a_stale_root() {
         let mut registry = Registry::default();

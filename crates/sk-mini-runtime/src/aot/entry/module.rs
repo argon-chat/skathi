@@ -70,9 +70,7 @@ pub(super) struct Globals {
 
 impl Globals {
     pub(super) fn new(vm: &mut Vm, layout: &mut Layout, image: &Image<'_>) -> Result<Self, String> {
-        // Fast paths probe structure IDs and watchpoints in the JSGlobalObject prefix.
-        let mut words = crate::aot::cell::Words::with_capacity(2, 0x4000 / 8);
-        words[0] = layout.object(None, vec![], &[])?[0];
+        let words = crate::aot::cell::Words::global_object(layout.object(None, vec![], &[])?[0]);
         let object = vm.alloc_native(NativeCell::Object(words))?;
         layout.words[layout.base + 0x70 / 8] = object.bits;
         let mut values = HashMap::new();

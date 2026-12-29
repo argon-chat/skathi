@@ -186,7 +186,6 @@ impl Vm {
         unsafe {
             redjs::web::pump(g, 15, std::ptr::null_mut());
         }
-        self.sync_buffers();
         self.drain_jobs();
         self.gc.pumping = false;
     }
@@ -213,7 +212,6 @@ impl Vm {
         frame.extend(args.iter().copied().map(enc));
         self.depth += 1;
         self.bridge.calls += 1;
-        self.sync_pinned_buffers();
         // SAFETY: only redjs host_fn callbacks are installed here. Their SysV
         // frame holds the callee, argument count and receiver at offsets 24, 32, 40.
         let r = unsafe {
@@ -221,7 +219,6 @@ impl Vm {
             f(self.red_ctx(), frame.as_mut_ptr().cast())
         };
         self.depth -= 1;
-        self.sync_buffers();
         dec(r)
     }
     pub(super) fn red_sweep(&mut self, marked: &[bool], full: bool) -> Finalizers {
@@ -358,7 +355,6 @@ unsafe extern "C" fn rjs_function_create(
 unsafe fn invoke(g: G, f: u64, this: u64, args: *const u64, n: u32, out: *mut u64, ctor: V) -> i32 {
     let m = vm(g);
     let task = redjs::web::take_task_entry() && m.depth == 0;
-    m.sync_buffers();
     let xs = slice(args, n as usize)
         .iter()
         .copied()

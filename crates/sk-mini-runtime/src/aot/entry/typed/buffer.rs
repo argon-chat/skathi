@@ -2,16 +2,32 @@ use super::{
     enc_bool, numbers, objects, view, Calls, NativeCell, ARRAY_BUFFER, DATA_VIEW, DATA_VIEW_KIND,
     UNDEF,
 };
-use crate::aot::abi::js;
-use crate::aot::entry::bigint;
-use crate::engine::{boolean, num, U, V};
+use crate::aot::abi::{builtin, js};
+use crate::aot::entry::{bigint, errors};
+use crate::engine::{boolean, num, Vm, U, V};
 
 pub(super) fn index(c: &mut Calls<'_>, value: u64) -> Result<usize, String> {
     let n = numbers::coerce(c, value)?.trunc();
-    if n < 0. || n > u32::MAX as f64 {
-        return Err("Buffer index is out of range.".into());
+    if n < 0. || n > 9_007_199_254_740_991. {
+        let message = "Buffer index is out of range.";
+        errors::raise(c, builtin::RangeError.id, message);
+        return Err(message.into());
     }
     Ok(n as usize)
+}
+
+fn access<T>(
+    c: &mut Calls<'_>,
+    handle: V,
+    operation: impl FnOnce(&mut Vm) -> Result<T, String>,
+) -> Result<T, String> {
+    // Coercion can detach or resize the view. Only the element range remains to check.
+    if c.vm.aot_view_kind(handle) != Some(DATA_VIEW_KIND) {
+        return Err("Expected an attached, in-bounds DataView.".into());
+    }
+    operation(c.vm).inspect_err(|message| {
+        errors::raise(c, builtin::RangeError.id, message);
+    })
 }
 
 pub(super) fn range(c: &mut Calls<'_>, args: &[u64]) -> Result<[V; 2], String> {
@@ -120,7 +136,9 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
         } else {
             None
         };
-        let word = c.vm.aot_data_word(handle, offset, little, value)?;
+        let word = access(c, handle, |vm| {
+            vm.aot_data_word(handle, offset, little, value)
+        })?;
         return if write {
             Ok(UNDEF)
         } else if id == js::DATA_VIEW_PROTO_GET_BIG_INT64 {
@@ -139,9 +157,6 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
     } else {
         [num(offset as f64), boolean(little), U]
     };
-    if c.vm.aot_view_kind(handle) != Some(DATA_VIEW_KIND) {
-        return Err("Expected an attached, in-bounds DataView.".into());
-    }
-    let result = c.vm.aot_buffer_method(&key, handle, &values)?;
+    let result = access(c, handle, |vm| vm.aot_buffer_method(&key, handle, &values))?;
     c.bindings.wrap(c.vm, result)
 }

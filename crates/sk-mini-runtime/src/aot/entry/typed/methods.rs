@@ -1,25 +1,21 @@
 use super::{
-    arrays,
-    buffer::{index, range},
-    checked_length, from_values, numbers, objects, view, Calls, UNDEF, V,
+    arrays, buffer::index, checked_length, from_values, numbers, objects, view, Calls, UNDEF, V,
 };
 use crate::aot::abi::js;
 use crate::aot::entry::{keyed, sort};
 use redjs::webapi::util::{enc_i32, NULL};
 
-fn values(c: &Calls<'_>, handle: V, start: usize, n: usize) -> Result<Vec<u64>, String> {
+fn values(c: &mut Calls<'_>, handle: V, start: usize, n: usize) -> Result<Vec<u64>, String> {
     (start..start + n)
         .map(|i| {
-            c.vm.aot_typed_get(handle, i)
-                .ok_or_else(|| "Typed array range is out of bounds.".into())
+            super::read(c, handle, i)?.ok_or_else(|| "Typed array range is out of bounds.".into())
         })
         .collect()
 }
 
 fn write_values(c: &mut Calls<'_>, handle: V, start: usize, values: &[u64]) -> Result<(), String> {
     for (i, &v) in values.iter().enumerate() {
-        let n = numbers::number(c, v)?;
-        c.vm.buffer_write(handle, start + i, n);
+        super::write(c, handle, start + i, v)?;
     }
     Ok(())
 }
@@ -35,7 +31,7 @@ fn set(c: &mut Calls<'_>, handle: V, source: u64, offset: u64) -> Result<u64, St
         if c.vm.aot_view_kind(h).is_none() {
             return Err("Cannot read a detached or out-of-bounds typed array.".into());
         }
-        c.vm.items(h).unwrap().len()
+        c.vm.typed_len(h).unwrap()
     } else if let Some(n) = keyed::read_length(c, source) {
         n as u32 as usize
     } else {
@@ -47,25 +43,52 @@ fn set(c: &mut Calls<'_>, handle: V, source: u64, offset: u64) -> Result<u64, St
         return Err("TypedArray.set source exceeds the destination range.".into());
     }
     if let Some(h) = source_view {
-        // A shared backing store permits overlap, even between different element types.
-        let copy = values(c, h, 0, count)?;
-        write_values(c, handle, start, &copy)?;
+        c.vm.copy_typed(handle, start, h, 0, count)?;
     } else {
         for i in 0..count {
             let item = keyed::read(c, source, enc_i32(i as i32))?;
-            let n = numbers::coerce(c, item)?;
-            c.vm.buffer_write(handle, start + i, n);
+            super::write(c, handle, start + i, item)?;
         }
     }
     Ok(UNDEF)
 }
 
+fn bounds(c: &mut Calls<'_>, len: usize, args: &[u64]) -> Result<(usize, usize), String> {
+    let mut at = |i, default| match args.get(i).copied() {
+        None | Some(UNDEF) => Ok(default),
+        Some(v) => numbers::coerce(c, v).map(|n| arrays::bound(len as i64, n as i64)),
+    };
+    Ok((at(0, 0)?, at(1, len)?))
+}
+
+fn subarray(c: &mut Calls<'_>, receiver: u64, handle: V, args: &[u64]) -> Result<u64, String> {
+    let (k, buffer, offset) = c.vm.subarray_source(handle).ok_or("Missing typed array.")?;
+    let len = c.vm.typed_len(handle).unwrap();
+    let tracking = c.vm.aot_view_mode(handle) & 1 != 0 && args.get(1).is_none_or(|&v| v == UNDEF);
+    let (start, end) = bounds(c, len, args)?;
+    let ty = super::TYPES.iter().find(|r| r.kind == k).unwrap();
+    let offset = offset + start * ty.width as usize;
+    let ctor =
+        super::custom_species(c, receiver, k)?.unwrap_or(c.bindings.intrinsics[&ty.class.id].bits);
+    let buffer = c.bindings.wrap(c.vm, buffer)?;
+    let values = [
+        buffer,
+        redjs::webapi::util::enc_f64(offset as f64),
+        enc_i32(end.saturating_sub(start) as i32),
+    ];
+    let argc = if tracking { 2 } else { 3 };
+    super::construct_species(c, ctor, k, &values[..argc], 0).map(|p| p.0)
+}
+
 pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
     let handle = view(c, receiver).ok_or("Expected a typed array receiver.")?;
+    if id == js::TYPED_ARRAY_PROTO_SUBARRAY {
+        return subarray(c, receiver, handle, args);
+    }
     let k =
         c.vm.aot_view_kind(handle)
             .ok_or("The typed array is detached or out of bounds.")?;
-    let len = c.vm.items(handle).unwrap().len();
+    let len = c.vm.typed_len(handle).unwrap();
     let arg = |i| args.get(i).copied().unwrap_or(UNDEF);
     let mut relative = |v| -> Result<i64, String> {
         let pos = numbers::coerce(c, v)? as i64;
@@ -83,12 +106,22 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
             }
             let current = checked_length(c, handle)?;
             let count = count.min(current.saturating_sub(start.max(target)));
-            let copy = values(c, handle, start, count)?;
-            write_values(c, handle, target, &copy)?;
+            if count != 0 {
+                c.vm.copy_typed(handle, target, handle, start, count)?;
+            }
             Ok(receiver)
         }
         js::TYPED_ARRAY_PROTO_FILL => {
-            let value = numbers::coerce(c, arg(0))?;
+            let word = if matches!(k, 10 | 11) {
+                Some(super::super::bigint::to_u64(c, arg(0))?)
+            } else {
+                None
+            };
+            let value = if word.is_none() {
+                numbers::coerce(c, arg(0))?
+            } else {
+                0.
+            };
             let start = arrays::bound(len as i64, numbers::coerce(c, arg(1))? as i64);
             let end = if arg(2) == UNDEF {
                 len
@@ -96,52 +129,69 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
                 arrays::bound(len as i64, numbers::coerce(c, arg(2))? as i64)
             };
             let current = checked_length(c, handle)?;
-            for i in start..end.min(current) {
-                c.vm.buffer_write(handle, i, value);
+            if let Some(word) = word {
+                for i in start..end.min(current) {
+                    c.vm.write_bigint(handle, i, word);
+                }
+            } else {
+                c.vm.fill_typed(handle, start, end.min(current), value);
             }
             Ok(receiver)
         }
-        js::TYPED_ARRAY_PROTO_REVERSE
-        | js::TYPED_ARRAY_PROTO_SLICE
-        | js::TYPED_ARRAY_PROTO_SUBARRAY => {
-            let result = match id {
-                js::TYPED_ARRAY_PROTO_REVERSE => {
-                    c.vm.aot_buffer_method("seq.reverse", handle, &[])?
-                }
-                _ => {
-                    let values = range(c, args)?;
-                    let key = if id == js::TYPED_ARRAY_PROTO_SLICE {
-                        "seq.slice"
-                    } else {
-                        "seq.subarray"
-                    };
-                    c.vm.aot_buffer_method(key, handle, &values)?
-                }
-            };
+        js::TYPED_ARRAY_PROTO_REVERSE => {
+            let result = c.vm.aot_buffer_method("seq.reverse", handle, &[])?;
             c.bindings.wrap(c.vm, result)
+        }
+        js::TYPED_ARRAY_PROTO_TO_REVERSED => {
+            let (bits, to) = super::output(c, k, len)?;
+            c.vm.copy_typed(to, 0, handle, 0, len)?;
+            c.vm.aot_buffer_method("seq.reverse", to, &[])?;
+            Ok(bits)
+        }
+        js::TYPED_ARRAY_PROTO_SLICE => {
+            let (start, end) = bounds(c, len, args)?;
+            let count = end.saturating_sub(start);
+            let (bits, to) = super::species_output(c, receiver, k, count)?;
+            if count > 0 {
+                let n = checked_length(c, handle)?.min(end).saturating_sub(start);
+                if n != 0 {
+                    c.vm.slice_typed(to, handle, start, n)?;
+                }
+            }
+            Ok(bits)
         }
         js::TYPED_ARRAY_PROTO_SET => set(c, handle, arg(0), arg(1)),
         js::TYPED_ARRAY_PROTO_SORT
-        | js::TYPED_ARRAY_PROTO_TO_REVERSED
         | js::TYPED_ARRAY_PROTO_TO_SORTED
         | js::TYPED_ARRAY_PROTO_WITH => {
             let replacement = if id == js::TYPED_ARRAY_PROTO_WITH {
                 let i = relative(arg(0))? as usize;
-                let v = redjs::webapi::util::enc_f64(numbers::coerce(c, arg(1))?);
+                let v = if matches!(k, 10 | 11) {
+                    let word = super::super::bigint::to_u64(c, arg(1))?;
+                    super::super::bigint::from_u64(c, word)?
+                } else {
+                    redjs::webapi::util::enc_f64(numbers::coerce(c, arg(1))?)
+                };
+                if i >= c.vm.typed_len(handle).unwrap_or_default() {
+                    let message = "TypedArray.with index out of bounds.";
+                    super::super::errors::raise(
+                        c,
+                        crate::aot::abi::builtin::RangeError.id,
+                        message,
+                    );
+                    return Err(message.into());
+                }
                 Some((i, v))
             } else {
                 None
             };
             let mut list = values(c, handle, 0, len)?;
-            match id {
-                js::TYPED_ARRAY_PROTO_TO_REVERSED => list.reverse(),
-                js::TYPED_ARRAY_PROTO_WITH => {
-                    let (i, value) = replacement.unwrap();
-                    *list
-                        .get_mut(i)
-                        .ok_or("TypedArray.with index out of bounds.")? = value;
-                }
-                _ => sort::stable(c, &mut list, arg(0), true)?,
+            if let Some((i, value)) = replacement {
+                *list
+                    .get_mut(i)
+                    .ok_or("TypedArray.with index out of bounds.")? = value;
+            } else {
+                sort::stable(c, &mut list, arg(0), true)?;
             }
             if id == js::TYPED_ARRAY_PROTO_SORT {
                 write_values(c, handle, 0, &list)?;

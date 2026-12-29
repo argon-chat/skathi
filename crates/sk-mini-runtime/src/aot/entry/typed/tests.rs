@@ -16,6 +16,214 @@ fn numbers(source: &str, expected: &[f64]) {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn bigint_views_share_words_and_convert_without_number_rounding() {
+    numbers(
+        r#"() {
+        const signed = new BigInt64Array([-1n, 9007199254740993n, 0n]);
+        const unsigned = new BigUint64Array(signed.buffer);
+        unsigned[2] = 18446744073709551618n;
+        const view = new DataView(signed.buffer);
+        const copy = new BigUint64Array(signed);
+        const sorted = signed.slice().sort();
+        const mapped = unsigned.map(n => n + 1n);
+        const out = [
+            unsigned[0] === 18446744073709551615n,
+            signed[2] === 2n,
+            view.getBigInt64(8, true) === 9007199254740993n,
+            copy[0] === unsigned[0],
+            sorted[0] === -1n && sorted[1] === 2n,
+            mapped[0] === 0n && mapped[1] === 9007199254740994n,
+            Object.getOwnPropertyDescriptor(signed, "0")?.value === -1n
+        ];
+        let failed = false;
+        try { new Uint32Array(3).set(signed as unknown as Uint32Array); }
+        catch (e) { failed = e instanceof TypeError; }
+        out.push(failed);
+        return out.map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 8],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn non_extensible_bigint_views_keep_existing_elements_writable() {
+    numbers(
+        r#"() {
+        const signed = new BigInt64Array([1n]);
+        const unsigned = new BigUint64Array([1n]);
+        Object.preventExtensions(signed);
+        Object.preventExtensions(unsigned);
+        return [
+            Reflect.set(signed, "0", -2n), signed[0] === -2n,
+            Reflect.set(unsigned, "0", 2n), unsigned[0] === 2n,
+            Reflect.set({}, "0", 3n, unsigned), unsigned[0] === 3n,
+            !Reflect.set(signed, "tag", 1)
+        ].map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 7],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_writes_distinguish_target_and_receiver_bounds() {
+    numbers(
+        r#"() {
+        const target = new BigInt64Array([1n]);
+        const shorter = new BigUint64Array(0);
+        const other = {};
+        let calls = 0;
+        const value = { valueOf() { ++calls; return 2n; } };
+        Object.preventExtensions(target);
+        return [
+            !Reflect.set(target, "0", value, shorter),
+            Reflect.set(target, "1", value, other),
+            !Object.hasOwn(other, "1"), calls === 0,
+            Reflect.set(target, "1", value), calls === 1,
+            target[0] === 1n
+        ].map(v => v ? 1 : 0);
+    }"#,
+        &[1.; 7],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn bigint_element_writes_skip_proxy_prototypes() {
+    numbers(
+        r#"() {
+        const view = new BigInt64Array([1n]);
+        let calls = 0;
+        Object.setPrototypeOf(view, new Proxy({}, { set() { ++calls; return false; } }));
+        return [Reflect.set(view, "0", 2n) ? 1 : 0, view[0] === 2n ? 1 : 0, calls];
+    }"#,
+        &[1., 1., 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_species_respects_constructor_getters_and_custom_views() {
+    numbers(
+        r#"() {
+        const bytes = new Uint8Array([10, 20, 30]);
+        let calls = 0;
+        Object.defineProperty(bytes, "constructor", {
+            get() { ++calls; return { [Symbol.species]: Uint16Array }; }
+        });
+        const sub = bytes.slice(1);
+        const mapped = bytes.map(x => x + 256);
+        const selected = bytes.filter(x => x !== 20);
+        return [calls, sub.BYTES_PER_ELEMENT, sub[0], mapped[2], selected[1]];
+    }"#,
+        &[3., 2., 20., 286., 30.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_slice_keeps_the_requested_length_across_species_resizes() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(4, {maxByteLength: 8});
+        const source = new Uint8Array(buffer);
+        source.set([2, 4, 6, 8]);
+        Object.defineProperty(source, "constructor", {
+            get() { buffer.resize(2); return undefined; }
+        });
+        const shrunk = source.slice(-3);
+        const tracking = new Uint8Array(buffer);
+        Object.defineProperty(tracking, "constructor", {
+            get() { buffer.resize(8); return { [Symbol.species]: Uint8Array }; }
+        });
+        const grown = tracking.slice(1);
+        return [shrunk.length, shrunk[0], shrunk[1] ?? -1, shrunk[2] ?? -1, grown.length, grown[0]];
+    }"#,
+        &[3., 4., 0., 0., 1., 4.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_slice_reads_overlapping_species_results_in_order() {
+    numbers(
+        r#"() {
+        const bytes = new Uint8Array([1, 2, 3, 4]);
+        Object.defineProperty(bytes, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new Uint8Array(bytes.buffer, 1, n); }
+        }});
+        const a = bytes.slice(0, 3);
+        const source = new Uint8Array([255, 2, 3, 4]);
+        Object.defineProperty(source, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new Int8Array(source.buffer, 1, n); }
+        }});
+        const b = source.slice(0, 3);
+        const words = new BigInt64Array([-1n, 2n, 3n]);
+        Object.defineProperty(words, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new BigUint64Array(words.buffer, 8, n); }
+        }});
+        const c = words.slice(0, 2);
+        return [a[0], a[1], a[2], b[0], b[1], b[2], c[1] === 18446744073709551615n ? 1 : 0];
+    }"#,
+        &[1., 1., 1., -1., -1., -1., 1.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_subarray_keeps_the_original_offset_across_species_resizes() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(12, {maxByteLength: 16});
+        const source = new Uint16Array(buffer, 4, 4);
+        Object.defineProperty(source, "constructor", {
+            get() { buffer.resize(8); return { [Symbol.species]: Uint8Array }; }
+        });
+        const first = source.subarray(1, 3);
+        const empty = source.subarray();
+        return [first.byteOffset, first.length, source.byteOffset, empty.byteOffset, empty.length];
+    }"#,
+        &[6., 2., 0., 4., 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_buffer_views_share_the_last_page() {
+    numbers(
+        r#"() {
+        const n = 16 * 1024 * 1024;
+        const buffer = new ArrayBuffer(n);
+        const bytes = new Uint8Array(buffer);
+        const words = new Uint32Array(buffer);
+        const last = words.length - 1;
+        words[last] = 0x12345678;
+        bytes[n - 1] = 0x40;
+        return [bytes.length, words.length, bytes[n - 4], words[last], bytes[0]];
+    }"#,
+        &[16777216., 4194304., 120., 0x40345678 as f64, 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_word_array_counts_bytes_and_rejects_oversized_storage() {
+    numbers(
+        r#"() {
+        const words = new Uint32Array(20 * 1024 * 1024);
+        words[words.length - 1] = 42;
+        const tail = words.subarray(-1);
+        let length: number;
+        try { length = new Uint32Array(32 * 1024 * 1024 + 1).byteLength; } catch { length = -1; }
+        return [words.byteLength, tail.byteOffset, tail[0], length];
+    }"#,
+        &[83886080., 83886076., 42., -1.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_buffer_data_view_direct_access() {
     numbers(
         r#"() {
@@ -43,6 +251,34 @@ fn native_buffer_data_view_direct_access() {
             1.,
             0.,
         ],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn data_view_range_errors_respect_coercion_order() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(8);
+        const view = new DataView(buffer);
+        const result = [];
+        const value = { valueOf() { result.push(1); return 42; } } as unknown as number;
+        for (const index of [-1, Infinity, 2 ** 53, 2 ** 32, 5]) {
+            try { view.setUint32(index, value); }
+            catch (e) { result.push(e instanceof RangeError ? 2 : 0); }
+        }
+        try { view.setUint32(-Infinity, 39); }
+        catch (e) { result.push(e instanceof RangeError ? 2 : 0); }
+        result.push(view.getUint32(0));
+        try { view.getBigInt64(1); }
+        catch (e) { result.push(e instanceof RangeError ? 3 : 0); }
+        result.push(view.getUint32(4));
+        buffer.transfer();
+        try { view.getBigInt64(1); }
+        catch (e) { result.push(e instanceof TypeError ? 4 : 0); }
+        return result;
+    }"#,
+        &[2., 2., 2., 1., 2., 1., 2., 2., 0., 3., 0., 4.],
     );
 }
 
@@ -129,6 +365,44 @@ fn native_buffer_resize_tracks_aliases_and_detach() {
         &[
             2., 0., 11., 2., 0., 2., 16., 1., 0., 0., 0., 1., 0., 4., 42., 42.,
         ],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn to_reversed_copies_bigint_words_without_boxing_each_element() {
+    fixture(
+        r#"() {
+            const source = new BigInt64Array(4096);
+            source[0] = -1n;
+            source[4095] = 9007199254740993n;
+            Object.defineProperty(source, "constructor", { get() { throw new Error("species"); } });
+            const copy = source.toReversed();
+            return copy[0] === 9007199254740993n && copy[4095] === -1n &&
+                source[0] === -1n && source.buffer !== copy.buffer;
+        }"#,
+        |m, f| {
+            let before = m.vm.stats()["peakSlots"].as_u64().unwrap();
+            // SAFETY: the fixture only accesses its own typed arrays.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+            let growth = m.vm.stats()["peakSlots"].as_u64().unwrap() - before;
+            assert!(growth < 4096, "allocated {growth} additional slots");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn to_reversed_preserves_nan_payload_and_negative_zero() {
+    numbers(
+        r#"() {
+            const words = new Uint32Array([0x7fc01234, 0x80000000]);
+            const floats = new Float32Array(words.buffer);
+            const bits = new Uint32Array(floats.toReversed().buffer);
+            return [bits[0], bits[1]];
+        }"#,
+        &[0x8000_0000u32 as f64, 0x7fc0_1234 as f64],
     );
 }
 

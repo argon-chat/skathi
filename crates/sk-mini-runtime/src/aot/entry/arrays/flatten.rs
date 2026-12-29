@@ -18,7 +18,8 @@ pub(super) fn flatten(
         numbers::coerce(c, first)? as usize
     };
     let this = args.get(1).copied().unwrap_or(UNDEF);
-    access::species(c, receiver)?;
+    let custom = access::species(c, receiver, 0)?;
+    let mut index = 0;
     let mut result = Array::new(&[])?;
     let mut stack = vec![(receiver, 0..len)];
     while let Some((source, indices)) = stack.last_mut() {
@@ -38,11 +39,17 @@ pub(super) fn flatten(
                 return Err("Array nesting exceeds the mini flattening limit.".into());
             }
             stack.push((value, 0..access::length(c, value)?));
+        } else if let Some(target) = custom {
+            access::define(c, target, index, value)?;
+            index += 1;
         } else {
             result.put(result.len(), value)?;
         }
     }
-    make(c, result)
+    match custom {
+        Some(target) => Ok(target),
+        None => make(c, result),
+    }
 }
 
 #[cfg(test)]

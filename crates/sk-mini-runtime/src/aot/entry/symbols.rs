@@ -15,6 +15,24 @@ const DYNAMIC: u32 = 0xc000_0000;
 const NO_DESCRIPTION: u64 = 1 << 32;
 const REGISTERED: u64 = 1 << 33;
 
+pub(super) fn number_label(n: f64) -> String {
+    if n == 0. {
+        "0".into()
+    } else if n.is_infinite() {
+        if n > 0. {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        }
+    } else if n.abs() >= 1e21 {
+        format!("{n:e}").replace('e', "e+")
+    } else if n.abs() < 1e-6 {
+        format!("{n:e}")
+    } else {
+        n.to_string()
+    }
+}
+
 // Order follows WellKnownSymbol. The IDs are from the pinned builtin table.
 const WELL_KNOWN: [(u32, &str); 15] = [
     (js::SYMBOL_ASYNC_DISPOSE, "asyncDispose"),
@@ -263,23 +281,7 @@ impl Calls<'_> {
             NULL => "null".to_owned(),
             UNDEF => "undefined".to_owned(),
             _ if let Some(n) = super::bigint::get(self, value) => n.to_string(),
-            _ if let Some(n) = dec_f64(value) => {
-                if n == 0. {
-                    "0".into()
-                } else if n.is_infinite() {
-                    if n > 0. {
-                        "Infinity".into()
-                    } else {
-                        "-Infinity".into()
-                    }
-                } else if n.abs() >= 1e21 {
-                    format!("{n:e}").replace('e', "e+")
-                } else if n.abs() < 1e-6 {
-                    format!("{n:e}")
-                } else {
-                    n.to_string()
-                }
-            }
+            _ if let Some(n) = dec_f64(value) => number_label(n),
             _ => return Err("Expected an AOT primitive convertible to a string.".into()),
         };
         Ok(label.encode_utf16().collect())

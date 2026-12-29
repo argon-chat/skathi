@@ -514,7 +514,7 @@ impl Vm {
     fn promise_group(&mut self, kind: Group, source: V) -> V {
         let target = self.promise_new();
         let items = match self.cell(source) {
-            Some(Cell::List(items) | Cell::Typed(items, _)) => items.clone(),
+            Some(Cell::List(_) | Cell::Typed) => self.sequence_snapshot(source).unwrap(),
             _ if let Some(text) = self.str_ref(source) => text
                 .to_owned()
                 .chars()

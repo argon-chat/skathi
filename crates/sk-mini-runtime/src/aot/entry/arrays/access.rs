@@ -5,11 +5,12 @@ use crate::aot::abi::js;
 use crate::aot::abi::op;
 
 pub(in crate::aot::entry) fn length(c: &mut Calls<'_>, base: u64) -> Result<usize, String> {
-    if let Some(view) = super::super::typed::view(c, base) {
+    if let Some(view) = super::super::typed::view(c, base)
+        && !c.vm.native_cells.members.contains_key(&base)
+    {
         return c
             .vm
-            .items(view)
-            .map(Vec::len)
+            .typed_len(view)
             .ok_or_else(|| "Missing typed array storage.".into());
     }
     if let Some(len) = keyed::read_length(c, base) {
@@ -24,6 +25,18 @@ pub(in crate::aot::entry) fn length(c: &mut Calls<'_>, base: u64) -> Result<usiz
     Ok(len)
 }
 
+// Avoid interning a name for every hole. Accessors and Object.prototype
+// properties already have a key, but Array.prototype can have raw elements.
+pub(super) fn plain_hole(c: &mut Calls<'_>, base: u64, index: usize) -> bool {
+    let array = c.bindings.intrinsics[&js::ARRAY_PROTOTYPE].bits;
+    let object = c.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits;
+    objects::parent(c, base) == array
+        && matches!(c.vm.native_cell(array), Some(NativeCell::Array(a)) if index >= a.len())
+        && objects::parent(c, array) == object
+        && objects::parent(c, object) == super::NULL
+        && c.layout.lookup(&c.image, &index.to_string()).is_none()
+}
+
 // Missing elements stay holes for HasProperty-based methods. Methods using
 // Get must instead run the get trap even when the property does not exist.
 pub(in crate::aot::entry) fn element(
@@ -33,16 +46,18 @@ pub(in crate::aot::entry) fn element(
     check: bool,
 ) -> Result<u64, String> {
     if let Some(view) = super::super::typed::view(c, base) {
-        return Ok(c
-            .vm
-            .aot_typed_get(view, index)
-            .unwrap_or(if check { 0 } else { UNDEF }));
+        return Ok(
+            super::super::typed::read(c, view, index)?.unwrap_or(if check { 0 } else { UNDEF }),
+        );
     }
     match c.vm.native_cell(base) {
         Some(NativeCell::Array(a)) => {
             let value = a.elements().nth(index).unwrap_or(0);
             if value != 0 {
                 return Ok(value);
+            }
+            if plain_hole(c, base, index) {
+                return Ok(if check { 0 } else { UNDEF });
             }
         }
         Some(NativeCell::String(_)) => return keyed::read(c, base, enc_i32(index as i32)),
@@ -78,7 +93,7 @@ pub(super) fn spreadable(c: &mut Calls<'_>, source: u64) -> Result<bool, String>
     })
 }
 
-pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
+pub(super) fn species(c: &mut Calls<'_>, base: u64, len: usize) -> Result<Option<u64>, String> {
     if is_array(c, base) {
         let key = c.layout.intern(&c.image, "constructor")?;
         if let Some(ctor) = objects::get(c, base, key)?
@@ -92,11 +107,33 @@ pub(super) fn species(c: &mut Calls<'_>, base: u64) -> Result<(), String> {
             if !matches!(species, UNDEF | super::NULL)
                 && species != c.bindings.intrinsics[&js::ARRAY].bits
             {
-                return Err("A custom array species is unsupported in mini.".into());
+                return super::super::classes::construct(
+                    c,
+                    species,
+                    species,
+                    &[enc_i32(len as i32)],
+                )
+                .map(Some);
             }
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(super) fn define(
+    c: &mut Calls<'_>,
+    target: u64,
+    index: usize,
+    value: u64,
+) -> Result<(), String> {
+    let key = c.layout.intern(&c.image, &index.to_string())?;
+    super::super::descriptors::define_field(c, target, key, value)
+}
+
+pub(super) fn finish(c: &mut Calls<'_>, target: u64, len: usize) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, "length")?;
+    objects::put(c, target, key, enc_i32(len as i32))?;
+    Ok(target)
 }
 
 pub(super) fn at(c: &mut Calls<'_>, base: u64, index: u64) -> Result<u64, String> {

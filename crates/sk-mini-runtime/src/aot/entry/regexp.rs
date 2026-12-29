@@ -13,7 +13,6 @@ pub(super) use exec::{method, next_match, string_method};
 mod replace;
 mod split;
 pub(super) use replace::replace_method;
-pub(super) use split::split;
 
 type InstancePtr = *const *const RuntimeTable;
 const RECORDS: usize = 18;

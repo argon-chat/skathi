@@ -115,7 +115,7 @@ fn given(value: u64) -> Result<Array, String> {
 }
 
 fn make(c: &mut Calls<'_>, array: Array) -> Result<u64, String> {
-    Ok(c.vm.alloc_native(NativeCell::Array(array))?.bits)
+    c.vm.alloc_image_array(array)
 }
 
 fn read<'a>(c: &'a Calls<'_>, address: u64) -> Result<&'a Array, String> {
@@ -376,17 +376,21 @@ pub(super) fn iterate(
     } else {
         accumulator.unwrap_or(UNDEF)
     };
-    if typed_kind.is_none() && matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
-        access::species(c, receiver)?;
-    }
+    let custom =
+        if typed_kind.is_none() && matches!(id, js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP) {
+            access::species(c, receiver, if id == js::ARRAY_PROTO_MAP { len } else { 0 })?
+        } else {
+            None
+        };
+    let mut kept = 0;
     let mapped = if id == js::ARRAY_PROTO_MAP
         && let Some(kind) = typed_kind
     {
-        Some(typed::output(c, kind, len)?)
+        Some(typed::species_output(c, receiver, kind, len)?)
     } else {
         None
     };
-    let mut output = if id == js::ARRAY_PROTO_MAP && mapped.is_none() {
+    let mut output = if id == js::ARRAY_PROTO_MAP && mapped.is_none() && custom.is_none() {
         vec![0; len]
     } else {
         vec![]
@@ -424,7 +428,14 @@ pub(super) fn iterate(
         };
         match id {
             js::ARRAY_PROTO_EVERY if !c.truthy(result) => return Ok(enc_bool(false)),
-            js::ARRAY_PROTO_FILTER if c.truthy(result) => output.push(value),
+            js::ARRAY_PROTO_FILTER if c.truthy(result) => {
+                if let Some(target) = custom {
+                    access::define(c, target, kept, value)?;
+                    kept += 1;
+                } else {
+                    output.push(value);
+                }
+            }
             js::ARRAY_PROTO_FIND | js::ARRAY_PROTO_FIND_LAST if c.truthy(result) => {
                 return Ok(value);
             }
@@ -433,8 +444,9 @@ pub(super) fn iterate(
             }
             js::ARRAY_PROTO_MAP => {
                 if let Some((_, handle)) = mapped {
-                    let value = numbers::coerce(c, result)?;
-                    c.vm.buffer_write(handle, i, value);
+                    typed::write(c, handle, i, result)?;
+                } else if let Some(target) = custom {
+                    access::define(c, target, i, result)?;
                 } else {
                     output[i] = result;
                 }
@@ -444,11 +456,20 @@ pub(super) fn iterate(
             _ => {}
         }
     }
+    if let Some(target) = custom {
+        return Ok(target);
+    }
     match id {
         js::ARRAY_PROTO_EVERY | js::ARRAY_PROTO_SOME => Ok(enc_bool(id == js::ARRAY_PROTO_EVERY)),
         js::ARRAY_PROTO_FILTER | js::ARRAY_PROTO_MAP => match (mapped, typed_kind) {
             (Some((bits, _)), _) => Ok(bits),
-            (_, Some(kind)) => typed::from_values(c, kind, &output),
+            (_, Some(kind)) => {
+                let (bits, handle) = typed::species_output(c, receiver, kind, output.len())?;
+                for (i, &v) in output.iter().enumerate() {
+                    typed::write(c, handle, i, v)?;
+                }
+                Ok(bits)
+            }
             _ => make(c, Array::new(&output)?),
         },
         js::ARRAY_PROTO_FIND_INDEX | js::ARRAY_PROTO_FIND_LAST_INDEX => Ok(enc_i32(-1)),
@@ -466,14 +487,15 @@ fn replace(
     count: usize,
     values: &[u64],
 ) -> Result<u64, String> {
-    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(a)) if a.len() == len) {
-        return mutate(c, base, |a| {
-            a.replace(at, count, values)?;
-            Ok(enc_i32(a.len() as i32))
-        });
-    }
     let new_len = len - count + values.len();
-    if new_len > 1_000_000 {
+    if let Some(NativeCell::Array(a)) = c.vm.native_cell(base) {
+        if a.len() == len && a.allows_bulk_writes() {
+            return mutate(c, base, |a| {
+                a.replace(at, count, values)?;
+                Ok(enc_i32(a.len() as i32))
+            });
+        }
+    } else if new_len > 1_000_000 {
         return Err("Array-like receiver exceeds the mini array budget.".into());
     }
     if values.len() < count {
@@ -552,22 +574,37 @@ fn concat(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String>
     if matches!(receiver, NULL | UNDEF) {
         return Err("Array.concat requires a non-null receiver.".into());
     }
-    access::species(c, receiver)?;
+    let custom = access::species(c, receiver, 0)?;
     let mut result = Array::new(&[])?;
+    let mut len = 0;
     for &source in std::iter::once(&receiver).chain(args) {
-        let start = result.len();
-        if !access::spreadable(c, source)? {
-            result.put(start, source)?;
-            continue;
+        let spread = access::spreadable(c, source)?;
+        let count = if spread {
+            access::length(c, source)?
+        } else {
+            1
+        };
+        if custom.is_none() {
+            result.set_len(len + count)?;
         }
-        let len = access::length(c, source)?;
-        result.set_len(start + len)?;
-        for i in 0..len {
-            let value = access::element(c, source, i, true)?;
+        for i in 0..count {
+            let value = if spread {
+                access::element(c, source, i, true)?
+            } else {
+                source
+            };
             if value != 0 {
-                result.put(start + i, value)?;
+                if let Some(target) = custom {
+                    access::define(c, target, len + i, value)?;
+                } else {
+                    result.put(len + i, value)?;
+                }
             }
         }
+        len += count;
+    }
+    if let Some(target) = custom {
+        return access::finish(c, target, len);
     }
     make(c, result)
 }
@@ -578,7 +615,16 @@ fn slice(c: &mut Calls<'_>, address: u64, from: i64, to: i64) -> Result<u64, Str
 }
 
 fn slice_range(c: &mut Calls<'_>, address: u64, start: usize, end: usize) -> Result<u64, String> {
-    access::species(c, address)?;
+    let count = end.saturating_sub(start);
+    if let Some(target) = access::species(c, address, count)? {
+        for i in 0..count {
+            let value = access::element(c, address, start + i, true)?;
+            if value != 0 {
+                access::define(c, target, i, value)?;
+            }
+        }
+        return access::finish(c, target, count);
+    }
     let kind = match c.vm.native_cell(address) {
         Some(NativeCell::Array(a)) => a.kind(),
         _ => Kind::Boxed,
@@ -600,11 +646,7 @@ fn splice(
 ) -> Result<u64, String> {
     let at = bound(len as i64, start);
     let count = (delete.max(0) as usize).min(len - at);
-    let result = if discard && matches!(c.vm.native_cell(addr), Some(NativeCell::Array(_))) {
-        1
-    } else {
-        slice_range(c, addr, at, at + count)?
-    };
+    let result = slice_range(c, addr, at, at + count)?;
     replace(c, addr, len, at, count, items)?;
     Ok(if discard { 1 } else { result })
 }
@@ -673,7 +715,7 @@ macro_rules! op {
 
 mod bulk;
 mod operations;
-pub(super) use operations::default_array_iterator;
+pub(super) use operations::{default_array_iterator, default_literal_iterator};
 mod prefetch;
 
 op!(value new_array(c, request: u32, ptr: *const u64) {
@@ -931,6 +973,114 @@ mod tests {
             panic!("Expected an array result");
         };
         a.elements().collect()
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn restricted_native_arrays_can_shrink_above_the_array_like_budget() {
+        fixture(
+            r#"() {
+                const size = 1_000_002;
+                const tail = new Array(size);
+                tail[size - 1] = 9;
+                Object.preventExtensions(tail);
+                const last = Array.prototype.pop.call(tail);
+                const head = new Array(size);
+                head[0] = 7;
+                Object.defineProperty(head, 1, {get(){ return 8; }, configurable: true});
+                head[size - 1] = 11;
+                const first = Array.prototype.shift.call(head);
+                return [last, tail.length, first, head.length, head[0], 1 in head, head[size - 2]].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: both arrays and the getter belong to the synchronous entry.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "9|1000001|7|1000001|8|false|11");
+                assert!(m.layout.lookup(&m.image, "500123").is_none());
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn restricted_shift_respects_inherited_accessors_and_readonly_elements() {
+        fixture(
+            r#"() {
+                const a = new Array(4);
+                let seen = 0;
+                const proto = Object.create(Array.prototype);
+                Object.defineProperty(proto, "1", {
+                    get() { return 11; },
+                    set(value) { seen = value; }
+                });
+                Object.setPrototypeOf(a, proto);
+                a[0] = 7;
+                a[2] = 18;
+                Object.preventExtensions(a);
+                const first = Array.prototype.shift.call(a);
+                const b = [3, 4];
+                Object.defineProperty(b, 0, {writable: false});
+                let blocked = false;
+                try { Array.prototype.shift.call(b); } catch (e) { blocked = e instanceof TypeError; }
+                return [first, a[0], seen, 2 in a, a.length, blocked, b.join()].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: the arrays and prototype belong to this synchronous entry.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "7|11|18|false|3|true|3,4");
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn borrowed_push_keeps_the_array_like_budget() {
+        fixture(
+            "() { return Array.prototype.push.call({ length: 1_000_000 }, 1); }",
+            |m, f| {
+                // SAFETY: the target is local to this entry.
+                let error = unsafe { m.call(f, &[]) }.unwrap_err();
+                assert!(error.contains("array budget"), "{error}");
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn sealed_array_length_preserves_index_getters() {
+        fixture(
+            r#"() {
+                const a = [1];
+                Object.defineProperty(a, "0", {get() { return 7; }, configurable: true});
+                Object.seal(a);
+                return !Reflect.set(a, "length", 0) && a.length === 1 && a[0] === 7;
+            }"#,
+            |m, f| {
+                // SAFETY: the sealed array and its getter belong to the image.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn splice_reads_and_deletes_index_getters() {
+        fixture(
+            r#"() {
+                const a = [1, 2];
+                Object.defineProperty(a, "1", {get() { return 9; }, configurable: true});
+                a.splice(0, 1);
+                const moved = a[0];
+                a.push(5);
+                return moved === 9 && a[1] === 5;
+            }"#,
+            |m, f| {
+                // SAFETY: all mutations target the entry's own array.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
     }
 
     #[test]

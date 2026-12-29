@@ -787,6 +787,32 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn uncaught_custom_errors_use_only_data_properties() {
+        fixture(
+            r#"(getter: boolean) {
+                globalThis.messageReads = 0;
+                if (getter) throw { get message() {
+                    globalThis.messageReads++;
+                    throw new Error("reentered");
+                } };
+                function Failure(text: string) { this.message = text; }
+                throw new Failure("assertion failed");
+            }"#,
+            |m, f| {
+                for (getter, expected) in
+                    [(false, "assertion failed"), (true, "JavaScript exception")]
+                {
+                    // SAFETY: this synchronous entry receives only a boxed boolean.
+                    let error = unsafe { m.call(f, &[Value::boolean(getter)]) }.unwrap_err();
+                    assert!(error.contains(expected), "{error}");
+                    assert_eq!(m.global("messageReads").unwrap().as_number(), Some(0.));
+                }
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn subsequent_calls_survive_an_uncaught_throw() {
         fixture(
             "(x: number) { if (x < 0) throw new Error('test failure'); return x; }",

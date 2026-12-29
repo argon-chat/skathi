@@ -13,7 +13,7 @@ impl Vm {
         let &Cell::Iter(source, index, mode) = self.cell(iterator)? else {
             return None;
         };
-        let item = self.items(source).and_then(|xs| xs.get(index)).copied();
+        let item = self.sequence_item(source, index);
         let Some(Cell::Iter(source, cursor, _)) = self.cell_mut(iterator) else {
             unreachable!()
         };
@@ -56,6 +56,13 @@ impl Vm {
         if let Some(x) = self.buffer_get(v, key) {
             return x;
         }
+        if (key == "bind" && self.callable(v)
+            || matches!(key, "transfer" | "transferToFixedLength" | "resize") && self.is_buffer(v))
+            && (!self.native_cells.active.is_null() || !self.native_cells.owner.is_null())
+        {
+            return crate::aot::entry::wrapper_method(self, v, key)
+                .unwrap_or_else(|e| self.fail(e));
+        }
         if matches!(self.cell(v), Some(Cell::Iter(..))) {
             match key {
                 "next" => return self.native("Iterator.prototype.next"),
@@ -63,7 +70,7 @@ impl Vm {
                 _ => {}
             }
         }
-        if key == "\0s0" && self.items(v).is_some() {
+        if key == "\0s0" && self.sequence_len(v).is_some() {
             return self.native("Array.prototype.values");
         }
         if key.starts_with('\0') {
@@ -86,16 +93,14 @@ impl Vm {
         if v == self.global && key == "globalThis" {
             return v;
         }
-        if self.items(v).is_some() || self.isstr(v) {
+        let len = self.sequence_len(v);
+        if len.is_some() || self.isstr(v) {
             if key == "length" {
-                return num(self
-                    .items(v)
-                    .map_or_else(|| self.text(v).encode_utf16().count(), Vec::len)
-                    as f64);
+                return num(len.unwrap_or_else(|| self.text(v).encode_utf16().count()) as f64);
             }
-            if let Ok(i) = key.parse::<usize>() {
-                if let Some(xs) = self.items(v) {
-                    return xs.get(i).copied().unwrap_or(U);
+            if let Some(i) = self.sequence_index(v, key) {
+                if len.is_some() {
+                    return self.sequence_item(v, i).unwrap_or(U);
                 }
                 return self.sequence(v, "at", &[num(i as f64)]);
             }
@@ -178,6 +183,7 @@ impl Vm {
                 "Symbol.toStringTag" => self.string("\0s1".into()),
                 "Symbol.asyncIterator" => self.string("\0s2".into()),
                 "Symbol.hasInstance" => self.string("\0s3".into()),
+                "Symbol.toPrimitive" => self.string(SYMBOL_TO_PRIMITIVE.into()),
                 "Math.PI" => num(std::f64::consts::PI),
                 "Math.E" => num(std::f64::consts::E),
                 _ => self.native(&path),
@@ -188,15 +194,15 @@ impl Vm {
                 "localStorage" | "WeakRef" | "Symbol" | "Reflect" | "RegExp" | "Date" | "Set"
                 | "TypeError" | "SyntaxError" | "RangeError" | "ReferenceError" | "EvalError"
                 | "URIError" | "AggregateError" | "ArrayBuffer" | "Uint8ClampedArray"
-                | "Uint32Array" | "Int8Array" | "Int16Array" | "DataView" | "TOML"
-                | "Frequency" | "Map" | "Float32Array" | "Uint8Array" | "Float64Array"
-                | "Int32Array" | "Uint16Array" | "Promise" | "queueMicrotask" | "Error"
-                | "JSON" | "Math" | "Array" | "Object" | "Number" | "String" | "Boolean"
-                | "console" => self.native(key),
+                | "Uint32Array" | "Int8Array" | "Int16Array" | "BigInt64Array"
+                | "BigUint64Array" | "DataView" | "TOML" | "Frequency" | "Map" | "Float32Array"
+                | "Uint8Array" | "Float64Array" | "Int32Array" | "Uint16Array" | "Promise"
+                | "queueMicrotask" | "Error" | "JSON" | "Math" | "Array" | "Object" | "Number"
+                | "String" | "Boolean" | "console" => self.native(key),
                 "undefined" | "PressureObserver" => U,
                 "NaN" => num(f64::NAN),
                 "Infinity" => num(f64::INFINITY),
-                _ => U,
+                _ => crate::aot::entry::read_global(self, key).unwrap_or_else(|e| self.fail(e)),
             };
         }
         U
@@ -205,11 +211,18 @@ impl Vm {
         if self.failed() {
             return U;
         }
-        if matches!(self.cell(v), Some(Cell::Typed(..))) {
-            if let Ok(i) = key.parse::<usize>() {
-                self.buffer_write(v, i, self.number(val));
+        let typed = matches!(self.cell(v), Some(Cell::Typed));
+        if typed {
+            if let Some(i) = crate::aot::entry::typed_index_name(key) {
+                self.typed_set(v, i, val);
+                return val;
             }
-            return val;
+            if matches!(
+                key,
+                "length" | "byteLength" | "byteOffset" | "buffer" | "BYTES_PER_ELEMENT"
+            ) {
+                return val;
+            }
         }
         if self.props(v).is_some_and(|o| o.frozen) {
             return self.fail("Object is frozen");
@@ -217,7 +230,12 @@ impl Vm {
         if self.prop_write(v, key, val) {
             return val;
         }
-        if let Some(o) = self.cell_mut(v).and_then(Cell::object_mut) {
+        let object = if typed {
+            self.props_mut(v)
+        } else {
+            self.cell_mut(v).and_then(Cell::object_mut)
+        };
+        if let Some(o) = object {
             o.fields.insert(key.into(), val);
             return val;
         }
@@ -315,7 +333,7 @@ impl Vm {
             return x;
         }
         if let Some(k) = key.strip_prefix("seq.") {
-            if matches!(self.cell(receiver), Some(Cell::Typed(..)))
+            if matches!(self.cell(receiver), Some(Cell::Typed))
                 && matches!(k, "push" | "pop" | "splice" | "shift" | "unshift")
             {
                 return self.fail("Cannot resize typed array");
@@ -359,7 +377,7 @@ impl Vm {
             }
             "Object.fromEntries" => {
                 let obj = self.object(None);
-                let Some(xs) = self.items(a).cloned() else {
+                let Some(xs) = self.sequence_snapshot(a) else {
                     return self.fail("Expected pairs");
                 };
                 for entry in xs {
@@ -592,6 +610,9 @@ impl Vm {
                     .or_else(|| self.bridge.classes.name(this).map(str::to_owned))
                     .unwrap_or_else(|| "Object".into());
                 self.string(format!("[object {tag}]"))
+            }
+            "Reflect.construct" => {
+                crate::aot::entry::reflect_construct(self, args).unwrap_or_else(|e| self.fail(e))
             }
             "Reflect.set" => {
                 self.set(a, &self.text(b), args.get(2).copied().unwrap_or(U));

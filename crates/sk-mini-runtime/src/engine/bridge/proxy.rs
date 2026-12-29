@@ -59,11 +59,24 @@ impl Vm {
         let Some(list) = self.trap(handler, "ownKeys", &[target]) else {
             return Some(self.host_keys(target, all));
         };
-        let Some(items) = self.items(list) else {
+        let mut keys = if let Some(Cell::Aot(cell @ crate::aot::cell::NativeCell::Array(_))) =
+            self.cell(list)
+        {
+            crate::aot::entry::proxy_key_list(self, cell.address()).unwrap_or_else(|e| {
+                self.fail(e);
+                Vec::new()
+            })
+        } else if let Some(len) = self.sequence_len(list) {
+            (0..len)
+                .map(|i| {
+                    let key = self.sequence_item(list, i).unwrap_or(U);
+                    self.text(key)
+                })
+                .collect()
+        } else {
             self.fail("Proxy ownKeys must return an array");
             return Some(vec![]);
         };
-        let mut keys = items.iter().map(|&v| self.text(v)).collect::<Vec<_>>();
         if !all {
             keys.retain(|key| {
                 let Some(desc) = self.proxy_descriptor(proxy, key) else {
@@ -138,6 +151,49 @@ mod tests {
         });
         m.collect(true);
         assert!(m.cell(target).is_none() && m.cell(handler).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn host_proxy_own_keys_reads_native_array_elements() {
+        use crate::aot::{
+            entry::{tests::compile, Instance},
+            Image,
+        };
+
+        unsafe extern "sysv64" fn keys(g: G, _: G) -> u64 {
+            let mut list = 0;
+            // SAFETY: the callback creates and fills the array in its active context.
+            unsafe {
+                if glue::rjs_array_create(g, 2, &mut list) != glue::OK {
+                    return enc(U);
+                }
+                for (i, name) in ["second", "первый"].into_iter().enumerate() {
+                    let key = vm(g).string(name.into());
+                    if glue::rjs_define_index(g, list, i as u32, enc(key)) != glue::OK {
+                        return enc(U);
+                    }
+                }
+            }
+            list
+        }
+
+        let bytes = compile("globalThis.value = {};");
+        let image = Image::parse(&bytes).unwrap();
+        let mut instance = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the pinned instance owns this context until the end of the test.
+        let m = unsafe { vm(instance.context()) };
+        let target = m.object(None);
+        m.define_data(target, "первый", T, 0);
+        m.define_data(target, "second", T, 2);
+        let handler = m.object(None);
+        let trap = m.alloc(Cell::Host(keys as *const () as usize, 0, Object::default()));
+        m.define_data(handler, "ownKeys", trap, 0);
+        let ctor = m.get(m.global, "Proxy");
+        let proxy = m.construct_proxy(ctor, &[target, handler]);
+        assert_eq!(m.host_keys(proxy, true), ["second", "первый"]);
+        assert_eq!(m.host_keys(proxy, false), ["первый"]);
+        assert!(!m.failed());
     }
 
     #[test]

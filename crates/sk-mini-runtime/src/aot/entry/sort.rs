@@ -23,6 +23,11 @@ fn compare(
             .unwrap_or(Ordering::Equal));
     }
     if numeric {
+        if let Some(x) = super::bigint::get(c, a)
+            && let Some(y) = super::bigint::get(c, b)
+        {
+            return Ok(x.cmp(&y));
+        }
         let x = dec_f64(a).ok_or("Expected a numeric typed array element.")?;
         let y = dec_f64(b).ok_or("Expected a numeric typed array element.")?;
         return Ok(if x.is_nan() || y.is_nan() {

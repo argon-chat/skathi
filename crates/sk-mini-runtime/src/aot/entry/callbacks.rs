@@ -57,6 +57,33 @@ pub(crate) fn coerce_string(vm: &mut Vm, bits: u64) -> Result<V, String> {
     })
 }
 
+pub(crate) fn coerce_bigint_word(vm: &mut Vm, value: V) -> Result<u64, String> {
+    if vm.native_cells.active.is_null() && vm.native_cells.owner.is_null() {
+        let value = vm.number_primitive(value)?;
+        let bits = vm
+            .host_primitive(value)?
+            .ok_or("Expected a BigInt value.")?;
+        return super::bigint::primitive_word(vm, bits);
+    }
+    with_host_frame(vm, |c| {
+        let bits = c.bindings.wrap(c.vm, value)?;
+        super::bigint::to_u64(c, bits)
+    })
+}
+
+pub(crate) fn proxy_key_list(vm: &mut Vm, array: u64) -> Result<Vec<String>, String> {
+    with_host_frame(vm, |c| {
+        let len = super::arrays::access::length(c, array)?;
+        (0..len)
+            .map(|i| {
+                let bits = super::arrays::access::element(c, array, i, false)?;
+                let key = c.vm.host_value(bits)?;
+                Ok(c.vm.text(key))
+            })
+            .collect()
+    })
+}
+
 pub(crate) fn dispatch(vm: &mut Vm, callee: u64, this: V, args: &[V]) -> Result<V, String> {
     with_host_frame(vm, |c| c.redjs_call(callee, this, args))
 }
@@ -72,6 +99,37 @@ pub(crate) fn construct(vm: &mut Vm, callee: u64, args: &[V]) -> Result<V, Strin
         c.vm.native_cells
             .handle(bits)
             .ok_or_else(|| "Missing AOT instance handle.".into())
+    })
+}
+
+pub(crate) fn reflect_construct(vm: &mut Vm, args: &[V]) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let mut values = Vec::with_capacity(args.len().min(3));
+        for (i, &v) in args.iter().take(3).enumerate() {
+            if i != 1
+                && let Some(name) = c.vm.native_name(v)
+                && let Some(class) = c
+                    .bindings
+                    .constructors
+                    .values()
+                    .find(|r| r.spec.name == name)
+            {
+                values.push(c.bindings.intrinsics[&class.spec.id].bits);
+            } else {
+                values.push(c.bindings.wrap(c.vm, v)?);
+            }
+        }
+        let bits = super::proxy::reflect_construct(c, &values)?;
+        c.vm.host_value(bits)
+    })
+}
+
+pub(crate) fn wrapper_method(vm: &mut Vm, receiver: V, name: &str) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let base = c.bindings.wrap(c.vm, receiver)?;
+        let key = property_key(c, name)?;
+        let bits = super::objects::get(c, base, key)?.unwrap_or(super::UNDEF);
+        c.vm.host_value(bits)
     })
 }
 
@@ -96,6 +154,7 @@ fn symbol(c: &Calls<'_>, name: &str) -> Option<u64> {
         "\0s1" => js::SYMBOL_TO_STRING_TAG,
         "\0s2" => js::SYMBOL_ASYNC_ITERATOR,
         "\0s3" => js::SYMBOL_HAS_INSTANCE,
+        crate::engine::SYMBOL_TO_PRIMITIVE => js::SYMBOL_TO_PRIMITIVE,
         _ => return None,
     };
     Some(c.bindings.intrinsics[&id].bits)
@@ -183,6 +242,20 @@ pub(crate) fn read_symbol(vm: &mut Vm, receiver: V, key: u64) -> Result<V, Strin
     with_host_frame(vm, |c| {
         let base = c.bindings.wrap(c.vm, receiver)?;
         let bits = super::keyed::read(c, base, key)?;
+        c.vm.host_value(bits)
+    })
+}
+
+pub(crate) fn read_global(vm: &mut Vm, name: &str) -> Result<V, String> {
+    if vm.native_cells.active.is_null() && vm.native_cells.owner.is_null() {
+        return Ok(crate::engine::U);
+    }
+    with_host_frame(vm, |c| {
+        let Some(key) = c.layout.lookup(&c.image, name) else {
+            return Ok(crate::engine::U);
+        };
+        // A full lookup can reenter the host through a lazy global.
+        let bits = super::objects::lookup::get_own(c, c.globals.object.bits, key)?;
         c.vm.host_value(bits)
     })
 }
@@ -298,7 +371,7 @@ impl Calls<'_> {
             .map(|&v| self.bindings.wrap(self.vm, v))
             .collect::<Result<Vec<_>, _>>()?;
         let bits = self.host_call(callee, receiver, &args)?;
-        self.vm.host_value(bits)
+        super::promises::input(self, bits)
     }
 }
 
@@ -379,6 +452,32 @@ mod tests {
         // SAFETY: this is the synchronous, argument-free getter from the module above.
         let result = unsafe { m.call(&read, &[]) }.unwrap();
         assert_eq!(m.text(&result).unwrap(), "after");
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn host_can_bind_an_argument_to_a_native_callback() {
+        use redjs::webapi::util as u;
+        use std::ffi::c_void;
+
+        unsafe extern "sysv64" fn first(_: *mut c_void, frame: *mut c_void) -> u64 {
+            // SAFETY: the host passes a live callback frame with two arguments.
+            unsafe { u::cf_arg(frame, 0) }
+        }
+
+        let bytes = compile("globalThis.ready = true;");
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the instance owns the context and all functions through the synchronous calls.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            let callback = u::make_fn(g, "", 2, first);
+            let bind = u::get(g, callback, "bind");
+            let bound = u::call(g, bind, callback, &[u::UNDEF, u::enc_i32(42)]).unwrap();
+            let result = u::call(g, bound, u::UNDEF, &[u::enc_i32(7)]).unwrap();
+            assert_eq!(u::dec_f64(result), Some(42.));
+        }
     }
 
     #[test]

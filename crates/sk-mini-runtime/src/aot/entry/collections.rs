@@ -1,7 +1,8 @@
 use super::{
-    operations::calls, Calls, Header, NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
+    arrays, descriptors, objects, operations::calls, Calls, Header, Instance, NativeCell,
+    OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
 };
-use crate::aot::abi::{js, op, ty};
+use crate::aot::abi::{builtin, js, op, ty};
 use crate::aot::cell::Words;
 use redjs::webapi::util::{dec_f64, enc_bool, enc_i32};
 
@@ -9,6 +10,32 @@ mod iterator;
 mod methods;
 pub(super) use iterator::{for_each, is_iterator, iterator_call, step};
 pub(super) use methods::{group_by, set_operation};
+
+impl Instance<'_> {
+    pub(super) fn bind_collection_methods(&mut self) -> Result<(), String> {
+        let length = self.layout.intern(&self.image, "length")?;
+        let name = self.layout.intern(&self.image, "name")?;
+        for class in [builtin::Map, builtin::Set] {
+            for method in class.methods {
+                let (label, arity) = match method.name {
+                    "iterator" => continue,
+                    "keys" if class.id == builtin::Set.id => continue,
+                    "constructor" => (class.name, 0),
+                    "species" => ("get [Symbol.species]", 0),
+                    "size" => ("get size", 0),
+                    "clear" | "entries" | "keys" | "values" => (method.name, 0),
+                    "set" | "getOrInsert" | "getOrInsertComputed" | "groupBy" => (method.name, 2),
+                    _ => (method.name, 1),
+                };
+                let label = self.string(label)?;
+                for (key, value) in [(length, enc_i32(arity)), (name, label.bits)] {
+                    self.intrinsic_property(method.id, key, value, descriptors::CONFIGURABLE);
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 struct Map;
 #[skathi_macros::aot_class(Map)]
@@ -98,11 +125,7 @@ fn collection_method(
     if storage(c, receiver)?.0 != map {
         return Err("Incompatible collection receiver.".into());
     }
-    let spec = if map {
-        &crate::aot::abi::builtin::Map
-    } else {
-        &crate::aot::abi::builtin::Set
-    };
+    let spec = if map { &builtin::Map } else { &builtin::Set };
     match spec.method_name(id)? {
         "forEach" => for_each(c, receiver, map, args),
         "keys" | "values" | "entries" => iterator_call(c, id, receiver),
@@ -147,16 +170,16 @@ pub(super) fn populate(
         return Ok(owner);
     }
     let key = c.layout.intern(&c.image, if map { "set" } else { "add" })?;
-    let adder = super::objects::get(c, owner, key)?
+    let adder = objects::get(c, owner, key)?
         .filter(|&v| c.callable(v))
         .ok_or("The collection adder must be callable.")?;
-    super::arrays::consume(c, input, |c, item| {
+    arrays::consume(c, input, |c, item| {
         if map {
             if !super::numbers::is_object(c, item) {
                 return Err("Each Map entry must be an object.".into());
             }
-            let key = super::arrays::access::element(c, item, 0, false)?;
-            let value = super::arrays::access::element(c, item, 1, false)?;
+            let key = arrays::access::element(c, item, 0, false)?;
+            let value = arrays::access::element(c, item, 1, false)?;
             c.host_call(adder, owner, &[key, value])?;
         } else {
             c.host_call(adder, owner, &[item])?;
@@ -261,8 +284,38 @@ fn byte_index(words: &mut [u64]) -> &mut [u8] {
 pub(super) fn from_data(
     c: &mut Calls<'_>,
     map: bool,
+    source: Option<u64>,
     mut pairs: Vec<(u64, u64)>,
 ) -> Result<u64, String> {
+    let (class, name) = if map {
+        (&builtin::Map, "set")
+    } else {
+        (&builtin::Set, "add")
+    };
+    let proto = c.bindings.intrinsics[&class.prototype.unwrap()].bits;
+    let original = c.bindings.intrinsics[&class.member(name, true, false)].bits;
+    let key = c.layout.intern(&c.image, name)?;
+    // An adder getter can mutate its receiver even when it returns the original function.
+    if objects::own(c, proto, key)? != Some(original)
+        || descriptors::accessor(c, proto, key).is_some()
+        || !arrays::default_literal_iterator(c)?
+    {
+        let input = match source {
+            Some(array) => array,
+            None => {
+                let mut items = Vec::with_capacity(pairs.len());
+                for (key, value) in pairs {
+                    items.push(if map {
+                        arrays::of(c, &[key, value])?
+                    } else {
+                        key
+                    });
+                }
+                arrays::of(c, &items)?
+            }
+        };
+        return constructor(c, map, input);
+    }
     let owner = create(c, map)?;
     // Data literals intern strings and create distinct object literals. Normalize
     // numeric keys before collapsing duplicate entries in insertion order.

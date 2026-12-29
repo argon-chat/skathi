@@ -283,10 +283,10 @@ pub(crate) fn resume(vm: &mut Vm, owner: V, input: Result<V, V>) -> Result<(), S
         match c.run_native(|instance| unsafe { frame.enter(instance, pc, value, mode) }) {
             Ok(output) => {
                 promises::handle(c, frame.promise)?;
-                if output != frame.promise
-                    && let Ok(next) = promises::handle(c, output)
-                {
-                    c.vm.promise_settle(promise, false, next);
+                if output != frame.promise {
+                    // A fused async call can return its fulfillment value directly.
+                    let result = promises::input(c, output)?;
+                    c.vm.promise_settle(promise, false, result);
                 }
             }
             Err(error) => {

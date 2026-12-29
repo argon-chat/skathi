@@ -112,6 +112,7 @@ pub(super) fn accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
 
 pub(super) enum Write {
     Store,
+    Ignore,
     Proxy,
     Blocked,
     Setter(u64),
@@ -130,6 +131,16 @@ pub(super) fn write_mode_for(
     for _ in 0..256 {
         if c.is_namespace(base) {
             return Ok(Write::Blocked);
+        }
+        if let Some(in_bounds) = typed_element_in_bounds(c, base, key) {
+            // Only a direct write coerces the value even when the index is invalid.
+            return if base == receiver {
+                Ok(Write::Store)
+            } else if in_bounds {
+                receiver_store(c, receiver, key)
+            } else {
+                Ok(Write::Ignore)
+            };
         }
         if objects::own(c, base, key)?.is_some() {
             if let Some([_, setter]) = accessor(c, base, key) {
@@ -161,6 +172,8 @@ fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, Strin
     }
     let allowed = if !numbers::is_object(c, receiver) || c.is_namespace(receiver) {
         false
+    } else if let Some(in_bounds) = typed_element_in_bounds(c, receiver, key) {
+        in_bounds
     } else if objects::own(c, receiver, key)?.is_some() {
         accessor(c, receiver, key).is_none() && attributes(c, receiver, key) & WRITABLE != 0
     } else {
@@ -336,7 +349,7 @@ impl Description {
         {
             if self.is_accessor()
                 || self.mask & !self.attrs != 0
-                || c.vm.aot_typed_get(handle, index).is_none()
+                || index >= c.vm.typed_len(handle).unwrap_or_default()
             {
                 return if reflect {
                     Ok(enc_bool(false))
@@ -345,12 +358,11 @@ impl Description {
                 };
             }
             if let Some(value) = self.value {
-                let number = numbers::coerce(c, value)?;
-                c.vm.buffer_write(handle, index, number);
+                super::typed::write(c, handle, index, value)?;
             }
             return Ok(success);
         }
-        let old = objects::own(c, base, key)?;
+        let old = objects::resolved_own(c, base, key)?;
         let previous = accessor(c, base, key);
         let pair = if self.is_accessor() || previous.is_some() && !self.is_data() {
             let [get, set] = previous.unwrap_or([UNDEF; 2]);
@@ -422,9 +434,6 @@ impl Description {
         }
         if let Some(NativeCell::Array(array)) = c.vm.native_cell(base) {
             if let Some(index) = objects::index(c, key) {
-                if pair.is_some() {
-                    return Err("Indexed array accessors are unsupported in mini.".into());
-                }
                 if index >= array.len() && !array.length_writable() {
                     if reflect {
                         return Ok(enc_bool(false));
@@ -432,11 +441,23 @@ impl Description {
                     return Err("Cannot extend an array with read-only length.".into());
                 }
                 let attrs = crate::aot::array::IndexAttributes {
+                    accessor: pair.map(|_| key),
                     writable: after & WRITABLE != 0,
                     configurable: after & CONFIGURABLE != 0,
                     enumerable: after & ENUMERABLE != 0,
                 };
-                super::arrays::mutate(c, base, |a| a.define(index, value, attrs))?;
+                // A hole sends generated indexed reads through the descriptor-aware lookup.
+                let slot = if pair.is_some() { 0 } else { value };
+                super::arrays::mutate(c, base, |a| a.define(index, slot, attrs))?;
+                if let Some(pair) = pair {
+                    c.vm.native_cells
+                        .accessors
+                        .entry(base)
+                        .or_default()
+                        .insert(key, pair);
+                } else if let Some(map) = c.vm.native_cells.accessors.get_mut(&base) {
+                    map.remove(&key);
+                }
                 c.vm.native_store(base);
                 return Ok(success);
             }
@@ -470,11 +491,6 @@ impl Description {
         match c.vm.native_cell_mut(base) {
             Some(NativeCell::Object(o)) => {
                 if after != DEFAULT {
-                    if Header::kind(o[0]) == ty::COMPILED_OBJECT
-                        && c.layout.slot(o[0] as u32, key).is_some()
-                    {
-                        o[1] |= 1 << 27;
-                    }
                     c.layout.guard_stores(o)?;
                 }
             }
@@ -493,7 +509,7 @@ impl Description {
         if pair.is_some() || after & WRITABLE == 0 {
             super::arguments::detach(c, base, key, self.value);
         }
-        objects::store(c, base, key, value)?;
+        objects::store_with_descriptor(c, base, key, value, pair.is_some() || after != DEFAULT)?;
         if let Some(pair) = pair {
             c.vm.native_cells
                 .accessors
@@ -573,15 +589,28 @@ pub(super) fn define_native(
         .map(|_| ())
 }
 
-// Canonical numeric keys that cannot address any element still bypass ordinary properties.
+pub(super) fn typed_element_in_bounds(c: &Calls<'_>, base: u64, key: u32) -> Option<bool> {
+    let handle = super::typed::view(c, base)?;
+    let index = typed_index(c, key)?;
+    Some(c.vm.typed_len(handle).is_some_and(|len| index < len))
+}
+
 pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
-    let name = c.layout.name(&c.image, key)?;
+    typed_index_name(&c.layout.name(&c.image, key)?)
+}
+
+// Canonical numeric keys that cannot address any element still bypass ordinary properties.
+pub(crate) fn typed_index_name(name: &str) -> Option<usize> {
+    if let Ok(i) = name.parse::<u32>()
+        && (name == "0" || !name.starts_with(['+', '0']))
+    {
+        return Some(i as usize);
+    }
     if name == "-0" {
         return Some(usize::MAX);
     }
     let n: f64 = name.parse().ok()?;
-    let units = c.primitive_units(redjs::webapi::util::enc_f64(n)).ok()?;
-    if !name.encode_utf16().eq(units) {
+    if name != super::symbols::number_label(n) {
         return None;
     }
     Some(if n >= 0. && n.fract() == 0. {
@@ -592,9 +621,7 @@ pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
 }
 
 pub(super) fn reflect_define(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
-    let &[base, property, desc, ..] = args else {
-        return Err("Reflect.defineProperty requires a target, a name and a descriptor.".into());
-    };
+    let [base, property, desc] = std::array::from_fn(|i| args.get(i).copied().unwrap_or(UNDEF));
     if !numbers::is_object(c, base) {
         return Err("Reflect.defineProperty requires an object target.".into());
     }
@@ -603,9 +630,7 @@ pub(super) fn reflect_define(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, Str
 }
 
 pub(super) fn define_property(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
-    let &[base, property, desc, ..] = args else {
-        return Err("Object.defineProperty requires a target, a name and a descriptor.".into());
-    };
+    let [base, property, desc] = std::array::from_fn(|i| args.get(i).copied().unwrap_or(UNDEF));
     if !numbers::is_object(c, base) {
         return Err("Object.defineProperty requires an object target.".into());
     }
@@ -744,8 +769,8 @@ fn restrict(c: &mut Calls<'_>, base: u64, requested: Integrity) -> Result<(), St
     }
     if requested == Integrity::Frozen
         && super::typed::view(c, base)
-            .and_then(|v| c.vm.items(v))
-            .is_some_and(|v| !v.is_empty())
+            .and_then(|v| c.vm.typed_len(v))
+            .is_some_and(|len| len != 0)
     {
         restrict(c, base, Integrity::NonExtensible)?;
         return Err("Cannot freeze a typed array with elements.".into());
@@ -801,8 +826,8 @@ fn meets(c: &mut Calls<'_>, base: u64, required: Integrity) -> Result<bool, Stri
         return Ok(false);
     }
     if super::typed::view(c, base)
-        .and_then(|v| c.vm.items(v))
-        .is_some_and(|v| !v.is_empty())
+        .and_then(|v| c.vm.typed_len(v))
+        .is_some_and(|len| len != 0)
         && required == Integrity::Frozen
     {
         return Ok(false);
@@ -1070,7 +1095,10 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{tests::fixture, Value};
+    use super::super::{
+        tests::{compile_named, fixture},
+        Image, Instance, Value,
+    };
     use super::*;
 
     #[test]
@@ -1116,6 +1144,23 @@ mod tests {
             let value = unsafe { m.call(f, &[]) }.unwrap_or_else(|e| panic!("{source}: {e}"));
             assert_eq!(m.text(&value).unwrap(), want, "{source}");
         });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn redefined_data_property_calls_getter_on_direct_read() {
+        assert_text(
+            r#"() {
+                let entries=[["/",{}]], index=0;
+                const history={location:"",state:{},push(path){entries.push([path,{}]);index++}};
+                Object.defineProperty(history,"location",{enumerable:true,get:()=>entries[index][0]});
+                Object.defineProperty(history,"state",{enumerable:true,get:()=>entries[index][1]});
+                const first=history.location;
+                history.push("/window");
+                return [first,history.location,history.state===entries[index][1]].join();
+            }"#,
+            "/,/window,true",
+        );
     }
 
     #[test]
@@ -1535,6 +1580,33 @@ mod tests {
             let id = m.layout.key(&m.image, "dynamicKey").unwrap();
             assert_eq!(m.globals.get(id), Some(ptr));
         });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn compiled_stores_honor_readonly_properties_in_both_modes() {
+        let bytes = compile_named(
+            "entry.cjs",
+            r#"
+            const o = {};
+            Object.defineProperty(o, "x", {value: 1, writable: false});
+            o.x = 2;
+            function strictWrite() {
+                "use strict";
+                try { o.x = 3; } catch (e) { return e instanceof TypeError; }
+                return false;
+            }
+            const getter = {y: 4};
+            Object.defineProperty(getter, "y", {get() { return 5; }});
+            getter.y = 6;
+            globalThis.result = o.x === 1 && strictWrite() && o.x === 1 && getter.y === 5;
+            "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut instance = Instance::new(&image).unwrap();
+        // SAFETY: this synchronous module runs with a live image and instance.
+        unsafe { instance.evaluate(1) }.unwrap();
+        assert_eq!(instance.global("result").unwrap().as_bool(), Some(true));
     }
 
     #[test]

@@ -9,6 +9,9 @@ impl Vm {
     pub unsafe fn fresh_array_result(g: *mut std::ffi::c_void, array: u64) -> Result<u64, String> {
         // SAFETY: the calling host callback holds the live mini context.
         let vm = unsafe { super::vm(g) };
+        if matches!(vm.cell(dec(array)), Some(Cell::Aot(NativeCell::Array(_)))) {
+            return Ok(array);
+        }
         crate::aot::entry::array_result(vm, dec(array)).map(enc)
     }
 
@@ -55,6 +58,13 @@ impl Vm {
 
     pub(crate) fn is_host_constructor(&self, handle: V) -> bool {
         matches!(self.cell(handle),Some(Cell::Host(_, c, _)) if *c!=0)
+    }
+
+    pub(crate) fn native_name(&self, handle: V) -> Option<&str> {
+        match self.cell(handle)? {
+            Cell::Native(name) => Some(name),
+            _ => None,
+        }
     }
 
     pub(crate) fn construct_host(&mut self, name: &str, args: &[u64]) -> Result<V, String> {
@@ -156,11 +166,16 @@ impl Vm {
 
     pub(crate) fn host_primitive(&mut self, value: V) -> Result<Option<u64>, String> {
         if let Some(text) = self.str_ref(value) {
+            if let Some(&bits) = self.native_cells.host_strings.get(&value) {
+                return Ok(Some(bits));
+            }
             let string = match self.bridge.strings.get(&value) {
                 Some(units) => NativeCell::string16(units),
                 None => NativeCell::string(text),
             };
-            Ok(Some(self.alloc_native(string)?.bits))
+            let bits = self.alloc_native(string)?.bits;
+            self.native_cells.host_strings.insert(value, bits);
+            Ok(Some(bits))
         } else if numeric(value) || matches!(value, U | T | F | N) {
             Ok(Some(enc(value)))
         } else if let Some(Cell::Aot(cell)) = self.cell(value) {
@@ -191,7 +206,7 @@ impl Vm {
         receiver: V,
         name: &str,
     ) -> Result<Option<bool>, String> {
-        if self.proxy(receiver).is_none() {
+        if self.proxy(receiver).is_none() && !matches!(self.cell(receiver), Some(Cell::Typed)) {
             return Ok(None);
         }
         let deleted = super::props::delete_key(self, receiver, name);
@@ -319,10 +334,16 @@ impl Vm {
         value.map(|v| self.host_result(v)).transpose()
     }
 
-    pub(crate) fn host_set(&mut self, target: V, name: &str, bits: u64) -> Result<(), String> {
+    pub(crate) fn host_set(&mut self, target: V, name: &str, bits: u64) -> Result<bool, String> {
+        if matches!(self.cell(target), Some(Cell::Typed))
+            && let Some((_, attrs, pair)) = self.host_descriptor(target, name)
+            && pair.map_or(attrs & 1 == 0, |[_, set]| set == U)
+        {
+            return Ok(false);
+        }
         let value = self.host_value(bits)?;
         let result = self.set(target, name, value);
-        self.host_result(result).map(|_| ())
+        self.host_result(result).map(|_| true)
     }
 }
 

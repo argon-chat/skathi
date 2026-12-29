@@ -44,6 +44,10 @@ impl Image<'_> {
         if i == 0 || i >= self.identifier_count() || self.section(IDENTIFIERS)?.get(i)? & 7 != 0 {
             return None;
         }
+        // The empty public key has an identifier but no string storage.
+        if self.section(STRING_HEADERS)?.get(i * 8..i * 8 + 8)? == [0; 8] {
+            return Some(String::new());
+        }
         let (text, wide) = self.record_text(i)?;
         if !wide {
             Some(text.iter().copied().map(char::from).collect())
@@ -65,14 +69,17 @@ const NO_SHAPE: u64 = 0x8000_000e;
 static EMPTY_STORE_LOG: [u64; 2] = [0; 2];
 static EMPTY_NUMBER_STRINGS: [[u64; 3]; 1024] = [[0; 3]; 1024];
 static EMPTY_SPACE: [u64; 1024] = [0; 1024];
+// BuiltinWords::membersWritten guards inline reads such as Map.size. Mini permits
+// replacement, so every built-in ID must take the checked property path.
+static WRITTEN_MEMBERS: [u8; 16384] = [1; 16384];
 static EMPTY_KEY_LISTS: [[u64; 2]; 1024] = [[0; 2]; 1024];
 // The keyed stubs probe both 32-byte NameOfText entries before asking the VM.
 static EMPTY_TEXT_NAMES: [[u64; 4]; 1024] = [[0; 4]; 1024];
 const MAX_LAYOUT_BYTES: usize = 128 * 1024 * 1024;
 
 // Code decodes the structure with either OR or ADD, so base and ID bits must be disjoint.
-const STRUCTURE_COUNT: usize = 2048;
-#[repr(C, align(262144))]
+const STRUCTURE_COUNT: usize = 8192;
+#[repr(C, align(1048576))]
 struct Structures([[u64; 16]; STRUCTURE_COUNT]);
 const _: () =
     assert!(std::mem::align_of::<Structures>() >= STRUCTURE_COUNT * STRUCTURE_SIZE as usize);
@@ -181,6 +188,14 @@ impl Layout {
             }
             words[start + i / 2] |= u64::from(offset) << (i % 2 * 32);
         }
+        // The image reuses the integer bounds as double literals and the sign mask.
+        const MIN_ADDEND: i64 = -(1 << 52);
+        const MAX_ADDEND: i64 = (1 << 52) - 1;
+        words[base - 0xe0 / 8] = MIN_ADDEND as u64;
+        words[base - 0xd8 / 8] = MAX_ADDEND as u64;
+        words[base - 0xd0 / 8] = (-MIN_ADDEND) as u64;
+        words[base - 0xc8 / 8] = (MAX_ADDEND - MIN_ADDEND) as u64;
+        words[base - 0xc0 / 8] = i64::MIN as u64;
         words[base - 0x78 / 8] = TAG_NUMBER.wrapping_neg();
         words[base + 0x150 / 8] = EMPTY_TEXT_NAMES.as_ptr() as u64;
         words[base - 0x70 / 8] = enc_i32(1);
@@ -201,6 +216,7 @@ impl Layout {
         words[base + 0x2260 / 8] = EMPTY_SPACE.as_ptr() as u64;
         words[base + 0x2270 / 8] = EMPTY_SPACE.as_ptr() as u64;
         words[base + 0x2298 / 8] = EMPTY_SPACE.as_ptr() as u64;
+        words[base + 0x3290 / 8] = WRITTEN_MEMBERS.as_ptr() as u64;
         words[base + 0x60 / 8] = TAG_NUMBER;
         words[base + 0x68 / 8] = TAG_NUMBER | 2;
         words[base + 0x80 / 8] = (101u64 << 56) - 1;
@@ -221,7 +237,7 @@ impl Layout {
         let mut structures = unsafe { Box::<Structures>::new_zeroed().assume_init() };
         // Inheritance stubs follow ClassInfo::parent even on non-builtin objects.
         let class_info = Box::new([[0u64; 3]; CLASS_SLOTS]);
-        for structure in &mut structures.0 {
+        for structure in &mut structures.0[..FIRST_OBJECT as usize] {
             structure[0x58 / 8] = class_info[EMPTY_CLASS].as_ptr() as u64;
         }
         for (i, &(_, slot)) in super::table::CONSTRUCTORS.iter().enumerate() {
@@ -494,6 +510,8 @@ impl Layout {
                     self.plane[start + key as usize] = ((key as u64) << 48) | (i + 2) as u64;
                 }
             }
+            self.structures.0[index as usize][0x58 / 8] =
+                self.class_info[EMPTY_CLASS].as_ptr() as u64;
             if let Kind::Host(id) = kind {
                 let info = super::table::host_info(id)
                     .unwrap_or_else(|| self.class_info[id as usize].as_ptr() as u64);

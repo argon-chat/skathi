@@ -185,6 +185,55 @@ fn rejected_await_inside_try() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn caught_rejection_settles_outer_await() {
+    run(
+        r#"
+        async function read() {
+            const response = await Promise.resolve({status: 40});
+            const n = await Promise.resolve(2);
+            try {
+                await Promise.reject(new TypeError("revoked"));
+                return 0;
+            } catch {
+                return response.status + n;
+            }
+        }
+        async function invoke(probe) {
+            try { globalThis.answer = await probe.read(); }
+            catch { globalThis.answer = -1; }
+        }
+        invoke({read});
+        "#,
+        42.,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn awaited_call_returns_a_string_from_catch() {
+    run(
+        r#"
+        async function read() {
+            await Promise.resolve("first");
+            await Promise.resolve("second");
+            try {
+                await Promise.reject("oops");
+                return "ok";
+            } catch {
+                return "caught";
+            }
+        }
+        async function run() {
+            globalThis.answer = (await read()) === "caught" ? 42 : 0;
+        }
+        run();
+        "#,
+        42.,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn resumed_async_return_adopts_a_promise() {
     let bytes = compile(
         r#"

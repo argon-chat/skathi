@@ -74,6 +74,9 @@ pub(super) struct Collector {
     samples: Vec<u32>,
 }
 
+// An image can only collect after returning to the host, when its registers are no longer live.
+pub(super) const MAX_IMAGE_CELLS: usize = 6 * 1024 * 1024;
+
 impl Collector {
     pub(super) fn new() -> Self {
         let on = |s| std::env::var_os(s).is_some();
@@ -129,9 +132,7 @@ impl Collector {
         let extra = match cell {
             Cell::Aot(cell) => cell.bytes(),
             Cell::Str(s) | Cell::Native(s) => s.capacity(),
-            Cell::List(xs) | Cell::Typed(xs, _) | Cell::Func(_, xs, _) => {
-                xs.capacity() * size_of::<V>()
-            }
+            Cell::List(xs) | Cell::Func(_, xs, _) => xs.capacity() * size_of::<V>(),
             Cell::Continue(c, false) => size_of_val(&*c.saved),
             Cell::Map(xs) => xs.capacity() * size_of::<(V, V)>(),
             _ => 0,
@@ -191,7 +192,9 @@ impl Vm {
             self.heap[i] = Some(cell);
             i
         } else {
-            if self.heap.len() >= 1_000_000 {
+            if self.heap.len() >= MAX_IMAGE_CELLS
+                || (self.heap.len() >= 1_000_000 && self.native_cells.active.is_null())
+            {
                 return self.fail("Object budget exceeded");
             }
             self.heap.push(Some(cell));
@@ -517,6 +520,8 @@ impl Vm {
             |owner| self.jobs.cleanup(owner),
         );
         let finalizers = self.red_sweep(&marked, full);
+        // Both keys and values are borrowed until the next collection.
+        self.native_cells.host_strings.clear();
         if full {
             for (i, c) in self.heap.iter().enumerate() {
                 if !marked[i] && c.is_some() {
@@ -824,6 +829,23 @@ mod tests {
     }
 
     #[test]
+    fn host_string_wrappers_are_reused_only_until_collection() {
+        let mut vm = test_vm();
+        let text = vm.string("coast".into());
+        vm.scoped_roots(&[text], |vm| {
+            let first = vm.host_primitive(text).unwrap().unwrap();
+            assert_eq!(vm.host_primitive(text).unwrap(), Some(first));
+            vm.collect(true);
+            assert!(vm.native_cell(first).is_none());
+            let next = vm.host_primitive(text).unwrap().unwrap();
+            let Some(NativeCell::String(s)) = vm.native_cell(next) else {
+                panic!("Missing image string");
+            };
+            assert_eq!(s.to_string_lossy(), "coast");
+        });
+    }
+
+    #[test]
     fn recycled_slots_start_white_in_both_mark_sets() {
         let mut gc = Collector {
             marking: true,
@@ -837,6 +859,10 @@ mod tests {
         assert_eq!(gc.dirty, gc.marked);
         assert_eq!(gc.cycle.marks, gc.marked);
         assert!(gc.was_marked(atoms::ATOMS));
+        assert_eq!(
+            idx(BASE + MAX_IMAGE_CELLS as V - 1),
+            Some(MAX_IMAGE_CELLS - 1)
+        );
         assert_eq!(idx(atoms::ATOMS), None);
     }
 }

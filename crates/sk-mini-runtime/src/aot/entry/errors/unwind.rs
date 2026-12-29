@@ -1,9 +1,9 @@
 use super::{
-    calls, Calls, Header, NativeCell, OperationResult, Ptr, RuntimeTable, THROWN_VALUE,
+    calls, objects, Calls, NativeCell, OperationResult, Ptr, RuntimeTable, THROWN_VALUE,
     VM_EXCEPTION,
 };
 use crate::aot::{
-    abi::{op, stub_family, stub_frame, ty},
+    abi::{op, stub_family, stub_frame},
     entry::side,
     wide, word, Image, ENTRY_COUNT,
 };
@@ -187,16 +187,13 @@ fn lookup(c: &mut Calls<'_>, stack: &Stack) -> Option<OperationResult> {
 }
 
 fn describe(c: &mut Calls<'_>, value: u64) -> String {
-    let key = c.layout.lookup(&c.image, "message");
-    let text = if let Some(NativeCell::Object(words)) = c.vm.native_cell(value)
-        && Header::kind(words[0]) == ty::ERROR_INSTANCE
-        && let Some(key) = key
+    // User-defined exceptions can carry messages too. Never invoke JS while unwinding.
+    let text = if matches!(c.vm.native_cell(value), Some(NativeCell::Object(_)))
+        && let Some(key) = c.layout.lookup(&c.image, "message")
+        && let Ok(Some(message)) = objects::own(c, value, key)
+        && matches!(c.vm.native_cell(message), Some(NativeCell::String(_)))
     {
-        c.layout
-            .slot(words[0] as u32, key)
-            .and_then(|i| words.get(i).copied())
-            .or_else(|| c.vm.native_cells.members.get(&value)?.get(&key).copied())
-            .unwrap_or(value)
+        message
     } else {
         value
     };

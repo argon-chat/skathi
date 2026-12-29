@@ -31,7 +31,22 @@ pub(super) fn set_length(c: &mut Calls<'_>, base: u64, value: u64) -> Result<boo
     if length != length as u32 as f64 {
         return Err("Invalid array length.".into());
     }
-    arrays::mutate(c, base, |a| a.resize(length as usize))
+    let ok = arrays::mutate(c, base, |a| a.resize(length as usize))?;
+    if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
+        && let Some(map) = c.vm.native_cells.accessors.get(&base)
+    {
+        let removed = map
+            .keys()
+            .copied()
+            .filter(|&key| objects::index(c, key).is_some_and(|i| i >= a.len()))
+            .collect::<Vec<_>>();
+        if let Some(map) = c.vm.native_cells.accessors.get_mut(&base) {
+            for key in removed {
+                map.remove(&key);
+            }
+        }
+    }
+    Ok(ok)
 }
 
 pub(super) fn set_index(
@@ -52,11 +67,18 @@ pub(super) fn delete_index(
     index: usize,
     strict: bool,
 ) -> Result<bool, String> {
-    if matches!(c.vm.native_cell(base),Some(NativeCell::Array(a)) if a.elements().nth(index).unwrap_or(0)==0)
-    {
-        return Ok(true);
-    }
+    let accessor = match c.vm.native_cell(base) {
+        Some(NativeCell::Array(a)) if a.accessor(index).is_some() => a.accessor(index),
+        Some(NativeCell::Array(a)) if a.elements().nth(index).unwrap_or(0) == 0 => return Ok(true),
+        _ => None,
+    };
     let ok = set_index(c, base, index, 0)?;
+    if ok
+        && let Some(key) = accessor
+        && let Some(map) = c.vm.native_cells.accessors.get_mut(&base)
+    {
+        map.remove(&key);
+    }
     if strict && !ok {
         return Err("Cannot delete a non-configurable array index.".into());
     }
@@ -120,7 +142,7 @@ pub(super) fn has(c: &mut Calls<'_>, base: u64, property: u64, own: bool) -> Res
     let id = match key(c, base, property)? {
         Key::Index(index) => {
             if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
-                && a.elements().nth(index).is_some_and(|v| v != 0)
+                && (a.accessor(index).is_some() || a.elements().nth(index).is_some_and(|v| v != 0))
             {
                 return Ok(true);
             }

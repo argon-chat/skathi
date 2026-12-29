@@ -61,7 +61,7 @@ impl Vm {
         args: &[V],
         managed: bool,
     ) -> V {
-        if let Some(len) = self.items(receiver).map(Vec::len) {
+        if let Some(len) = self.sequence_len(receiver) {
             self.scoped_roots(args, |m| m.array_method(receiver, len, key, args, managed))
         } else {
             self.string_method(receiver, key, args)
@@ -89,7 +89,7 @@ impl Vm {
                     } else {
                         iteration
                     };
-                    let value = match self.items(receiver).and_then(|a| a.get(i)).copied() {
+                    let value = match self.sequence_item(receiver, i) {
                         Some(value) => value,
                         None if find => U,
                         None if key == "map" => {
@@ -119,11 +119,13 @@ impl Vm {
                         "forEach" => (),
                         "map" => out.push(result),
                         "flatMap" => {
-                            if let Some(part) = self.items(result) {
-                                if out.len() + part.len() > MAX_ITEMS {
+                            if let Some(count) = self.sequence_len(result) {
+                                if out.len() + count > MAX_ITEMS {
                                     return self.fail("Array.flatMap result is too large");
                                 }
-                                out.extend_from_slice(part);
+                                out.extend(
+                                    (0..count).map(|i| self.sequence_item(result, i).unwrap()),
+                                );
                             } else {
                                 out.push(result)
                             }
@@ -214,23 +216,18 @@ impl Vm {
                 receiver
             }
             "toReversed" => {
-                let values = self
-                    .items(receiver)
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .copied()
-                    .collect();
+                let mut values = self.sequence_snapshot(receiver).unwrap();
+                values.reverse();
                 self.array(values)
             }
             "concat" => {
-                let mut values = self.items(receiver).unwrap().clone();
+                let mut values = self.sequence_snapshot(receiver).unwrap();
                 for &v in args {
-                    if let Some(group) = self.items(v) {
-                        if values.len() + group.len() > MAX_ITEMS {
+                    if let Some(count) = self.sequence_len(v) {
+                        if values.len() + count > MAX_ITEMS {
                             return self.fail("Array.concat result is too large");
                         }
-                        values.extend_from_slice(group);
+                        values.extend((0..count).map(|i| self.sequence_item(v, i).unwrap()));
                     } else {
                         values.push(v)
                     }
@@ -248,7 +245,7 @@ impl Vm {
                     if i > 0 {
                         out.push_str(&sep)
                     }
-                    let v = self.items(receiver).unwrap()[i];
+                    let v = self.sequence_item(receiver, i).unwrap();
                     if v != U && v != N && v != receiver {
                         out.push_str(&self.text(v))
                     }
@@ -280,7 +277,7 @@ impl Vm {
                 let mut found = -1.;
                 for j in start..end {
                     let i = if backwards { end - j - 1 } else { j };
-                    let v = self.items(receiver).unwrap()[i];
+                    let v = self.sequence_item(receiver, i).unwrap();
                     if self.equal(v, sought)
                         || key == "includes" && !self.equal(v, v) && !self.equal(sought, sought)
                     {
@@ -295,7 +292,7 @@ impl Vm {
                 }
             }
             "at" => offset(self.number(arg(0)) as isize, len)
-                .map(|i| self.items(receiver).unwrap()[i])
+                .and_then(|i| self.sequence_item(receiver, i))
                 .unwrap_or(U),
             "entries" | "keys" | "values" => self.sequence_iterator(receiver, key),
             _ => self.fail(format!("Unsupported array method {key}")),

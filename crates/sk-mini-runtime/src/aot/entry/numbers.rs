@@ -771,6 +771,11 @@ fn compare(c: &mut Calls<'_>, op: usize, a: u64, b: u64) -> Result<bool, String>
     {
         return Ok(a == b);
     }
+    if matches!(c.vm.native_cell(a), Some(NativeCell::Symbol(_)))
+        || matches!(c.vm.native_cell(b), Some(NativeCell::Symbol(_)))
+    {
+        return Err("Cannot convert a Symbol value to a number.".into());
+    }
     let order = if let (Some(NativeCell::String(a)), Some(NativeCell::String(b))) =
         (c.vm.native_cell(a), c.vm.native_cell(b))
     {
@@ -1143,6 +1148,18 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn negative_zero_literal_keeps_its_sign() {
+        fixture("(x:number) { return Object.is(x, -0); }", |m, f| {
+            for n in [0_f64, -0_f64] {
+                // SAFETY: the fixture compares a boxed numeric argument with a literal.
+                let result = unsafe { m.call(f, &[Value::number(n)]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(n.is_sign_negative()));
+            }
+        });
     }
 
     #[test]

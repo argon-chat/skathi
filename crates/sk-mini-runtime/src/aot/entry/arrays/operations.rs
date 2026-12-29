@@ -1,9 +1,7 @@
-use super::super::{
-    classes, descriptors, intrinsics::ARRAY_PROTOTYPE, keyed, numbers, objects, typed,
-};
+use super::super::{descriptors, intrinsics::ARRAY_PROTOTYPE, numbers, objects, typed};
 use super::{
     access, calls, dec_f64, enc_f64, make, method, read, run, search, take, Array, Kind,
-    NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT, NULL, UNDEF,
+    NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT,
 };
 use crate::aot::abi::js;
 use crate::aot::abi::op;
@@ -12,7 +10,7 @@ use crate::aot::word;
 op!(word from_view(c, source:u64, request:u32) {
     let Some(handle) = typed::view(c,source) else { return Ok(0) };
     let Some(k) = c.vm.aot_view_kind(handle) else {return Ok(0)};
-    let len = c.vm.items(handle).unwrap().len();
+    let len = c.vm.typed_len(handle).unwrap();
     let room = len + (request >> 1) as usize;
     if room >= 0x1000_0000 {
         return Ok(0);
@@ -22,8 +20,8 @@ op!(word from_view(c, source:u64, request:u32) {
         (0,8 | 9) => Kind::Double,
         _ => Kind::Boxed,
     };
-    let items = (0..len).map(|i| c.vm.aot_typed_get(handle,i)
-        .ok_or("Missing AOT typed array element.")).collect::<Result<Vec<_>,_>>()?;
+    let items = (0..len).map(|i| typed::read(c,handle,i)?
+        .ok_or_else(||String::from("Missing AOT typed array element."))).collect::<Result<Vec<_>,_>>()?;
     make(c,Array::literal(kind,&items,room|1)?)
 });
 
@@ -124,10 +122,17 @@ pub(in crate::aot::entry) fn default_array_iterator(
         return Ok(false);
     }
     let key = descriptors::property_key(c, c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits)?;
+    Ok(objects::own(c, base, key)?.is_none() && default_literal_iterator(c)?)
+}
+
+pub(in crate::aot::entry) fn default_literal_iterator(
+    c: &mut super::Calls<'_>,
+) -> Result<bool, String> {
+    let proto = c.bindings.intrinsics[&ARRAY_PROTOTYPE].bits;
+    let key = descriptors::property_key(c, c.bindings.intrinsics[&js::SYMBOL_ITERATOR].bits)?;
     let iter = c.bindings.intrinsics[&js::ARRAY_ITERATOR_PROTOTYPE].bits;
     let next = c.layout.intern(&c.image, "next")?;
-    Ok(objects::own(c, base, key)?.is_none()
-        && descriptors::accessor(c, proto, key).is_none()
+    Ok(descriptors::accessor(c, proto, key).is_none()
         && objects::own(c, proto, key)?
             == Some(c.bindings.intrinsics[&js::ARRAY_PROTO_VALUES].bits)
         && descriptors::accessor(c, iter, next).is_none()
@@ -141,18 +146,8 @@ op!(word fast_iterator(c,base:u64) {
 
 op!(value species(c,length:u64,base:u64) {
     let n = dec_f64(length).filter(|x| *x == *x as u32 as f64).ok_or("Invalid array length.")? as usize;
-    let standard = c.bindings.intrinsics[&js::ARRAY].bits;
-    if access::is_array(c,base) {
-        let key = c.layout.intern(&c.image,"constructor")?;
-        if let Some(ctor) = objects::get(c,base,key)? && ctor != UNDEF {
-            if !matches!(c.vm.native_cell(ctor),Some(cell) if !matches!(cell, NativeCell::String(_) | NativeCell::Symbol(_) | NativeCell::BigInt(_))) {
-                return Err("The array constructor must be an object.".into());
-            }
-            let species = keyed::read(c,ctor,c.bindings.intrinsics[&js::SYMBOL_SPECIES].bits)?;
-            if !matches!(species,NULL|UNDEF) && species != standard {
-                return classes::construct(c,species,species,&[length]);
-            }
-        }
+    if let Some(target) = access::species(c,base,n)? {
+        return Ok(target);
     }
     let kind = if n == 0 {Kind::Boxed}
         else if matches!(c.vm.native_cell(base),Some(NativeCell::Array(a)) if a.kind()==Kind::Double) {Kind::Double}
