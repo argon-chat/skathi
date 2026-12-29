@@ -6232,6 +6232,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-mini-runtime"
+version = "0.16.0"
+
+[[package]]
 name = "sk-net"
 version = "0.16.0"
 dependencies = [

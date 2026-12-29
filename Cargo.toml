@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sk-windows",
     "crates/sk-runtime",    # JS host: context boot, pump, bridge, host_fn!
+    "crates/sk-mini-runtime",
     "crates/sk-tree",       # retained node tree + renderer host fns
     "crates/sk-css",        # stylesheets, cascade, per-state refinements
     "crates/sk-elements",   # native widgets (text input, ...)
