@@ -197,8 +197,10 @@ pub(super) fn run() -> Result<(), String> {
                 // SAFETY: APP holds the instance in place on the UI thread through shutdown.
                 unsafe {
                     let g = slot.borrow_mut().0.context();
-                    sk_runtime::JsRuntime::from_raw(g)
-                        .scope(|_| crate::startup::run_standalone_exe());
+                    sk_runtime::JsRuntime::from_raw(g).scope(|rt| {
+                        rt.install_page_bindings();
+                        crate::startup::run_standalone_exe();
+                    });
                 }
                 Ok(())
             });

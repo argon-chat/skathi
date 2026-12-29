@@ -733,6 +733,7 @@ ws2_32.dll!ioctlsocket
 ws2_32.dll!listen
 ws2_32.dll!ntohs
 ws2_32.dll!recv
+ws2_32.dll!select
 ws2_32.dll!send
 ws2_32.dll!setsockopt
 ws2_32.dll!shutdown

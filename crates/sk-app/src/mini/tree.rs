@@ -4,10 +4,15 @@ use sk_runtime::JsRuntime;
 pub(super) fn install(instance: &mut Instance<'_>) -> Result<(), String> {
     // SAFETY: all registrations run synchronously in the owning redjs context.
     unsafe {
-        instance.with_context(|g| JsRuntime::from_raw(g).scope(sk_tree::install));
+        instance.with_context(|g| {
+            JsRuntime::from_raw(g).scope(|rt| {
+                rt.install_page_bindings();
+                sk_tree::install(rt);
+            })
+        });
     }
     instance.import_global("document")?;
-    instance.import_globals_with_prefix("__sk_")
+    instance.import_host_globals()
 }
 
 /// # Safety
@@ -33,7 +38,15 @@ fn native_tree_registration_and_mutation() {
         declare function __sk_insert(child: number, parent: number, before: number): void;
         declare function __sk_set_element_text(id: number, text: string): void;
         declare function __sk_query(selector: string, root: number, mode: number): string;
+        declare function __sk_advise(key: string, message: string): boolean;
+        declare function __sk_advised(key: string): boolean;
+        declare function __sk_vue_hook(listener: unknown): unknown;
 
+        const first = __sk_advise("mini-test", "test");
+        if (!first || !__sk_advised("mini-test") || __sk_advise("mini-test", "test"))
+            throw new Error("Host advisories must fire once");
+        if (history.length !== 1 || typeof __sk_vue_hook !== "function" || customElements.get("x-test") !== undefined)
+            throw new Error("Missing page bindings");
         const root = __sk_create_root();
         const div = __sk_create_element(__sk_intern("div"));
         __sk_insert(div, root, 0);

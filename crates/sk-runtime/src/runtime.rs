@@ -179,15 +179,26 @@ impl JsRuntime {
                 redjs::webapi::install_with_crypto(ctx.raw(), NO_DISK_ROOT, NO_DISK_ROOT, registry);
             assert_eq!(rc, 0, "Web API installation failed: {rc}");
             ffi::redjs_set_uncaught_handler(on_uncaught as *const c_void);
-            crate::unsupported::install(ctx.raw());
-            crate::host::install(ctx.raw());
-            crate::vue_hook::install(ctx.raw());
-            crate::history::install(ctx.raw());
         }
+        let runtime = JsRuntime { ctx };
+        runtime.install_page_bindings();
         RUNTIME.with(|r| {
-            r.set(JsRuntime { ctx })
+            r.set(runtime)
                 .unwrap_or_else(|_| unreachable!("BOOTED admits one init"))
         });
+    }
+
+    /// Install Skathi's page globals once, after redjs has installed the web APIs.
+    #[doc(hidden)]
+    pub fn install_page_bindings(&self) {
+        let g = self.raw();
+        // SAFETY: this runtime holds the live page context on its owning thread.
+        unsafe {
+            crate::unsupported::install(g);
+            crate::host::install(g);
+            crate::vue_hook::install(g);
+            crate::history::install(g);
+        }
     }
 
     pub fn with<R>(f: impl FnOnce(&JsRuntime) -> R) -> R {
