@@ -178,7 +178,10 @@ impl Inspector {
         }
     }
     pub fn has(&self, feature: &str) -> bool {
-        self.target.features.iter().any(|f| f == feature)
+        self.target.has(feature)
+    }
+    pub fn mini_aot(&self) -> bool {
+        self.has(sk_devtools_proto::MINI_AOT)
     }
     /// The overlays are on the inspected window, one at a time.
     fn move_overlays(&mut self) {

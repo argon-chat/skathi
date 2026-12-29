@@ -35,6 +35,25 @@ pub(super) fn command(args: super::request::DomEdit) -> Result<DomEdit, String> 
         None => json!({"cmd": "dom-edit", "op": "remove-attr", "node": node, "name": name}),
     };
     let edited = match op.as_str() {
+        "scroll-into-view" => {
+            sk_runtime::JsRuntime::with(|rt| {
+                let js = super::native::Scope::new(rt.ctx());
+                // SAFETY: this is the UI thread's live runtime.
+                let element = js.keep(crate::js::Value(unsafe {
+                    sk_tree::devtools::mirror(rt.raw(), node)
+                }));
+                if element.is_null() || element.is_undefined() {
+                    return Err(format!("node {node} is gone"));
+                }
+                let options = js.keep(js.c.object());
+                js.set(options, "block", js.str("center"))
+                    .and_then(|_| js.set(options, "inline", js.str("nearest")))
+                    .and_then(|_| js.call(element, "scrollIntoView", &[options]))
+                    .map_err(|e| js.error(e))?;
+                Ok(())
+            })?;
+            done(node, None)
+        }
         "attr" | "class" => {
             let name = if op == "class" {
                 "class".to_owned()

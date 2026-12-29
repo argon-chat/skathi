@@ -772,7 +772,11 @@ impl Inspector {
                     Action::Send(json!({"cmd":"mem","gc":true,"regions":true})),
                     cx,
                 ),
-                "Run two full collections and report before and after",
+                if self.mini_aot() {
+                    "Run a full collection and report before and after"
+                } else {
+                    "Run two full collections and report before and after"
+                },
             ))
         }
         if a["available"] != false {
@@ -890,7 +894,13 @@ impl Inspector {
                 )
                 .child(self.section("Breakdown", b["basis"].as_str().map(str::to_owned)))
                 .child(self.regions(m, cx))
-                .child(self.section("JavaScript heap", None))
+                .child(
+                    self.section(
+                        "JavaScript heap",
+                        self.mini_aot()
+                            .then(|| "Mini AOT estimates include cells and extra memory.".into()),
+                    ),
+                )
                 .child(self.js_heap(m));
             let addr = &m["addressSpace"];
             if addr.is_object() {

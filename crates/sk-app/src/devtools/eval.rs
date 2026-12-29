@@ -1,4 +1,4 @@
-use super::native::Scope;
+use super::native::{stringify, Scope};
 use crate::js::{Context, Error, Value};
 use std::sync::{Arc, Mutex};
 
@@ -104,16 +104,6 @@ pub(super) fn with_selected(
         Err(Error::Exception(v)) => format_value(context, v, true),
         Err(e) => Err(js.error(e)),
     }
-}
-
-pub(super) fn stringify(js: &Scope, v: Value) -> crate::js::Result<String> {
-    if js.c.kind(v) == 6 {
-        let string = js.read(js.c.global(), "String")?;
-        return js
-            .c
-            .to_rust_string(js.keep(js.c.call(string, Value::undefined(), &[v])?));
-    }
-    js.c.to_rust_string(v)
 }
 
 fn describe(js: &Scope, thrown: Value) -> crate::js::Result<String> {

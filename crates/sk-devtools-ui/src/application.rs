@@ -635,6 +635,9 @@ impl Inspector {
                 4 => {
                     let sources = array(data("sources"));
                     let isolates = array(data("isolates"));
+                    if self.mini_aot() {
+                        content = content.child(self.note(sk_devtools_proto::MINI_NO_ISOLATES));
+                    }
                     if sources.is_empty() && isolates.is_empty() {
                         empty = Some((
                             Icon::Layers,

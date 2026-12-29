@@ -1159,6 +1159,7 @@ export const cli = {
       "  dom-edit attr --node N --name data-x --value on",
       "  dom-edit remove-attr --node N --name data-x",
       "  dom-edit html --node N --value '<b>hi</b>'",
+      "  dom-edit scroll-into-view --node N",
       "  dom-edit outer-html --node N",
     ],
     cli: (rest, flags) => {

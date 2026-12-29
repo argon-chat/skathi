@@ -214,14 +214,17 @@ impl Inspector {
         })
     }
     pub fn heap_load(&mut self) {
-        if self.version >= 2 {
+        if self.version >= 2 && !self.mini_aot() {
             self.client.request(json!({"cmd":"heap","op":"list"}))
-        } else {
-            self.heap.unavailable = Some(TOO_OLD.into())
         }
     }
     /// The connection ended or a new one began: no reply to an earlier request arrives any more.
     pub fn heap_reset(&mut self) {
+        self.heap.unavailable = if self.mini_aot() {
+            Some(sk_devtools_proto::MINI_NO_HEAP.into())
+        } else {
+            (self.version < 2).then(|| TOO_OLD.into())
+        };
         self.heap.session += 1;
         self.heap.capture += 1;
         if self.heap.stage.take().is_some() {
@@ -325,7 +328,10 @@ impl Inspector {
                 (h.current, h.base) = (0, None);
                 h.detached = false;
                 self.heap_compute(cx);
-                if self.offline.is_none() && self.heap.stage.is_none() {
+                if self.offline.is_none()
+                    && self.heap.stage.is_none()
+                    && self.heap.unavailable.is_none()
+                {
                     self.heap_request(json!({"op":"clear"}))
                 }
             }

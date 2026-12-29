@@ -700,6 +700,13 @@ impl Inspector {
                     format!("Inspected window {}", self.window.unwrap_or_default()),
                 ),
             )
+            .when(self.mini_aot(), |bar| {
+                bar.child(self.tip(
+                    self.badge("Mini AOT", t.accent).id("mini-aot")
+                        .window_control_area(WindowControlArea::NoDrag),
+                    "Mini AOT runs without JavaScriptCore. The JavaScript debugger, console evaluation and heap snapshots are unavailable.",
+                ))
+            })
             .child(div().flex_1().h_full())
             .child(
                 self.tip(

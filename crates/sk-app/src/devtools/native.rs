@@ -12,6 +12,16 @@ pub(super) struct Scope<'a> {
     roots: RefCell<Roots<'a>>,
 }
 
+pub(super) fn stringify(js: &Scope, v: Value) -> Result<String> {
+    if js.c.kind(v) == 6 {
+        let string = js.read(js.c.global(), "String")?;
+        return js
+            .c
+            .to_rust_string(js.keep(js.c.call(string, Value::undefined(), &[v])?));
+    }
+    js.c.to_rust_string(v)
+}
+
 thread_local! {
     static KEYS: RefCell<HashMap<(context::ContextId, &'static str), usize>> = RefCell::new(HashMap::new());
 }

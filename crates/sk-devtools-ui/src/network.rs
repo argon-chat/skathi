@@ -340,7 +340,13 @@ impl Inspector {
             table = table.child(line)
         }
         let mut panel = fill().child(toolbar).children(self.traffic_bars(cx));
-        if rows.is_empty() {
+        if self.mini_aot() && net.kind == "WS" && !self.archived() {
+            panel = panel.child(self.empty(
+                Icon::Message,
+                "WebSocket recording is unavailable",
+                sk_devtools_proto::MINI_NO_WS,
+            ))
+        } else if rows.is_empty() {
             panel = panel.child(self.empty(
                 Icon::Globe,
                 if self.net_model().requests.is_empty() {

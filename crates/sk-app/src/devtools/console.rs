@@ -1,6 +1,6 @@
 mod table;
 
-use super::native::Scope;
+use super::native::{stringify, Scope};
 use crate::js::{Context, Value};
 use redjs::{
     context::{self, ContextId},
@@ -112,7 +112,7 @@ fn show(js: &Scope, v: Value, replacer: Value) -> String {
     {
         return js.text(s);
     }
-    super::eval::stringify(js, v).unwrap_or_default()
+    stringify(js, v).unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -165,9 +165,7 @@ fn format(js: &Scope, args: &[Value], replacer: Value) -> Line {
                 ),
                 'd' | 'i' | 'f' => {
                     let n = match (spec, js.c.kind(v)) {
-                        (_, 6) | ('d' | 'i', 7) => {
-                            super::eval::stringify(js, v).unwrap_or_default()
-                        }
+                        (_, 6) | ('d' | 'i', 7) => stringify(js, v).unwrap_or_default(),
                         _ => {
                             let f = if spec == 'f' {
                                 "parseFloat"
