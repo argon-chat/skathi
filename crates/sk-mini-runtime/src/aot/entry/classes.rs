@@ -1,8 +1,8 @@
 use super::{
-    descriptors, objects, operations::calls, Calls, Closure, ClosureInfo, Header, NativeCell,
+    descriptors, objects, operations::calls, Calls, Closure, ClosureInfo, NativeCell,
     OperationResult, RuntimeTable, ENTRY_COUNT,
 };
-use crate::aot::abi::{op, ty};
+use crate::aot::abi::op;
 use crate::aot::{range, word, PROGRAM_TABLES};
 use redjs::webapi::util::{NULL, UNDEF};
 
@@ -451,10 +451,10 @@ pub(super) fn construct(
         }
         return Ok(receiver);
     }
-    let Some(NativeCell::Method(words, _)) = c.vm.native_cell(callee) else {
+    let Some(NativeCell::Method(..)) = c.vm.native_cell(callee) else {
         return Err(format!("Expected an AOT constructor, got {callee:#x}."));
     };
-    if Header::kind(words[0]) != ty::INTERNAL_FUNCTION {
+    if !super::proxy::constructible(c, callee) {
         return Err("The native AOT function is not a constructor.".into());
     }
     let value = c.host_construct(callee, args)?;

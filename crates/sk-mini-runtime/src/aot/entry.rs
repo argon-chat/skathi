@@ -105,8 +105,8 @@ mod sort {
 }
 pub(crate) use callbacks::{
     coerce_string, construct, define_property, delete_property, dispatch, has_property,
-    image_error, own_data, own_keys, plain_object, proxy_target, read_property, throw_host,
-    write_property,
+    image_error, json_unbox, own_data, own_keys, plain_object, proxy_target, read_property,
+    read_symbol, registered_symbol, throw_host, write_property,
 };
 mod constants;
 mod control;
@@ -448,6 +448,7 @@ pub struct Instance<'a> {
     vm: Vm,
     table: Box<RuntimeTable>,
     executable: Box<[u64; 8]>,
+    constructor_executable: Box<[u64; 8]>,
     bindings: host::Bindings,
     layout: Layout,
     globals: module::Globals,
@@ -472,7 +473,8 @@ impl<'a> Instance<'a> {
             constants,
             module,
             table: Box::default(),
-            executable: host::executable(),
+            executable: host::executable(false),
+            constructor_executable: host::executable(true),
             bindings: host::Bindings::default(),
             layout,
         };

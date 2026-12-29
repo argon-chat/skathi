@@ -3,7 +3,7 @@ use crate::aot::abi::op;
 use std::mem::offset_of;
 
 mod leaf;
-pub(super) use leaf::find_units;
+pub(crate) use leaf::find_units;
 
 const BUFFER_OWNED: u32 = 1;
 const IS_8_BIT: u32 = 1 << 2;

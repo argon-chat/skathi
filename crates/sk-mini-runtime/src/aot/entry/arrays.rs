@@ -237,6 +237,7 @@ pub(super) fn method(
         | js::ARRAY_PROTO_REDUCE_RIGHT
         | js::ARRAY_PROTO_SOME => iterate(c, id, receiver, args, None),
         js::ARRAY_PROTO_FILL => {
+            let receiver = super::boxed::object(c, receiver)?;
             let len = access::length(c, receiver)?;
             let start = bound(len as i64, position(c, arg(1))?);
             let end = if arg(2) == UNDEF {
@@ -244,7 +245,7 @@ pub(super) fn method(
             } else {
                 bound(len as i64, position(c, arg(2))?)
             };
-            if !matches!(c.vm.native_cell(receiver), Some(NativeCell::Array(_))) {
+            if !read(c, receiver).is_ok_and(Array::allows_bulk_writes) {
                 for i in start..end {
                     reorder::store(c, receiver, i, arg(0))?;
                 }
@@ -521,7 +522,8 @@ fn take(c: &mut Calls<'_>, address: u64, last: bool) -> Result<u64, String> {
 }
 
 fn reverse(c: &mut Calls<'_>, base: u64) -> Result<u64, String> {
-    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
+    let base = super::boxed::object(c, base)?;
+    if read(c, base).is_ok_and(Array::allows_bulk_writes) {
         mutate(c, base, Array::reverse)?;
     } else {
         let len = access::length(c, base)?;

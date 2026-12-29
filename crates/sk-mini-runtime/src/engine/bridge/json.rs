@@ -2,7 +2,10 @@ use super::*;
 use crate::aot::cell::NativeCell;
 use glue::{json as kind, RjsJsonNode};
 
-fn classify(m: &mut Vm, v: V) -> RjsJsonNode {
+fn classify(m: &mut Vm, mut v: V) -> RjsJsonNode {
+    if let Some(Cell::Aot(cell @ NativeCell::Boxed(_))) = m.cell(v) {
+        v = crate::aot::entry::json_unbox(m, cell.address()).unwrap_or_else(|e| m.fail(e));
+    }
     let mut node = RjsJsonNode {
         value: enc(v),
         ..Default::default()
@@ -28,11 +31,24 @@ fn classify(m: &mut Vm, v: V) -> RjsJsonNode {
             kind::STRING16
         }
         _ if m.callable(v) => kind::ABSENT,
-        _ => match m.cell(v) {
-            Some(Cell::List(_) | Cell::Aot(NativeCell::Array(_))) => kind::ARRAY,
-            Some(Cell::Aot(NativeCell::Symbol(_))) => kind::ABSENT,
-            _ => kind::OBJECT,
-        },
+        _ => {
+            let mut target = v;
+            while let Some(next) = values::proxy_target(m, target) {
+                if next == U {
+                    let error =
+                        m.error_object("TypeError", "Cannot inspect a revoked proxy.".into());
+                    m.raise(error);
+                    return node;
+                }
+                target = next;
+            }
+            match m.cell(target) {
+                Some(Cell::List(_) | Cell::Aot(NativeCell::Array(_))) => kind::ARRAY,
+                Some(Cell::Aot(NativeCell::BigInt(_))) => kind::BIGINT,
+                Some(Cell::Aot(NativeCell::Symbol(_))) => kind::ABSENT,
+                _ => kind::OBJECT,
+            }
+        }
     };
     node
 }
@@ -73,6 +89,9 @@ unsafe extern "C" fn rjs_json_node(
             v = m.call(method, v, &[arg]);
         }
     }
+    if !m.failed() {
+        *out = classify(m, v);
+    }
     if m.failed() {
         *out = RjsJsonNode {
             value: enc(m.take_exception()),
@@ -80,7 +99,6 @@ unsafe extern "C" fn rjs_json_node(
         };
         return glue::EXCEPTION;
     }
-    *out = classify(m, v);
     glue::OK
 }
 
@@ -309,6 +327,64 @@ mod tests {
         assert_eq!(node(&mut m, num(f64::INFINITY)).kind, kind::NULL);
         assert_eq!(node(&mut m, num(f64::NAN)).kind, kind::NULL);
         assert!(node(&mut m, num(-0.)).number.is_sign_negative());
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn json_node_observes_wrappers_proxies_and_bigint_after_to_json() {
+        use crate::aot::{
+            entry::{tests::compile, Instance},
+            Image,
+        };
+        let bytes = compile(
+            r#"
+            globalThis.list = new Proxy(new Proxy([1, 2], {}), {
+                get(target, key) { return key === "0" ? 9 : target[key]; }
+            });
+            globalThis.big = 10n;
+            globalThis.box = Object(12n);
+            globalThis.bool = new Boolean(false);
+            globalThis.sym = Object(Symbol("tag"));
+            globalThis.num = new Number(1);
+            globalThis.num.valueOf = () => 42;
+            globalThis.marker = {};
+            globalThis.bad = new Number(2);
+            globalThis.bad.valueOf = () => { throw globalThis.marker; };
+            globalThis.custom = Object(3n);
+            globalThis.custom.toJSON = () => new String("ok");
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the module's globals keep every handle live through the synchronous calls.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            let [list, big, boxed, boolean, symbol, number, bad, marker, custom] = [
+                "list", "big", "box", "bool", "sym", "num", "bad", "marker", "custom",
+            ]
+            .map(|name| vm(g).host_value(m.global(name).unwrap().bits).unwrap());
+            let array = node(vm(g), list);
+            assert_eq!(array.kind, kind::ARRAY);
+            assert_eq!(dec(array.value), list);
+            assert_eq!(vm(g).prop_read(dec(array.value), "0"), Some(num(9.)));
+            assert_eq!(node(vm(g), big).kind, kind::BIGINT);
+            assert_eq!(node(vm(g), boxed).kind, kind::BIGINT);
+            assert_eq!(node(vm(g), boolean).kind, kind::FALSE);
+            assert_eq!(node(vm(g), symbol).kind, kind::OBJECT);
+            let n = node(vm(g), number);
+            assert_eq!(n.kind, kind::NUMBER);
+            assert_eq!(n.number, 42.);
+            let text = node(vm(g), custom);
+            assert_eq!(text.kind, kind::STRING16);
+            assert_eq!(vm(g).text(dec(text.value)), "ok");
+            let mut out = RjsJsonNode::default();
+            assert_eq!(
+                glue::rjs_json_node(g, enc(bad), null_mut(), 0, null_mut(), 0, &mut out),
+                glue::EXCEPTION
+            );
+            assert_eq!(dec(out.value), marker);
+        }
     }
 
     #[test]

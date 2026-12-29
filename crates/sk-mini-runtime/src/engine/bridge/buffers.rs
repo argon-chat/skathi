@@ -12,8 +12,7 @@ use std::{
     rc::Rc,
 };
 
-const MAX_ELEMENTS: usize = 1_000_000;
-const MAX_BYTES: usize = MAX_ELEMENTS * 8;
+const MAX_BYTES: usize = 8_000_000;
 const DATA_VIEW: u32 = 12;
 const FLOAT16: u32 = 13;
 const TYPES: [&str; 10] = [
@@ -304,12 +303,6 @@ impl Vm {
         let mut affected = vec![ab];
         for (&v, view) in &bufs.views {
             if view.ab == ab {
-                if !transfer
-                    && view.k != DATA_VIEW
-                    && view.bounds(n).is_some_and(|(_, len)| len > MAX_ELEMENTS)
-                {
-                    return Err("Resized typed array exceeds the mini element limit.".into());
-                }
                 affected.push(v);
             }
         }
@@ -501,7 +494,7 @@ impl Vm {
         let v = if k == DATA_VIEW {
             self.object(None)
         } else {
-            if len > MAX_ELEMENTS {
+            if len > MAX_BYTES / w {
                 return None;
             }
             let mut xs = Vec::new();
@@ -798,7 +791,7 @@ impl Vm {
             return None;
         }
         let xs = if let Some(source) = self.items(a) {
-            if source.len() > MAX_ELEMENTS {
+            if source.len() > MAX_BYTES / width(k) {
                 return None;
             }
             source
@@ -807,7 +800,7 @@ impl Vm {
                 .collect()
         } else {
             let n = self.to_index(a)?;
-            if n > MAX_ELEMENTS {
+            if n > MAX_BYTES / width(k) {
                 return None;
             }
             vec![num(0.); n]
@@ -1043,7 +1036,7 @@ pub unsafe extern "C" fn JSObjectMakeTypedArray(
     let Some(k) = from_capi(ty) else {
         return null_mut();
     };
-    if len > MAX_ELEMENTS {
+    if len > MAX_BYTES / width(k) {
         return null_mut();
     }
     let m = vm(g);

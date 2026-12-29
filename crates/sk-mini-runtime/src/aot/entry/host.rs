@@ -1,7 +1,7 @@
 use super::{Calls, Header, Instance, NativeCell, RuntimeTable, Value, Vm};
 use crate::aot::abi::{
     host::{Owner, CELLS, CLASSES, FRESH_ARRAY_METHODS},
-    js,
+    js, ty,
 };
 use crate::aot::cell::Words;
 use crate::aot::{layout::GENERIC_HOST_CLASS, word};
@@ -51,10 +51,15 @@ pub(super) struct Bindings {
     pub(super) intrinsics: HashMap<u32, Value>,
 }
 
-pub(super) fn executable() -> Box<[u64; 8]> {
+pub(super) fn executable(constructor: bool) -> Box<[u64; 8]> {
     let mut executable = Box::new([0; 8]);
+    executable[0] = Header::native_executable().bits();
     executable[0x28 / 8] = dispatch::<false, false> as *const () as u64;
-    executable[0x30 / 8] = non_constructor as *const () as u64;
+    executable[0x30 / 8] = if constructor {
+        dispatch::<true, false> as *const () as u64
+    } else {
+        non_constructor as *const () as u64
+    };
     // NativeExecutable::indexOfBoxedCall is 255 for an ordinary native callback.
     executable[0x38 / 8] = 255 << 8;
     executable
@@ -268,6 +273,19 @@ impl Instance<'_> {
     ) -> Result<Value, String> {
         let words = self.function_template(constructor);
         self.vm.alloc_native(NativeCell::Method(words, target))
+    }
+
+    pub(super) fn builtin_constructor(&mut self, name: &str) -> Result<Value, String> {
+        let header = Header::builtin_constructor(name).bits();
+        let internal = Header::kind(header) == ty::INTERNAL_FUNCTION;
+        let mut words = self.function_template(internal);
+        words[0] = header;
+        if !internal {
+            // JSFunction stubs read and cache boxed calls through the executable, not a code pointer.
+            words[3] = self.constructor_executable.as_ptr() as u64;
+        }
+        self.vm
+            .alloc_native(NativeCell::Method(words, crate::engine::U))
     }
 
     fn function_template(&self, constructor: bool) -> Words {
@@ -613,4 +631,42 @@ unsafe extern "sysv64" fn callback<const CONSTRUCT: bool>(
         Ok(bits) => bits,
         Err(error) => super::errors::host_exception(calls, &error),
     }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn js_function_constructors_support_boxed_calls_and_construction() {
+    use crate::aot::{abi::builtin, entry::tests::compile, Image};
+
+    let bytes = compile(
+        r#"
+        function call(fn: (arg: unknown) => unknown, arg: unknown) { return fn(arg); }
+        const str = Reflect.construct(String, [false]);
+        const num = new Number(true);
+        const flag = new Boolean(0.5);
+        const promise = new Promise(resolve => resolve(1));
+        globalThis.result = call(String, false) === "false" && call(Number, true) === 1 &&
+            call(Boolean, 0.5) === true && str.valueOf() === "false" &&
+            num.valueOf() === 1 && flag.valueOf() && promise instanceof Promise;
+        "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Instance::new(&image).unwrap();
+    for class in [
+        builtin::Boolean,
+        builtin::Number,
+        builtin::String,
+        builtin::Promise,
+    ] {
+        let bits = m.bindings.intrinsics[&class.id].bits;
+        let Some(NativeCell::Method(words, _)) = m.vm.native_cell(bits) else {
+            panic!("Missing {} constructor", class.name);
+        };
+        assert_eq!(Header::kind(words[0]), ty::JS_FUNCTION);
+        assert_eq!(words[2], m.table.as_ptr() as u64);
+        assert_eq!(words[3], m.constructor_executable.as_ptr() as u64);
+    }
+    // SAFETY: the module runs synchronously with a live image and instance.
+    unsafe { m.evaluate(1) }.unwrap();
+    assert_eq!(m.global("result").unwrap().as_bool(), Some(true));
 }

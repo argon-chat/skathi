@@ -1964,6 +1964,7 @@ pub(crate) mod ty {
     pub const HEAP_BIG_INT: u8 = 3;
     pub const SYMBOL: u8 = 4;
     pub const GETTER_SETTER: u8 = 5;
+    pub const NATIVE_EXECUTABLE: u8 = 8;
     pub const JS_CELL_BUTTERFLY: u8 = 19;
     pub const COMPILED_ENVIRONMENT: u8 = 33;
     pub const OBJECT: u8 = 34;

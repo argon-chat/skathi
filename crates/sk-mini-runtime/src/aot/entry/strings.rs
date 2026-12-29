@@ -226,27 +226,8 @@ fn convert_case(c: &mut Calls<'_>, base: u64, upper: bool) -> Result<u64, String
     let Some(NativeCell::String(s)) = c.vm.native_cell(base) else {
         return Err("Expected an AOT string for case conversion.".into());
     };
-    let mut units = Vec::new();
-    let mut part = String::new();
-    let flush = |part: &mut String, units: &mut Vec<u16>| {
-        let converted = if upper {
-            part.to_uppercase()
-        } else {
-            part.to_lowercase()
-        };
-        units.extend(converted.encode_utf16());
-        part.clear();
-    };
-    for ch in char::decode_utf16((0..s.len() as usize).map(|i| s.unit(i).unwrap())) {
-        match ch {
-            Ok(ch) => part.push(ch),
-            Err(e) => {
-                flush(&mut part, &mut units);
-                units.push(e.unpaired_surrogate());
-            }
-        }
-    }
-    flush(&mut part, &mut units);
+    let units =
+        crate::collections::change_case((0..s.len() as usize).map(|i| s.unit(i).unwrap()), upper);
     let result = FlatString::from_utf16(super::Header::string(), units.into_iter());
     c.vm.alloc_native(NativeCell::String(result))
         .map(|v| v.bits)

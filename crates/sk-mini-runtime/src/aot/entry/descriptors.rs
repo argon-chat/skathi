@@ -110,6 +110,7 @@ pub(super) fn accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
 
 pub(super) enum Write {
     Store,
+    Proxy,
     Blocked,
     Setter(u64),
 }
@@ -153,6 +154,9 @@ pub(super) fn write_mode_for(
 }
 
 fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, String> {
+    if super::proxy::of(c, receiver).is_some() {
+        return Ok(Write::Proxy);
+    }
     let allowed = if !numbers::is_object(c, receiver) || c.is_namespace(receiver) {
         false
     } else if objects::own(c, receiver, key)?.is_some() {
@@ -165,6 +169,27 @@ fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, Strin
     } else {
         Write::Blocked
     })
+}
+
+pub(super) fn define_on_receiver(
+    c: &mut Calls<'_>,
+    receiver: u64,
+    key: u32,
+    value: u64,
+) -> Result<bool, String> {
+    let mask = match own(c, receiver, key)? {
+        Some(desc) if desc.pair.is_some() || desc.attrs & WRITABLE == 0 => return Ok(false),
+        Some(_) => 0,
+        None => DEFAULT,
+    };
+    Description {
+        value: Some(value),
+        mask,
+        attrs: mask,
+        ..Default::default()
+    }
+    .apply(c, receiver, key, true)
+    .map(|ok| ok == enc_bool(true))
 }
 
 pub(super) fn property_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
@@ -186,6 +211,21 @@ pub(super) struct Description {
 }
 
 impl Description {
+    fn complete(value: u64, attrs: u8, pair: Option<[u64; 2]>) -> Self {
+        let mask = if pair.is_some() {
+            ENUMERABLE | CONFIGURABLE
+        } else {
+            DEFAULT
+        };
+        Self {
+            value: pair.is_none().then_some(value),
+            getter: pair.map(|p| p[0]),
+            setter: pair.map(|p| p[1]),
+            mask,
+            attrs: attrs & mask,
+        }
+    }
+
     fn flag(&mut self, bit: u8, value: bool) {
         self.mask |= bit;
         if value {
@@ -219,9 +259,76 @@ impl Description {
         Ok(())
     }
 
-    fn apply(self, c: &mut Calls<'_>, base: u64, key: u32, reflect: bool) -> Result<u64, String> {
+    pub(super) fn to_object(&self, c: &mut Calls<'_>) -> Result<u64, String> {
+        let mut keys = vec![];
+        let mut values = vec![];
+        for (name, value) in [
+            ("value", self.value),
+            ("get", self.getter),
+            ("set", self.setter),
+        ] {
+            if let Some(value) = value {
+                keys.push(c.layout.intern(&c.image, name)?);
+                values.push(value);
+            }
+        }
+        for (name, bit) in FLAGS {
+            if self.mask & bit != 0 {
+                keys.push(c.layout.intern(&c.image, name)?);
+                values.push(enc_bool(self.attrs & bit != 0));
+            }
+        }
+        let object = c.layout.object(None, keys, &values)?;
+        Ok(c.vm.alloc_native(NativeCell::Object(object))?.bits)
+    }
+
+    pub(super) fn valid_proxy_definition(
+        &self,
+        c: &Calls<'_>,
+        old: Option<Own>,
+        extensible: bool,
+    ) -> bool {
+        let locking = self.mask & CONFIGURABLE != 0 && self.attrs & CONFIGURABLE == 0;
+        let Some(old) = old else {
+            return extensible && !locking;
+        };
+        if old.attrs & CONFIGURABLE != 0 {
+            return !locking;
+        }
+        if (self.attrs ^ old.attrs) & self.mask & (ENUMERABLE | CONFIGURABLE) != 0 {
+            return false;
+        }
+        if let Some([get, set]) = old.pair {
+            return !self.is_data()
+                && self.getter.is_none_or(|v| v == get)
+                && self.setter.is_none_or(|v| v == set);
+        }
+        !self.is_accessor()
+            && (self.attrs ^ old.attrs) & self.mask & WRITABLE == 0
+            && (old.attrs & WRITABLE != 0 || self.value.is_none_or(|v| c.equal(old.value, v, true)))
+    }
+
+    fn apply(
+        self,
+        c: &mut Calls<'_>,
+        mut base: u64,
+        key: u32,
+        reflect: bool,
+    ) -> Result<u64, String> {
         self.validate(c)?;
         let success = if reflect { enc_bool(true) } else { base };
+        while let Some(proxy) = super::proxy::of(c, base) {
+            if let Some(ok) = proxy.define(c, key, &self)? {
+                return if ok {
+                    Ok(success)
+                } else if reflect {
+                    Ok(enc_bool(false))
+                } else {
+                    Err("Proxy defineProperty trap rejected the definition.".into())
+                };
+            }
+            base = proxy.target;
+        }
         if let Some(handle) = super::typed::view(c, base)
             && let Some(index) = typed_index(c, key)
         {
@@ -452,20 +559,9 @@ pub(super) fn define_native(
     attrs: u8,
     pair: Option<[u64; 2]>,
 ) -> Result<(), String> {
-    let mask = if pair.is_some() {
-        ENUMERABLE | CONFIGURABLE
-    } else {
-        DEFAULT
-    };
-    Description {
-        value: pair.is_none().then_some(value),
-        getter: pair.map(|p| p[0]),
-        setter: pair.map(|p| p[1]),
-        mask,
-        attrs: attrs & mask,
-    }
-    .define(c, base, key)
-    .map(|_| ())
+    Description::complete(value, attrs, pair)
+        .define(c, base, key)
+        .map(|_| ())
 }
 
 // Canonical numeric keys that cannot address any element still bypass ordinary properties.
@@ -627,29 +723,7 @@ pub(super) fn descriptor(
     attrs: u8,
     pair: Option<[u64; 2]>,
 ) -> Result<u64, String> {
-    let (mut keys, mut values) = if let Some([get, set]) = pair {
-        (
-            vec![
-                c.layout.intern(&c.image, "get")?,
-                c.layout.intern(&c.image, "set")?,
-            ],
-            vec![get, set],
-        )
-    } else {
-        (
-            vec![
-                c.layout.intern(&c.image, "value")?,
-                c.layout.intern(&c.image, "writable")?,
-            ],
-            vec![value, enc_bool(attrs & WRITABLE != 0)],
-        )
-    };
-    for &(name, bit) in &FLAGS[1..] {
-        keys.push(c.layout.intern(&c.image, name)?);
-        values.push(enc_bool(attrs & bit != 0));
-    }
-    let object = c.layout.object(None, keys, &values)?;
-    Ok(c.vm.alloc_native(NativeCell::Object(object))?.bits)
+    Description::complete(value, attrs, pair).to_object(c)
 }
 
 fn restrict(c: &mut Calls<'_>, base: u64, requested: Integrity) -> Result<(), String> {
@@ -1052,6 +1126,57 @@ mod tests {
                     Reflect.set(Object.freeze({"0":1}),0,2,other),other.length].join();
             }"#,
             "true,7,false,false,true,9,true,8,3,false,false,3,11,true,13,false,false,0",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn reflect_set_uses_the_proxy_receivers_own_property_traps() {
+        assert_text(
+            r#"() {
+                const target = {};
+                const denied = new Proxy(target, { defineProperty() { return false; } });
+                let log = "";
+                const receiver = new Proxy(target, {
+                    getOwnPropertyDescriptor(t, key) {
+                        log += "g" + String(key);
+                        if (key === "1") return {configurable:true, writable:true};
+                        if (key === "2") return {configurable:true, writable:false};
+                        if (key === "3") return {configurable:true, set(v) { log += "s"; }};
+                    },
+                    defineProperty(t, key, d) {
+                        log += "d" + d.value + Object.keys(d).length;
+                        return true;
+                    }
+                });
+                const a: number[] = [];
+                return [Reflect.set(a, "0", 4, denied), Reflect.set(a, "0", 5, receiver),
+                    Reflect.set(a, "1", 6, receiver), Reflect.set(a, "2", 7, receiver),
+                    Reflect.set(a, "3", 8, receiver), log, Object.keys(target).length, a.length].join();
+            }"#,
+            "false,true,true,false,false,g0d54g1d61g2g3,0,0",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn proxy_definitions_validate_the_target_after_the_trap() {
+        assert_text(
+            r#"() {
+                let errors = 0;
+                const closed = new Proxy(Object.preventExtensions({}), {defineProperty() { return true; }});
+                const frozen = new Proxy(Object.freeze({x:1}), {defineProperty() { return true; }});
+                const target = {};
+                const forwarded = new Proxy(new Proxy(target, {
+                    defineProperty(t,k,d) { return Reflect.defineProperty(t,k,d); }
+                }), {});
+                try { Reflect.set({}, "missing", 1, closed); } catch (e) { if (e instanceof TypeError) errors++; }
+                try { Reflect.defineProperty(frozen, "x", {value:2}); } catch (e) { if (e instanceof TypeError) errors++; }
+                return [errors, Reflect.defineProperty(frozen, "x", {value:1}),
+                    Reflect.set({}, "x", 5, forwarded), Reflect.get(target, "x"),
+                    Object.defineProperty(forwarded, "y", {value:6}) === forwarded, Reflect.get(target, "y")].join();
+            }"#,
+            "2,true,true,5,true,6",
         );
     }
 

@@ -135,6 +135,19 @@ fn indent(c: &mut Calls<'_>, space: u64) -> Result<Vec<u16>, String> {
     Ok(Vec::new())
 }
 
+pub(super) fn unbox(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
+    let primitive = boxed::primitive(c, value);
+    if primitive == value {
+        return Ok(value);
+    }
+    match c.vm.native_cell(primitive) {
+        Some(NativeCell::Symbol(_)) => Ok(value),
+        Some(NativeCell::String(_)) => string(c, value),
+        _ if dec_f64(primitive).is_some() => Ok(enc_f64(numbers::coerce(c, value)?)),
+        _ => Ok(primitive),
+    }
+}
+
 struct Writer<'a> {
     replacer: Option<u64>,
     keys: Option<&'a [u32]>,
@@ -176,15 +189,7 @@ impl Writer<'_> {
             let key = c.vm.alloc_native(NativeCell::string16(name))?;
             value = c.host_call(replacer, parent, &[key.bits, value])?;
         }
-        let primitive = boxed::primitive(c, value);
-        if primitive != value {
-            value = match c.vm.native_cell(primitive) {
-                Some(NativeCell::Symbol(_)) => value,
-                Some(NativeCell::String(_)) => string(c, value)?,
-                _ if dec_f64(primitive).is_some() => enc_f64(numbers::coerce(c, value)?),
-                _ => primitive,
-            };
-        }
+        value = unbox(c, value)?;
         match c.vm.native_cell(value) {
             Some(NativeCell::BigInt(_)) => {
                 return Err(

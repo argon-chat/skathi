@@ -144,6 +144,9 @@ impl Header {
     pub(super) fn method() -> Self {
         Self::new(HOST_FUNCTION, 0, ty::JS_FUNCTION, 14)
     }
+    pub(super) fn native_executable() -> Self {
+        Self::new(0, 0, ty::NATIVE_EXECUTABLE, 0)
+    }
     pub(super) fn constructor() -> Self {
         Self::new(6, 0, ty::INTERNAL_FUNCTION, 14)
     }
@@ -152,7 +155,14 @@ impl Header {
             .iter()
             .position(|&(n, _)| n == name)
         {
-            Some(i) => Self::new(FIRST_CONSTRUCTOR + i as u32, 0, ty::INTERNAL_FUNCTION, 14),
+            Some(i) => {
+                let kind = match name {
+                    "Boolean" | "Number" | "String" => ty::JS_FUNCTION,
+                    _ => ty::INTERNAL_FUNCTION,
+                };
+                Self::new(FIRST_CONSTRUCTOR + i as u32, 0, kind, 14)
+            }
+            None if name == "Promise" => Self::method(),
             None => Self::constructor(),
         }
     }

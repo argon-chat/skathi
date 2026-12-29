@@ -39,6 +39,28 @@ pub(super) fn extra(c: &Calls<'_>, base: u64, key: u32) -> Option<u64> {
     c.vm.native_cells.members.get(&base)?.get(&key).copied()
 }
 
+pub(super) fn record_creation(c: &mut Calls<'_>, base: u64, key: u32) {
+    if let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base)
+        && Header::kind(o[0]) == ty::COMPILED_OBJECT
+    {
+        // The image's fast enumeration path only sees its static key order.
+        o[1] |= HAS_EXTRA_PROPERTIES;
+        if c.vm
+            .native_cells
+            .added_keys
+            .get(&base)
+            .is_some_and(|keys| keys.contains(&key))
+        {
+            return;
+        }
+    }
+    c.vm.native_cells
+        .added_keys
+        .entry(base)
+        .or_default()
+        .push(key);
+}
+
 struct Field {
     row: [u8; FIELD_SIZE],
     index: usize,
@@ -243,10 +265,7 @@ impl Field {
             o[1] &= !UNMARKED;
         }
         if !was_present {
-            let keys = c.vm.native_cells.added_keys.entry(base).or_default();
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+            record_creation(c, base, key);
             if self.row[3] & FILLED_AT_BIRTH != 0 {
                 super::finish_birth(c, base);
             }

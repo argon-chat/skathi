@@ -168,25 +168,26 @@ impl AsyncArray {
         self.wait(c, target, value, Phase::Value)
     }
 
-    fn accept(self, c: &mut Calls<'_>, target: V, value: V) -> Result<(), String> {
-        if matches!(self.phase, Phase::Step) {
-            let record = c.bindings.wrap(c.vm, value)?;
-            if !super::numbers::is_object(c, record) {
-                return Err("Iterator.next must return an object.".into());
-            }
-            let done = c.layout.intern(&c.image, "done")?;
-            if super::objects::get(c, record, done)?.is_some_and(|v| c.truthy(v)) {
-                return self.finish(c, target);
-            }
-            let key = c.layout.intern(&c.image, "value")?;
-            let item = super::objects::get(c, record, key)?.unwrap_or(UNDEF);
-            return self.wait(c, target, item, Phase::Value);
+    fn step(c: &mut Calls<'_>, value: V) -> Result<Option<V>, String> {
+        let record = c.bindings.wrap(c.vm, value)?;
+        if !super::numbers::is_object(c, record) {
+            return Err("Iterator.next must return an object.".into());
         }
+        let done = c.layout.intern(&c.image, "done")?;
+        if super::objects::get(c, record, done)?.is_some_and(|v| c.truthy(v)) {
+            return Ok(None);
+        }
+        let key = c.layout.intern(&c.image, "value")?;
+        let item = super::objects::get(c, record, key)?.unwrap_or(UNDEF);
+        input(c, item).map(Some)
+    }
+
+    fn accept(self, c: &mut Calls<'_>, target: V, value: V) -> Result<(), String> {
         let index = c.vm.items(self.list).unwrap().len();
         if index >= 1_000_000 {
             return Err("Array.fromAsync exceeds the mini array budget.".into());
         }
-        if matches!(self.phase, Phase::Value) && self.mapper != U {
+        if !matches!(self.phase, Phase::Mapped) && self.mapper != U {
             let mapper = c.bindings.wrap(c.vm, self.mapper)?;
             let this = c.bindings.wrap(c.vm, self.this)?;
             let item = c.bindings.wrap(c.vm, value)?;
@@ -210,10 +211,19 @@ impl AsyncArray {
                 && !matches!(method, UNDEF | NULL)
             {
                 let record = c.host_call(method, iterator, &[])?;
-                if asynchronous {
-                    self.wait(c, target, record, Phase::Closing(reason))?;
-                    return Ok(true);
-                }
+                let cleanup = if asynchronous {
+                    record
+                } else {
+                    if !super::numbers::is_object(c, record) {
+                        return Err("Iterator.return must return an object.".into());
+                    }
+                    let done = c.layout.intern(&c.image, "done")?;
+                    super::objects::get(c, record, done)?;
+                    let value = c.layout.intern(&c.image, "value")?;
+                    super::objects::get(c, record, value)?.unwrap_or(UNDEF)
+                };
+                self.wait(c, target, cleanup, Phase::Closing(reason))?;
+                return Ok(true);
             }
         }
         Ok(false)
@@ -226,25 +236,35 @@ impl AsyncArray {
         result: Result<V, V>,
     ) -> Result<(), String> {
         super::callbacks::with_frame(vm, |c| {
-            let reason = match (self.phase, result) {
-                (Phase::Closing(reason), _) => {
+            let result = match (self.phase, result) {
+                (Phase::Closing(reason), _) | (Phase::Step, Err(reason)) => {
                     c.vm.promise_settle(target, true, reason);
                     return Ok(());
                 }
-                (_, Err(reason)) => reason,
-                (_, Ok(value)) => match self.accept(c, target, value) {
+                (Phase::Step, Ok(record)) => match Self::step(c, record) {
+                    Ok(None) => return self.finish(c, target),
+                    Ok(Some(item)) => Ok(item),
+                    Err(error) => {
+                        let reason = rejection(c, &error)?;
+                        c.vm.promise_settle(target, true, reason);
+                        return Ok(());
+                    }
+                },
+                (_, result) => result,
+            };
+            let reason = match result {
+                Err(reason) => reason,
+                Ok(value) => match self.accept(c, target, value) {
                     Ok(()) => return Ok(()),
                     Err(error) => rejection(c, &error)?,
                 },
             };
-            if !matches!(self.phase, Phase::Step) {
-                match self.close(c, target, reason) {
-                    Ok(true) => return Ok(()),
-                    Err(_) => {
-                        let _ = super::errors::take_exception(c);
-                    }
-                    Ok(false) => {}
+            match self.close(c, target, reason) {
+                Ok(true) => return Ok(()),
+                Err(_) => {
+                    let _ = super::errors::take_exception(c);
                 }
+                Ok(false) => {}
             }
             c.vm.promise_settle(target, true, reason);
             Ok(())
@@ -669,7 +689,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
-    fn from_async_awaits_each_step_value_and_mapper_in_order() {
+    fn from_async_keeps_async_values_and_awaits_each_mapper_in_order() {
         checkpoint(
             r#"
             let index = 0;
@@ -684,13 +704,54 @@ mod tests {
                     }};
                 }
             };
-            Array.fromAsync(source, (n, i) => Promise.resolve(Number(n)).then(v => {
+            Array.fromAsync(source, (n, i) => (n as Promise<number>).then(v => {
                 ++mapped;
                 return v + i;
             })).then(a => { globalThis.answer = a[0] * 10 + a[1]; },
                 e => { globalThis.answer = e; });
+            const pending = new Promise(() => {});
+            let sent = false;
+            const once = { [Symbol.asyncIterator]() {
+                return { next() {
+                    const done = sent;
+                    sent = true;
+                    return Promise.resolve({done, value: pending});
+                }};
+            }};
+            Array.fromAsync(once).then(a => { globalThis.same = a[0] === pending ? 1 : 0; });
         "#,
-            &[("answer", 13.)],
+            &[("answer", 13.), ("same", 1.)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn from_async_waits_for_sync_cleanup_and_keeps_mapper_error() {
+        checkpoint(
+            r#"
+            const marker = {};
+            let order = "";
+            const source = { [Symbol.iterator]() {
+                return {
+                    next() { return {done: false, value: 1}; },
+                    return() {
+                        return {
+                            get done() { order += "d"; return true as const; },
+                            get value() {
+                                order += "v";
+                                return Promise.resolve(0).then(() => {}).then(() => {
+                                    order += "c";
+                                    throw 42;
+                                });
+                            }
+                        };
+                    }
+                };
+            }};
+            Array.fromAsync(source, () => { throw marker; })
+                .catch(reason => { globalThis.closed = reason === marker && order === "dvc" ? 1 : 0; });
+        "#,
+            &[("closed", 1.)],
         );
     }
 

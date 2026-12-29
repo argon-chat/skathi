@@ -448,6 +448,28 @@ impl Proxy {
         access::validate_set(c, self.target, key, value, answer).map(Some)
     }
 
+    pub(super) fn define(
+        &self,
+        c: &mut Calls<'_>,
+        key: u32,
+        desc: &descriptors::Description,
+    ) -> Result<Option<bool>, String> {
+        let Some(method) = self.method(c, "defineProperty")? else {
+            return Ok(None);
+        };
+        let args = [self.target, property(c, key)?, desc.to_object(c)?];
+        let result = c.host_call(method, self.handler, &args)?;
+        if !c.truthy(result) {
+            return Ok(Some(false));
+        }
+        let current = descriptors::own(c, self.target, key)?;
+        let extensible = extensible(c, self.target)?;
+        if !desc.valid_proxy_definition(c, current, extensible) {
+            return Err("Proxy defineProperty trap contradicts its target.".into());
+        }
+        Ok(Some(true))
+    }
+
     pub(super) fn delete(&self, c: &mut Calls<'_>, key: u32, strict: bool) -> Result<bool, String> {
         let Some(result) = self.trap(c, "deleteProperty", key, &[])? else {
             return objects::delete(c, self.target, key, strict);

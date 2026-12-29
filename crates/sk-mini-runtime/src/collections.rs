@@ -24,6 +24,31 @@ fn offset(raw: isize, len: usize) -> Option<usize> {
     (n < len).then_some(n)
 }
 
+pub(crate) fn change_case(source: impl ExactSizeIterator<Item = u16>, upper: bool) -> Vec<u16> {
+    let mut result = Vec::with_capacity(source.len());
+    let mut run = String::new();
+    let convert = |run: &str| {
+        if upper {
+            run.to_uppercase()
+        } else {
+            run.to_lowercase()
+        }
+    };
+    // Lowercasing needs the context of a whole run for Greek final sigma.
+    for ch in char::decode_utf16(source) {
+        match ch {
+            Ok(ch) => run.push(ch),
+            Err(e) => {
+                result.extend(convert(&run).encode_utf16());
+                run.clear();
+                result.push(e.unpaired_surrogate());
+            }
+        }
+    }
+    result.extend(convert(&run).encode_utf16());
+    result
+}
+
 impl Vm {
     pub(crate) fn sequence(&mut self, receiver: V, key: &str, args: &[V]) -> V {
         self.sequence_with_callbacks(receiver, key, args, false)
@@ -278,16 +303,29 @@ impl Vm {
     }
 
     fn string_method(&mut self, receiver: V, key: &str, args: &[V]) -> V {
-        let text = self.text(receiver);
         let arg = |i: usize| args.get(i).copied().unwrap_or(U);
-        let trim = |c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{0085}';
         match key {
-            "trim" => self.string(text.trim_matches(trim).into()),
-            "trimEnd" => self.string(text.trim_end_matches(trim).into()),
-            "trimStart" => self.string(text.trim_start_matches(trim).into()),
+            "trim" | "trimEnd" | "trimStart" => {
+                let source = self.text_units(receiver);
+                let mut part = source.as_slice();
+                let space = |&unit: &u16| {
+                    char::from_u32(u32::from(unit))
+                        .is_some_and(|c| c == '\u{feff}' || c.is_whitespace() && c != '\u{85}')
+                };
+                while key != "trimEnd" && part.first().is_some_and(space) {
+                    part = &part[1..];
+                }
+                while key != "trimStart" && part.last().is_some_and(space) {
+                    part = &part[..part.len() - 1];
+                }
+                self.utf16_string(part)
+            }
             "toString" | "valueOf" => receiver,
-            "toUpperCase" => self.string(text.to_uppercase()),
-            "toLowerCase" => self.string(text.to_lowercase()),
+            "toUpperCase" | "toLowerCase" => {
+                let units =
+                    change_case(self.text_units(receiver).into_iter(), key == "toUpperCase");
+                self.utf16_string(&units)
+            }
             "split" => {
                 let limit = if arg(1) == U {
                     u32::MAX as usize
@@ -302,40 +340,53 @@ impl Vm {
                     out.push(receiver);
                     return self.array(out);
                 }
-                let sep = self.text(arg(0));
-                if sep.is_empty() {
-                    for unit in self.text_units(receiver).into_iter().take(limit) {
-                        if out.len() >= MAX_ITEMS {
-                            return self.fail("String.split result is too large");
-                        }
-                        out.push(self.utf16_string(&[unit]));
-                        if self.failed() {
-                            return U;
-                        }
+                let source = self.text_units(receiver);
+                let sep = self.text_units(arg(0));
+                let mut rest = source.as_slice();
+                while out.len() < limit {
+                    if sep.is_empty() && rest.is_empty() {
+                        break;
                     }
-                } else {
-                    for piece in text.split(&sep).take(limit) {
-                        if out.len() >= MAX_ITEMS {
-                            return self.fail("String.split result is too large");
-                        }
-                        out.push(self.string(piece.into()));
+                    if out.len() >= MAX_ITEMS {
+                        return self.fail("String.split result is too large");
                     }
+                    let end = if sep.is_empty() {
+                        1
+                    } else {
+                        crate::aot::find_units(
+                            rest.len(),
+                            |i| rest[i],
+                            sep.len(),
+                            |i| sep[i],
+                            0,
+                            false,
+                        )
+                        .min(rest.len())
+                    };
+                    out.push(self.utf16_string(&rest[..end]));
+                    if self.failed() {
+                        return U;
+                    }
+                    if end == rest.len() {
+                        break;
+                    }
+                    rest = &rest[end + sep.len()..];
                 }
                 self.array(out)
             }
             "repeat" => {
                 let n = self.number(arg(0)).trunc();
                 if n < 0.
-                    || !n.is_nan() && !n.is_finite()
-                    || (n as usize).saturating_mul(text.len()) > MAX_STRING
+                    || n.is_infinite()
+                    || (n as usize).saturating_mul(self.text(receiver).len()) > MAX_STRING
                 {
                     return self.fail("Invalid String.repeat length");
                 }
-                self.string(if text.is_empty() {
-                    text
-                } else {
-                    text.repeat(n as usize)
-                })
+                let units = self.text_units(receiver);
+                if units.is_empty() || n == 1. {
+                    return receiver;
+                }
+                self.utf16_string(&units.repeat(n as usize))
             }
             "padStart" | "padEnd" => {
                 let length = self.number(arg(0)) as usize;
@@ -429,5 +480,73 @@ impl Vm {
             }
             _ => self.fail(format!("Unsupported string method {key}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Image;
+
+    #[test]
+    fn repeat_and_trim_preserve_unpaired_surrogates() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let crab = vm.string("🦀".into());
+        let high = vm.sequence(crab, "charAt", &[num(0.)]);
+        let once = vm.sequence(high, "repeat", &[num(1.)]);
+        assert_eq!(
+            vm.sequence(once, "charCodeAt", &[num(0.)]),
+            num(0xd83e as f64)
+        );
+        let twice = vm.sequence(high, "repeat", &[num(2.)]);
+        assert_eq!(vm.text_units(twice), [0xd83e, 0xd83e]);
+
+        let units = [0xfeff, 0x20, 0xd800, 0x85, 0xdc00, 0xa0];
+        let text = vm.utf16_string(&units);
+        for (key, expected) in [
+            ("trim", &units[2..5]),
+            ("trimStart", &units[2..]),
+            ("trimEnd", &units[..5]),
+        ] {
+            let result = vm.sequence(text, key, &[]);
+            assert_eq!(vm.text_units(result), expected);
+        }
+    }
+
+    #[test]
+    fn case_conversion_keeps_surrogates_and_contextual_mappings() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let text = vm.utf16_string(&[0xd800, 0xdf, 0x39f, 0x3a3, 0xdc00, 0xd83e, 0xdd80]);
+        let upper = vm.sequence(text, "toUpperCase", &[]);
+        assert_eq!(
+            vm.text_units(upper),
+            [0xd800, 83, 83, 0x39f, 0x3a3, 0xdc00, 0xd83e, 0xdd80]
+        );
+        let lower = vm.sequence(text, "toLowerCase", &[]);
+        assert_eq!(
+            vm.text_units(lower),
+            [0xd800, 0xdf, 0x3bf, 0x3c2, 0xdc00, 0xd83e, 0xdd80]
+        );
+    }
+
+    #[test]
+    fn split_matches_utf16_units_even_inside_a_surrogate_pair() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let text = vm.string("🦀🦀".into());
+        let high = vm.sequence(text, "charAt", &[num(0.)]);
+        let parts = vm.sequence(text, "split", &[high, num(2.)]);
+        let items = vm.items(parts).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(vm.text_units(items[0]).is_empty());
+        assert_eq!(vm.text_units(items[1]), [0xdd80]);
+
+        let text = vm.utf16_string(&[0xd800, 0xfffd, 0xd801, 0xfffd, 0xd801]);
+        let sep = vm.utf16_string(&[0xfffd, 0xd801]);
+        let parts = vm.sequence(text, "split", &[sep]);
+        let items = vm.items(parts).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(vm.text_units(items[0]), [0xd800]);
+        assert!(vm.text_units(items[1]).is_empty());
+        assert!(vm.text_units(items[2]).is_empty());
     }
 }

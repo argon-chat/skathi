@@ -68,7 +68,7 @@ unsafe extern "C" fn rjs_brand(g: G, bits: u64, out: *mut glue::RjsBrandInfo) ->
     (*out).brand = b;
     b
 }
-fn proxy_target(m: &mut Vm, value: V) -> Option<V> {
+pub(super) fn proxy_target(m: &mut Vm, value: V) -> Option<V> {
     match m.cell(value)? {
         Cell::Proxy(target, _) => Some(*target),
         Cell::Aot(cell) => {

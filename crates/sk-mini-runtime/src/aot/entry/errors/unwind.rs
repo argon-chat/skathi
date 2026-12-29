@@ -210,14 +210,20 @@ unsafe extern "sysv64" fn find_handler(_: *const (), p: Ptr, frame: usize) -> Op
     let stack = unsafe { Stack::new(p, frame) };
     let c = unsafe { calls(p) };
     let pending = std::mem::take(&mut c.layout.vm[VM_EXCEPTION]);
-    let origin = c
-        .layout
-        .throw_origin
-        .take()
-        .or_else(|| stack.next(frame, c.vm.code.0 as usize).map(|(_, pc)| pc));
+    let code = c.vm.code.0 as usize;
+    let caller = stack.next(frame, code).map(|(_, pc)| pc);
+    let mut origin = c.layout.throw_origin.take().or(caller);
     let mut value = c.layout.words[c.layout.base + THROWN_VALUE];
     if value == 0 && pending > 1 {
         value = pending;
+    }
+    if let Some(kept) = c.layout.take_cleanup(caller.map_or(0, |pc| code + pc)) {
+        let offset = (kept as usize).wrapping_sub(code);
+        if offset < c.image.executable().len() {
+            origin = Some(offset);
+        } else if super::exception_value(c, kept) == Some(value) {
+            value = kept;
+        }
     }
     if let Some(raw) = super::exception_value(c, value) {
         // A fast catch consumes thrownValue directly. An exception cell needs Catch instead.

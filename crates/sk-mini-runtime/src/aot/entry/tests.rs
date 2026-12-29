@@ -11,6 +11,15 @@ pub(super) fn compile_named(name: &str, source: &str) -> Vec<u8> {
 }
 
 pub(super) fn compile_files(name: &str, source: &str, modules: &[(&str, &str)]) -> Vec<u8> {
+    compile_image(name, source, modules, |_, _| ()).0
+}
+
+fn compile_image<T>(
+    name: &str,
+    source: &str,
+    modules: &[(&str, &str)],
+    inspect: impl FnOnce(&std::path::Path, &std::ffi::OsStr) -> T,
+) -> (Vec<u8>, T) {
     assert!(matches!(name, "entry.ts" | "entry.cjs"));
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -22,11 +31,15 @@ pub(super) fn compile_files(name: &str, source: &str, modules: &[(&str, &str)]) 
         assert!(matches!(*file, "other.ts" | "other.cjs" | "nested.ts"));
         fs::write(dir.join(file), contents).unwrap();
     }
-    let output = process::Command::new(compiler)
+    let output = process::Command::new(&compiler)
         .current_dir(&dir)
         .args(["compile", name, "entry.ir", "entry.image"])
         .output();
     let bytes = fs::read(dir.join("entry.image"));
+    let inspected = output
+        .as_ref()
+        .is_ok_and(|o| o.status.success())
+        .then(|| inspect(&dir, &compiler));
     fs::remove_dir_all(dir).unwrap();
     let output = output.unwrap();
     assert!(
@@ -34,7 +47,156 @@ pub(super) fn compile_files(name: &str, source: &str, modules: &[(&str, &str)]) 
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    bytes.unwrap()
+    (bytes.unwrap(), inspected.unwrap())
+}
+
+fn compare_with_jsc(source: &str, count: usize) {
+    let (bytes, output) = compile_image("entry.ts", source, &[], |dir, compiler| {
+        process::Command::new(compiler)
+            .current_dir(dir)
+            .args(["run", "entry.image"])
+            .output()
+    });
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
+        "JSC: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let probe = stdout
+        .trim_end()
+        .strip_prefix("aot_active=true probe=")
+        .expect("missing active JSC AOT probe");
+    let expected: Vec<String> = serde_json::from_str(probe).expect("invalid JSC result");
+    assert_eq!(expected.len(), count, "incomplete JSC probe");
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: this test runs the same trusted image as sk-aot, with the owner pinned.
+    unsafe {
+        let g = m.context();
+        m.evaluate(1).unwrap();
+        m.collect(true);
+        redjs::web::checkpoint(g);
+    }
+    m.after_wave();
+    let value = m.global("__sk_aot_probe").unwrap();
+    let result = m.text(&value).unwrap();
+    let actual: Vec<String> = serde_json::from_str(&result).expect("invalid mini result");
+    assert_eq!(actual.len(), count, "incomplete mini probe");
+    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(a, b, "mini and JSC differ at case {i}");
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_rethrow_after_cleanup() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        function fail(value: unknown) { throw value; }
+        function cleanup(value: unknown) {
+            try { fail(value); }
+            finally { trace.push("finally"); }
+        }
+        for (const value of [null, undefined, -1, "error", {}]) {
+            try { cleanup(value); }
+            catch (e) { trace.push(e === value ? "same" : "different"); }
+        }
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+    "#,
+        10,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_sparse_array_mutations() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        for (let mask = 0; mask < 16; mask++) {
+            for (let start = -5; start <= 5; start++) {
+                for (const end of [-5, -1, 0, 3, 5]) {
+                    const a = new Array<number>(4);
+                    for (let i = 0; i < 4; i++) if (mask & (1 << i)) a[i] = i;
+                    const same = a.fill(9, start, end).reverse() === a;
+                    trace.push([mask, start, end, same, Object.keys(a).join(), a.join()].join("|"));
+                }
+            }
+        }
+        const p = Array.prototype;
+        const o = {length: 1};
+        trace.push([typeof p.reverse.call("x"), typeof p.fill.call("x", 1, 1),
+            typeof p.reverse.call(42), p.fill.call(o, 7) === o, p.reverse.call(o) === o].join("|"));
+        for (const late of [false, true]) {
+            const a = new Array<number>(1);
+            let writes = 0;
+            const proto = Object.create(p, {0: {set(n: number) { writes += n; }}});
+            if (!late) Object.setPrototypeOf(a, proto);
+            const start = {valueOf() { if (late) Object.setPrototypeOf(a, proto); return 0; }};
+            p.fill.call(a, 7, start as unknown as number);
+            trace.push([late, writes, Object.hasOwn(a, "0")].join("|"));
+        }
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+    "#,
+        16 * 11 * 5 + 3,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_strings_and_typed_views() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        function units(s: string) {
+            const a: number[] = [];
+            for (let i = 0; i < s.length; i++) a.push(s.charCodeAt(i));
+            return a.join();
+        }
+        for (const unit of [0, 97, 255, 256, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 65535]) {
+            const t = String.fromCharCode(unit);
+            const s = " a" + t + "b:" + t + " ";
+            trace.push([unit, units(s.trim()), units(s.toUpperCase()), units(s.repeat(2)),
+                units(s.split(":")[0]), units(s.split(t).join("-"))].join("|"));
+        }
+        for (const len of [4, 8, 16, 252, 256, 1024, 65536]) {
+            const bytes = new Uint8Array(len);
+            const view = new DataView(bytes.buffer, 0, len);
+            for (const n of [-1, 0, 255, 256, 65535, 65536, 0x7fffffff]) {
+                view.setUint32(len - 4, n, true);
+                const tail = bytes.subarray(-4);
+                tail[0] ^= 0x80;
+                trace.push([len, n, tail.join(), view.getUint32(len - 4, true),
+                    view.getInt32(len - 4, false)].join("|"));
+            }
+        }
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+    "#,
+        11 + 7 * 7,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_large_views_of_one_buffer() {
+    compare_with_jsc(
+        r#"
+        const buffer = new ArrayBuffer(65536 * 28);
+        const floats = new Float32Array(buffer);
+        const signed = new Int8Array(buffer);
+        const bytes = new Uint8Array(buffer);
+        const last = bytes.length - 1;
+        signed[last] = -1;
+        const trace = [String(bytes[last])];
+        floats[floats.length - 1] = -2;
+        trace.push([floats.length, signed.length, bytes.length, signed[last], bytes[last]].join());
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+    "#,
+        2,
+    );
 }
 
 pub(in crate::aot) fn fixture(source: &str, body: impl FnOnce(&mut Instance<'_>, &Value)) {

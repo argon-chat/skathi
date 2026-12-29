@@ -44,7 +44,7 @@ unsafe extern "sysv64" fn reverse_character<T: Copy + Into<u32>>(
         .unwrap_or(NOT_FOUND)
 }
 
-pub(in crate::aot) fn find_units<T: Eq>(
+pub(crate) fn find_units<T: Eq>(
     length: usize,
     subject: impl Fn(usize) -> T,
     width: usize,

@@ -566,7 +566,8 @@ pub(super) fn assign(
     value: u64,
     strict: bool,
 ) -> Result<(), String> {
-    if !set(c, base, key, value, base)? && strict {
+    let target = super::boxed::object(c, base)?;
+    if !set(c, target, key, value, base)? && strict {
         return Err(format!(
             "Cannot assign to read-only AOT property {:?}.",
             c.layout
@@ -596,7 +597,6 @@ pub(super) fn set(
         }
         base = p.target;
     }
-    let destination = proxy::checked_target(c, receiver)?;
     if c.layout.lookup(&c.image, "__proto__") == Some(key) && own(c, base, key)?.is_none() {
         let mut ancestor = parent(c, base);
         for _ in 0..256 {
@@ -604,12 +604,10 @@ pub(super) fn set(
                 break;
             }
             if ancestor == c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits {
-                if value == redjs::webapi::util::NULL
-                    || !matches!(
-                        c.vm.native_cell(value),
-                        None | Some(NativeCell::String(_) | NativeCell::Symbol(_))
-                    )
+                if super::numbers::is_object(c, receiver)
+                    && (value == redjs::webapi::util::NULL || super::numbers::is_object(c, value))
                 {
+                    let destination = proxy::checked_target(c, receiver)?;
                     if !descriptors::extensible(c, destination) && parent(c, destination) != value {
                         return Ok(false);
                     }
@@ -620,14 +618,17 @@ pub(super) fn set(
             ancestor = parent(c, ancestor);
         }
     }
-    match descriptors::write_mode_for(c, base, key, destination)? {
+    match descriptors::write_mode_for(c, base, key, receiver)? {
         descriptors::Write::Store => {}
+        descriptors::Write::Proxy => {
+            return descriptors::define_on_receiver(c, receiver, key, value)
+        }
         descriptors::Write::Setter(setter) => {
             return c.host_call(setter, receiver, &[value]).map(|_| true);
         }
         descriptors::Write::Blocked => return Ok(false),
     }
-    base = destination;
+    base = receiver;
     if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
         if let Some(i) = index(c, key) {
             return super::keyed::set_index(c, base, i, value);
@@ -681,11 +682,7 @@ pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Resul
         if let Some(index) = c.layout.slot(structure, key) {
             let added = std::mem::replace(&mut o[index], value) == 0;
             if added {
-                c.vm.native_cells
-                    .added_keys
-                    .entry(base)
-                    .or_default()
-                    .push(key);
+                access::record_creation(c, base, key);
             }
             return Ok(());
         }
@@ -704,11 +701,7 @@ pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Resul
             .or_default()
             .insert(key, value);
     if old.is_none() {
-        c.vm.native_cells
-            .added_keys
-            .entry(base)
-            .or_default()
-            .push(key);
+        access::record_creation(c, base, key);
     }
     Ok(())
 }
@@ -1008,6 +1001,19 @@ unsafe extern "sysv64" fn define_field(
     0
 }
 
+fn created_field_name(fields: &[u8], slot_key: u32) -> Option<u32> {
+    const OUT_OF_LINE_SLOT: u32 = 1 << 15;
+    if slot_key == 0 || slot_key > u32::from(u16::MAX) {
+        return None;
+    }
+    let offset = slot_key & !OUT_OF_LINE_SLOT;
+    let outside = slot_key & OUT_OF_LINE_SLOT != 0;
+    fields
+        .chunks_exact(12)
+        .find(|f| (f[4] & 2 != 0) == outside && word(f, 8) & 0xff_ffff == offset)
+        .map(|f| word(f, 0) & 0xff_ffff)
+}
+
 unsafe extern "sysv64" fn created<const BY_OFFSET: bool>(
     instance: InstancePtr,
     base: u64,
@@ -1020,24 +1026,19 @@ unsafe extern "sysv64" fn created<const BY_OFFSET: bool>(
             c.fail("An AOT field creation requires a record.".into());
             return;
         };
-        let row = fields(&c.image, shape(o)).ok().and_then(|items| {
-            items
-                .chunks_exact(12)
-                .find(|f| f[4] & 2 == 0 && word(f, 8) & 0xff_ffff == requested)
-        });
-        let Some(row) = row else {
+        let Some(name) = fields(&c.image, shape(o))
+            .ok()
+            .and_then(|items| created_field_name(items, requested))
+        else {
             c.fail(format!("Unsupported AOT field location {requested}."));
             return;
         };
-        word(row, 0) & 0xff_ffff
+        name
     } else {
         requested
     };
+    access::record_creation(c, base, key);
     c.vm.native_store(base);
-    let order = c.vm.native_cells.added_keys.entry(base).or_default();
-    if !order.contains(&key) {
-        order.push(key);
-    }
 }
 
 unsafe extern "sysv64" fn try_finish_birth(instance: InstancePtr, base: u64) {
@@ -1109,6 +1110,17 @@ mod tests {
     use super::*;
     use crate::aot::entry::tests::fixture;
     use crate::aot::Value;
+
+    #[test]
+    fn creation_distinguishes_inline_and_extension_slots_at_the_same_offset() {
+        let fields = [
+            1, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0,
+        ];
+        assert_eq!(created_field_name(&fields, 16), Some(1));
+        assert_eq!(created_field_name(&fields, 0x8010), Some(2));
+        assert_eq!(created_field_name(&fields, 0x8018), None);
+        assert_eq!(created_field_name(&fields, 0x1_0010), None);
+    }
 
     #[test]
     fn property_uid_reads_latin1_and_wide_names() {
@@ -1186,6 +1198,30 @@ mod tests {
             m.collect(true);
             assert!(m.vm.native_cell(child).is_none());
         });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn optional_fields_keep_their_keys_in_extension_storage() {
+        fixture(
+            "(x:number,v:unknown) {
+            const o:Record<string,unknown> = {first:v};
+            if (x === 0) o.k0 = v;
+            if (x === 1) o.k1 = v;
+            if (x === 2) o.k2 = v;
+            return Object.keys(o).join();
+        }",
+            |m, f| {
+                assert!(m.image.uses(op::DID_CREATE_FIELD_AT));
+                assert!(m.image.uses(op::ENSURE_EXTENSION_GRANULES));
+                for i in [1, 0, 2] {
+                    let value = m.string("kept").unwrap();
+                    // SAFETY: the image creates a fresh record from the two rooted arguments.
+                    let result = unsafe { m.call(f, &[Value::number(i as f64), value]) }.unwrap();
+                    assert_eq!(m.text(&result).unwrap(), format!("first,k{i}"));
+                }
+            },
+        );
     }
 
     #[test]

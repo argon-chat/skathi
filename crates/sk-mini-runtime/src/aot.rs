@@ -9,6 +9,7 @@ mod closure;
 pub mod entry;
 mod layout;
 mod string;
+pub(crate) use string::find_units;
 mod table;
 mod weak {
     use super::cell::Header;

@@ -329,6 +329,9 @@ impl Vm {
             return self.map_method(k, receiver, args, managed);
         }
         match key {
+            "Symbol.for" => {
+                crate::aot::entry::registered_symbol(self, a).unwrap_or_else(|e| self.fail(e))
+            }
             "Map" => {
                 if a == U {
                     self.alloc(Cell::Map(vec![]))

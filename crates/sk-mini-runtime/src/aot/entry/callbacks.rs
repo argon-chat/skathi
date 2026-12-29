@@ -43,6 +43,13 @@ pub(crate) fn image_error(vm: &mut Vm, name: &str, message: &str) -> Result<V, S
     })
 }
 
+pub(crate) fn json_unbox(vm: &mut Vm, bits: u64) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let value = super::json::unbox(c, bits)?;
+        c.vm.host_value(value)
+    })
+}
+
 pub(crate) fn coerce_string(vm: &mut Vm, bits: u64) -> Result<V, String> {
     with_host_frame(vm, |c| {
         let text = super::strings::text(c, bits)?;
@@ -162,6 +169,22 @@ pub(crate) fn proxy_target(vm: &mut Vm, receiver: u64) -> Option<V> {
         c.vm.host_value(target)
     });
     Some(target.unwrap_or(crate::engine::U))
+}
+
+pub(crate) fn registered_symbol(vm: &mut Vm, name: V) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let name = c.bindings.wrap(c.vm, name)?;
+        let bits = c.symbol_call(js::SYMBOL_FOR, super::UNDEF, name)?;
+        c.vm.host_value(bits)
+    })
+}
+
+pub(crate) fn read_symbol(vm: &mut Vm, receiver: V, key: u64) -> Result<V, String> {
+    with_host_frame(vm, |c| {
+        let base = c.bindings.wrap(c.vm, receiver)?;
+        let bits = super::keyed::read(c, base, key)?;
+        c.vm.host_value(bits)
+    })
 }
 
 pub(crate) fn read_property(vm: &mut Vm, receiver: u64, name: &str) -> Result<V, String> {

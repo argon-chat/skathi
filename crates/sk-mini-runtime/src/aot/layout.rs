@@ -137,6 +137,7 @@ pub(super) struct Layout {
     site_misses: Vec<u16>,
     key_runs: Vec<[u64; 4]>,
     literal_prototypes: Vec<[u64; 2]>,
+    state: Box<[u64; 4096 / 8]>,
     pub(super) vm: Vec<u64>,
     pub(super) entry_saves: Box<[u64; 8]>,
 }
@@ -331,7 +332,9 @@ impl Layout {
             pair_misses: vec![0; 0x8000],
             site_misses: vec![u16::MAX; 4096],
             key_runs: vec![[0; 4]; 2048 + 512],
-            literal_prototypes: vec![[0, 0]; 1024],
+            // SetPrototypeOf probes the same hash in both halves before calling the host.
+            literal_prototypes: vec![[0, 0]; 2 * 1024],
+            state: Box::new([0; 4096 / 8]),
             entry_saves: Box::new([0; 8]),
             vm: vec![0; 0x10000 / 8],
         })
@@ -780,6 +783,12 @@ impl Layout {
         self.words[at + 1] = header.bits();
     }
 
+    pub(super) fn take_cleanup(&mut self, caller: usize) -> Option<u64> {
+        let address = std::mem::take(&mut self.state[0xd70 / 8]);
+        let kept = std::mem::take(&mut self.state[0xd78 / 8]);
+        (address != 0 && address == caller as u64).then_some(kept)
+    }
+
     pub(super) fn prepare(
         &mut self,
         image: &Image<'_>,
@@ -798,6 +807,9 @@ impl Layout {
         let base = self.base;
         let w = &mut self.words;
         w[base] = table as u64;
+        // Inline cleanup and pending-read stubs write directly into the instance's State.
+        self.state.fill(0);
+        w[base + 0x5ac0 / 8] = self.state.as_mut_ptr() as u64;
         w[base + 0x50 / 8] = self.closure_cells.as_ptr() as u64;
         w[base + 0x1880 / 8] = self.identifier_offsets.as_ptr() as u64;
         w[base + 0x5920 / 8] = self.identifier_arena.as_mut_ptr() as u64;

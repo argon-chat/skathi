@@ -439,7 +439,12 @@ unsafe extern "C" fn rjs_get_index(g: G, obj: u64, i: u32, out: *mut u64) -> i32
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rjs_get_v(g: G, obj: u64, k: u64, out: *mut u64) -> i32 {
     let m = vm(g);
-    let x = m.get(dec(obj), &m.text(dec(k)));
+    let x = match m.cell(dec(k)) {
+        Some(Cell::Aot(cell @ crate::aot::cell::NativeCell::Symbol(_))) => {
+            entry::read_symbol(m, dec(obj), cell.address()).unwrap_or_else(|e| m.fail(e))
+        }
+        _ => m.get(dec(obj), &m.text(dec(k))),
+    };
     result(m, x, out)
 }
 #[unsafe(no_mangle)]
@@ -671,6 +676,40 @@ unsafe extern "C" fn JSObjectSetPrototype(g: G, obj: G, proto: *const c_void) {
     let v = dec(proto as u64);
     if let Some(o) = vm(g).props_mut(dec(obj as u64)) {
         o.proto = idx(v).map(|_| v)
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn host_looks_up_registered_symbol_keys_on_image_objects() {
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+    let bytes = compile(
+        r#"
+        const key = Symbol.for("writer");
+        globalThis.owner = { [key]: 42, "Symbol(writer)": 0 };
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: the owner stays pinned and the symbol registry retains the key.
+    unsafe {
+        let g = m.context();
+        m.evaluate(1).unwrap();
+        let owner = m.global("owner").unwrap();
+        let handle = vm(g).host_value(owner.bits).unwrap();
+        let global = vm(g).global;
+        let symbol = vm(g).get(global, "Symbol");
+        let lookup = vm(g).get(symbol, "for");
+        let label = vm(g).string("writer".into());
+        let key = vm(g).call(lookup, symbol, &[label]);
+        assert!(!vm(g).failed());
+        m.collect(true);
+        let mut out = 0;
+        assert_eq!(rjs_get_v(g, enc(handle), enc(key), &mut out), glue::OK);
+        assert_eq!(dec(out), num(42.));
     }
 }
 

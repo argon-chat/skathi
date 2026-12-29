@@ -238,6 +238,9 @@ fn set_with_receiver(
     value: u64,
     receiver: u64,
 ) -> Result<bool, String> {
+    if !super::numbers::is_object(c, base) {
+        return Err("Reflect.set requires an object target.".into());
+    }
     let id = super::descriptors::property_key(c, property)?;
     objects::set(c, base, id, value, receiver)
 }
@@ -483,6 +486,33 @@ mod tests {
                 };
                 assert_eq!(a.len(), 20);
                 assert!(a.elements().all(|v| v == 0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn strict_primitive_writes_reject_data_but_dispatch_inherited_setters() {
+        fixture(
+            r#"(s:Record<string,unknown>, key:string) {
+                "use strict";
+                let hit = false;
+                Object.defineProperty(String.prototype, "mark", {
+                    configurable: true, set(v) { hit = this === s && v === 4; }
+                });
+                try { s[key] = 4; }
+                catch (e) { return e instanceof TypeError ? "rejected" : "other"; }
+                return hit ? "setter" : "stored";
+            }"#,
+            |m, f| {
+                for key in ["length", "0", "extra", "mark"] {
+                    let s = m.string("abc").unwrap();
+                    let name = m.string(key).unwrap();
+                    // SAFETY: the dynamic assignment receives two rooted primitive strings.
+                    let result = unsafe { m.call(f, &[s, name]) }.unwrap();
+                    let expected = if key == "mark" { "setter" } else { "rejected" };
+                    assert_eq!(m.text(&result).unwrap(), expected, "{key}");
+                }
             },
         );
     }

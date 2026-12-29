@@ -160,12 +160,7 @@ impl Instance<'_> {
                 return Err(format!("Duplicate AOT class {}.", class.name));
             }
             let global = if class.constructor {
-                let constructor = self.native_function(true, crate::engine::U)?;
-                if let Some(super::NativeCell::Method(words, _)) =
-                    self.vm.native_cell_mut(constructor.bits)
-                {
-                    words[0] = super::Header::builtin_constructor(class.name).bits();
-                }
+                let constructor = self.builtin_constructor(class.name)?;
                 self.bindings.dispatch.insert(constructor.bits, class.id);
                 self.bindings.constructors.insert(class.id, registration);
                 constructor
