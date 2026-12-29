@@ -352,6 +352,58 @@ fn texts(ui: &mut Shell) -> Vec<String> {
 }
 
 #[test]
+fn mini_aot_keeps_live_panels_and_explains_the_missing_js_tools() {
+    shell(|ui| {
+        let why = "Mini AOT does not support the JavaScript debugger.";
+        let target = Target {
+            version: 2,
+            features: vec![sk_devtools_proto::MINI_AOT.into(), "tree-diff".into()],
+            no_debugger: Some(why.into()),
+            ..Default::default()
+        };
+        ui.update(|v, _, cx| v.event(Event::Connected(target), cx));
+        ui.push(json!({"event":"tree","seq":10,"root":{"id":1,"kind":"root","tag":"root"}}));
+        ui.push(logs(0..2));
+        ui.act(Action::Panel(1));
+        ui.bounds(sk_devtools_proto::MINI_NO_EVAL);
+        assert_eq!(texts(ui), ["line 0", "line 1"]);
+        ui.update(|v, w, cx| {
+            assert!(v.root().is_some());
+            assert!(!v.editor.focus_handle(cx).is_focused(w));
+            assert!(v.type_text("1+2", w, cx).is_err());
+        });
+        ui.act(Action::Panel(sources::SOURCES));
+        ui.bounds(why);
+        ui.act(Action::Panel(4));
+        ui.act(Action::Heap(heap::HeapOp::Show(true)));
+        ui.act(Action::Heap(heap::HeapOp::Take));
+        ui.update(|v, _, _| {
+            assert_eq!(
+                v.heap_state()["unavailable"],
+                sk_devtools_proto::MINI_NO_HEAP
+            );
+            assert_eq!(v.heap_state()["busy"], false);
+            assert!(v.errors[4].is_none());
+        });
+        ui.act(Action::Panel(5));
+        ui.act(Action::Section(4));
+        ui.bounds(sk_devtools_proto::MINI_NO_ISOLATES);
+        ui.update(|v, _, _| {
+            v.tool_reply(&json!({"cmd":"sources"}), &Ok(json!(["worker-1"])));
+        });
+        ui.bounds(sk_devtools_proto::MINI_NO_ISOLATES);
+        ui.bounds("worker-1");
+        connected(ui, 2);
+        ui.act(Action::Panel(1));
+        ui.update(|v, w, cx| {
+            assert!(!v.mini_aot());
+            assert!(v.heap_state()["unavailable"].is_null());
+            assert!(v.type_text("1+2", w, cx).is_ok());
+        });
+    });
+}
+
+#[test]
 fn groups_fold_by_source_and_searching_looks_inside_them() {
     shell(|ui| {
         ui.act(Action::Panel(1));

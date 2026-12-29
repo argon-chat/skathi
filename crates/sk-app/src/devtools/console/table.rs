@@ -1,7 +1,7 @@
 //! `console.table` data, read without running the app's code: own data properties only, no `toJSON`,
 //! and a Proxy by what it wraps.
 
-use super::super::{eval::stringify, native::Scope};
+use super::super::native::{stringify, Scope};
 use crate::js::Value;
 use redjs::{
     glue::{self, brand},

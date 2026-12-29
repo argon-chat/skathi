@@ -428,22 +428,7 @@ impl Inspector {
                     })
             }),
         );
-        let options = EditorOptions {
-            placeholder: match self.paused_in() {
-                Some(function) => format!("Evaluate in {function}").into(),
-                None => "Evaluate JavaScript".into(),
-            },
-            font_size: px(12.),
-            tab_index: Some(0),
-            text_color: t.text,
-            placeholder_color: t.subtle,
-            caret_color: t.accent,
-            selection_color: t.selected,
-            ..Default::default()
-        };
-        let height = self.input_height();
-        let focused = self.editor_focused;
-        fill()
+        let panel = fill()
             .bg(t.surface)
             .child(toolbar)
             .when_some(self.errors[1].clone(), |r, e| {
@@ -466,7 +451,9 @@ impl Inspector {
                     } else {
                         "No messages match"
                     },
-                    if self.model.logs.is_empty() {
+                    if self.model.logs.is_empty() && self.mini_aot() {
+                        "Messages the app logs appear here."
+                    } else if self.model.logs.is_empty() {
                         "Messages the app logs appear here. Evaluate JavaScript below."
                     } else {
                         "Change the level, source or filter to see more messages."
@@ -474,63 +461,92 @@ impl Inspector {
                 )
             } else {
                 fill().child(self.scroll(LOGS, logs))
-            })
-            .child(
+            });
+        if self.mini_aot() {
+            return panel.child(
                 row()
-                    .id("console-input")
-                    .border_t_1()
-                    .border_color(if focused {
-                        t.focus.opacity(0.6)
-                    } else {
-                        t.border
-                    })
-                    .h(px(height))
                     .flex_none()
-                    .pl_2()
-                    .pr_1()
-                    .pt(px(8.))
-                    .gap(px(6.))
-                    .items_start()
-                    .cursor_text()
-                    .font_family(t.mono)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, w, cx| v.editor.focus_handle(cx).focus(w, cx)),
-                    )
-                    .child(
-                        row()
-                            .w(px(14.))
-                            .h(px(INPUT_LINE))
-                            .flex_none()
-                            .justify_center()
-                            .child(icon(Icon::Prompt).size(px(12.)).text_color(t.accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(height - 17.))
-                            .line_height(px(INPUT_LINE))
-                            .child(editor(
-                                &self.editor,
-                                options,
-                                EditorHandlers::default(),
-                                vec![],
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div().mt(px(-4.)).child(
-                            self.tip_key(
-                                self.icon_base(Icon::Play, "Run", Action::Run, cx)
-                                    .text_color(t.accent)
-                                    .hover(move |s| s.bg(t.selection).text_color(t.accent)),
-                                "Run · Shift+Enter for a new line",
-                                Some("Enter"),
-                            ),
+                    .border_t_1()
+                    .border_color(t.border)
+                    .text_color(t.muted)
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(icon(Icon::Info).size(px(14.)))
+                    .child(self.selectable(sk_devtools_proto::MINI_NO_EVAL)),
+            );
+        }
+        let options = EditorOptions {
+            placeholder: match self.paused_in() {
+                Some(function) => format!("Evaluate in {function}").into(),
+                None => "Evaluate JavaScript".into(),
+            },
+            font_size: px(12.),
+            tab_index: Some(0),
+            text_color: t.text,
+            placeholder_color: t.subtle,
+            caret_color: t.accent,
+            selection_color: t.selected,
+            ..Default::default()
+        };
+        let height = self.input_height();
+        let focused = self.editor_focused;
+        panel.child(
+            row()
+                .id("console-input")
+                .border_t_1()
+                .border_color(if focused {
+                    t.focus.opacity(0.6)
+                } else {
+                    t.border
+                })
+                .h(px(height))
+                .flex_none()
+                .pl_2()
+                .pr_1()
+                .pt(px(8.))
+                .gap(px(6.))
+                .items_start()
+                .cursor_text()
+                .font_family(t.mono)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, w, cx| v.editor.focus_handle(cx).focus(w, cx)),
+                )
+                .child(
+                    row()
+                        .w(px(14.))
+                        .h(px(INPUT_LINE))
+                        .flex_none()
+                        .justify_center()
+                        .child(icon(Icon::Prompt).size(px(12.)).text_color(t.accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(height - 17.))
+                        .line_height(px(INPUT_LINE))
+                        .child(editor(
+                            &self.editor,
+                            options,
+                            EditorHandlers::default(),
+                            vec![],
+                            cx,
+                        )),
+                )
+                .child(
+                    div().mt(px(-4.)).child(
+                        self.tip_key(
+                            self.icon_base(Icon::Play, "Run", Action::Run, cx)
+                                .text_color(t.accent)
+                                .hover(move |s| s.bg(t.selection).text_color(t.accent)),
+                            "Run · Shift+Enter for a new line",
+                            Some("Enter"),
                         ),
                     ),
-            )
+                ),
+        )
     }
 }
 

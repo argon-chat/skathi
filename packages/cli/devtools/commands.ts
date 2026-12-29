@@ -457,7 +457,7 @@ export const COMMANDS: CommandSpec[] = [
   },
   { cmd: "dom-edit", ...cli["dom-edit"],
     args: {
-      op: { type: "string", description: "attr, remove-attr, rename-attr, text, class, delete, duplicate, html, restore, outer-html or selector", required: true },
+      op: { type: "string", description: "attr, remove-attr, rename-attr, text, class, delete, duplicate, html, restore, scroll-into-view, outer-html or selector", required: true },
       node: { type: "number", description: "a node id from sk_tree/sk_query, when you already have one", required: true },
       name: { type: "string", description: "the attribute" },
       to: { type: "string", description: "for rename-attr: the new attribute name" },

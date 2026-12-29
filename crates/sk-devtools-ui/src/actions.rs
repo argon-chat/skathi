@@ -249,7 +249,7 @@ impl Inspector {
             let mut s = f.text().to_string();
             s.replace_range(f.selected_range(), text);
             self.write_watch(&s, w, cx);
-        } else if self.editor.focus_handle(cx).is_focused(w) {
+        } else if !self.mini_aot() && self.editor.focus_handle(cx).is_focused(w) {
             let sel = self.shared.core.borrow().selection();
             let mut s: Vec<_> = self
                 .shared
@@ -308,7 +308,7 @@ impl Inspector {
     }
     fn evaluate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let code = self.shared.core.borrow().doc().text().to_string();
-        if code.trim().is_empty() {
+        if self.mini_aot() || code.trim().is_empty() {
             return;
         }
         self.errors[1] = None;
@@ -463,7 +463,7 @@ impl Inspector {
                 if i == SOURCES {
                     self.load_sources(cx)
                 }
-                if i == 1 {
+                if i == 1 && !self.mini_aot() {
                     self.editor.focus_handle(cx).focus(w, cx)
                 } else {
                     self.focus.focus(w, cx)
@@ -519,7 +519,7 @@ impl Inspector {
                     self.drawer = false
                 }
                 self.drawer = !self.drawer;
-                if self.drawer {
+                if self.drawer && !self.mini_aot() {
                     self.editor.focus_handle(cx).focus(w, cx)
                 } else {
                     self.focus.focus(w, cx)
@@ -648,6 +648,9 @@ impl Inspector {
                     .join(" > ");
                 cx.write_to_clipboard(ClipboardItem::new_string(text))
             }
+            Action::ScrollIntoView if self.mini_aot() => self.client.request(json!({
+                "cmd": "dom-edit", "op": "scroll-into-view", "node": self.style_node(),
+            })),
             Action::ScrollIntoView => self.client.request(json!({
                 "cmd": "eval", "source": "main", "node": self.style_node(), "silent": true,
                 "js": "$0.scrollIntoView({block:\"center\",inline:\"nearest\"})",
@@ -705,7 +708,7 @@ impl Inspector {
         }
     }
     pub fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let editor = self.editor.focus_handle(cx).is_focused(w);
+        let editor = !self.mini_aot() && self.editor.focus_handle(cx).is_focused(w);
         let watch = self.watch_field.read(cx).is_focused(w);
         let field = [&self.field, &self.style_field, &self.comp_field]
             .iter()

@@ -90,6 +90,12 @@ crate::host_fn!(fn js_vue_hook(g, args) {
         if is_cell(old) && owner == context(g) {
             redjs_unprotect(g, old);
         }
+        make_hook(g)
+    }
+});
+
+unsafe fn make_hook(g: *mut c_void) -> u64 {
+    unsafe {
         let hook = new_object(g, UNDEF);
         define(g, hook, "enabled", TRUE, 0);
         define(g, hook, "appRecords", new_array(g), 0);
@@ -100,7 +106,23 @@ crate::host_fn!(fn js_vue_hook(g, args) {
         define(g, hook, "emit", make_fn(g, "emit", 1, js_emit), 2);
         hook
     }
-});
+}
+
+/// Installs the hook Vue reads when creating a production renderer with DevTools enabled.
+#[doc(hidden)]
+pub fn install_global(rt: &crate::JsRuntime) {
+    let g = rt.raw();
+    // SAFETY: the runtime owns this thread's live context.
+    unsafe {
+        define(
+            g,
+            global(g),
+            "__VUE_DEVTOOLS_GLOBAL_HOOK__",
+            make_hook(g),
+            2,
+        )
+    };
+}
 
 pub(crate) unsafe fn install(g: *mut c_void) {
     unsafe {

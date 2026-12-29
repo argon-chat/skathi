@@ -260,7 +260,7 @@ impl Inspector {
                     self.send_tool(json!({"cmd":cmd,"op":"schema","database":tools.database}))
                 } else if cmd == "storage" {
                     self.send_tool(json!({"cmd":cmd,"area":if self.tools.section==0{"local"}else{"session"},"op":"list"}))
-                } else if !cmd.is_empty() {
+                } else if !cmd.is_empty() && !(cmd == "isolates" && self.mini_aot()) {
                     self.send_tool(json!({"cmd":cmd,"op":"list"}))
                 }
             }

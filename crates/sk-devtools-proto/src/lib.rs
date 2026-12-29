@@ -22,7 +22,16 @@ use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 use std::io::{self, Write};
 
 pub const PROTO: u32 = 2;
-/// Of every app. One that can be debugged also lists [`debug::FEATURE`].
+/// A host without JavaScriptCore advertises this instead of the JS-only features.
+pub const MINI_AOT: &str = "mini-aot";
+pub const MINI_NO_HEAP: &str = "Mini AOT does not support JavaScript heap snapshots. Use Memory overview for live heap statistics.";
+pub const MINI_NO_EVAL: &str =
+    "Mini AOT does not support JavaScript evaluation or autocomplete. Console logs are available.";
+pub const MINI_NO_ISOLATES: &str = "Mini AOT does not support isolates.";
+pub const MINI_NO_WS: &str =
+    "Mini AOT cannot record WebSocket messages. Run sk dev to inspect them.";
+
+/// A host that can be debugged also lists [`debug::FEATURE`].
 pub const FEATURES: &[&str] = &[
     "ids",
     "sub",

@@ -570,7 +570,7 @@ commands! {
     Issues("issues", Read, true) -> issues::Issues {
     }
     DomEdit("dom-edit", Pump, true) -> reply::DomEdit {
-        op: String => "op", "attr, remove-attr, rename-attr, text, class, delete, duplicate, html, restore, outer-html or selector", true;
+        op: String => "op", "attr, remove-attr, rename-attr, text, class, delete, duplicate, html, restore, scroll-into-view, outer-html or selector", true;
         node: f64 => "node", NODE, true;
         name: String => "name", "the attribute", false;
         to: String => "to", "for rename-attr: the new attribute name", false;
