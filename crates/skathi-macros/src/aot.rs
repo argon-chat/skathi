@@ -1,6 +1,30 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ext::IdentExt, parse::Parser, punctuated::Punctuated, Ident, ImplItem, ItemImpl, Token};
+use syn::{
+    ext::IdentExt, parse::Parser, punctuated::Punctuated, Ident, ImplItem, ItemImpl, Meta, Token,
+};
+
+fn collect_cfg(meta: &Meta, conditions: &mut Vec<TokenStream>) -> syn::Result<()> {
+    if meta.path().is_ident("cfg") {
+        let predicate = &meta.require_list()?.tokens;
+        conditions.push(quote!(all(#predicate)));
+    } else if meta.path().is_ident("cfg_attr") {
+        meta.require_list()?
+            .parse_args_with(|input: syn::parse::ParseStream<'_>| {
+                let predicate: syn::Expr = input.parse()?;
+                input.parse::<Token![,]>()?;
+                let mut nested = Vec::new();
+                for attr in input.parse_terminated(|input| input.parse::<Meta>(), Token![,])? {
+                    collect_cfg(&attr, &mut nested)?;
+                }
+                if !nested.is_empty() {
+                    conditions.push(quote!(any(not(#predicate), all(#(#nested),*))));
+                }
+                Ok(())
+            })?;
+    }
+    Ok(())
+}
 
 pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let names = Punctuated::<Ident, Token![,]>::parse_terminated.parse2(attr)?;
@@ -21,6 +45,19 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             continue;
         };
         let handler = &function.sig.ident;
+        let handler_path = quote!(<#ty>::#handler);
+        let mut conditions = Vec::new();
+        for attr in &function.attrs {
+            collect_cfg(&attr.meta, &mut conditions)?;
+        }
+        let gate = (!conditions.is_empty()).then(|| quote!(#[cfg(all(#(#conditions),*))]));
+        let optional = |f: TokenStream| match &gate {
+            None => quote!(Some(#f)),
+            Some(gate) => quote!({
+                #gate { Some(#f) }
+                #[cfg(not(all(#(#conditions),*)))] { None }
+            }),
+        };
         let arity = function.sig.inputs.len();
         let mut keep = Vec::new();
         for attr in function.attrs.drain(..) {
@@ -29,7 +66,7 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             let getter = path.is_ident("getter");
             if path.is_ident("dispatch") {
                 attr.meta.require_path_only()?;
-                if dispatch.replace(quote!(#ty::#handler)).is_some() {
+                if dispatch.replace(optional(handler_path.clone())).is_some() {
                     return Err(syn::Error::new_spanned(
                         attr,
                         "duplicate AOT class dispatcher",
@@ -46,8 +83,8 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     &mut construct
                 };
                 let f = match arity {
-                    2 => quote!(|c, _, _, args| #ty::#handler(c, args)),
-                    4 => quote!(#ty::#handler),
+                    2 => quote!(|c, _, _, args| #handler_path(c, args)),
+                    4 => handler_path.clone(),
                     _ => {
                         return Err(syn::Error::new_spanned(
                             &function.sig,
@@ -55,12 +92,12 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                         ))
                     }
                 };
-                if slot.replace(f).is_some() {
+                if slot.replace(optional(f)).is_some() {
                     return Err(syn::Error::new_spanned(attr, "duplicate AOT class entry"));
                 }
                 continue;
             } else if prototype || path.is_ident("static_method") {
-                if matches!(attr.meta, syn::Meta::Path(_)) {
+                if matches!(attr.meta, Meta::Path(_)) {
                     let label = crate::module::camel_case(&handler.to_string());
                     keys.push(quote!(SPEC.member(#label, #prototype, #getter)));
                 } else {
@@ -83,9 +120,9 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 continue;
             }
             let call = match (prototype, arity) {
-                (_, 4) => quote!(#ty::#handler),
-                (true, 3) => quote!(|c, _, receiver, args| #ty::#handler(c, receiver, args)),
-                (false, 2) => quote!(|c, _, _, args| #ty::#handler(c, args)),
+                (_, 4) => handler_path.clone(),
+                (true, 3) => quote!(|c, _, receiver, args| #handler_path(c, receiver, args)),
+                (false, 2) => quote!(|c, _, _, args| #handler_path(c, args)),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &function.sig,
@@ -94,15 +131,14 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 }
             };
             for key in keys {
-                methods.push(quote!((#key, #call)));
+                methods.push(quote!(#gate (#key, #call)));
             }
         }
         function.attrs = keep;
     }
-    let optional = |f: Option<TokenStream>| f.map_or_else(|| quote!(None), |f| quote!(Some(#f)));
-    let fallback = optional(dispatch);
-    let call = optional(call);
-    let construct = optional(construct);
+    let fallback = dispatch.unwrap_or_else(|| quote!(None));
+    let call = call.unwrap_or_else(|| quote!(None));
+    let construct = construct.unwrap_or_else(|| quote!(None));
     let registrations = names.iter().map(|name| {
         quote! {
             const _: () = {
