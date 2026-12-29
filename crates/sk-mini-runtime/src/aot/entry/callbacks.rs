@@ -1,0 +1,314 @@
+use super::{Calls, Instance, NativeCell, Vm};
+use crate::engine::V;
+
+pub(crate) fn dispatch(vm: &mut Vm, callee: u64, this: V, args: &[V]) -> Result<V, String> {
+    with_frame(vm, |c| c.redjs_call(callee, this, args))
+}
+
+pub(crate) fn construct(vm: &mut Vm, callee: u64, args: &[V]) -> Result<V, String> {
+    with_frame(vm, |c| {
+        let args = args
+            .iter()
+            .map(|&v| c.bindings.wrap(c.vm, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bits = super::classes::construct(c, callee, callee, &args)?;
+        // A subclass can put its prototype on the wrapper of a native base object.
+        c.vm.native_cells
+            .handle(bits)
+            .ok_or_else(|| "Missing AOT instance handle.".into())
+    })
+}
+
+pub(crate) fn plain_object(vm: &mut Vm, receiver: u64) -> bool {
+    use crate::aot::abi::ty;
+    if !matches!(vm.native_cell(receiver), Some(NativeCell::Object(words))
+        if matches!(super::Header::kind(words[0]), ty::FINAL_OBJECT | ty::COMPILED_OBJECT))
+    {
+        return false;
+    }
+    with_frame(vm, |c| {
+        let parent = super::objects::parent(c, receiver);
+        Ok(parent == redjs::webapi::util::NULL
+            || parent == c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits)
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn has_property(
+    vm: &mut Vm,
+    receiver: u64,
+    name: &str,
+    own: bool,
+) -> Result<bool, String> {
+    with_frame(vm, |c| {
+        let key = c.layout.intern(&c.image, name)?;
+        if own {
+            Ok(super::objects::own(c, receiver, key)?.is_some())
+        } else {
+            super::objects::has(c, receiver, key)
+        }
+    })
+}
+
+pub(crate) fn own_keys(vm: &mut Vm, receiver: u64) -> Result<Vec<String>, String> {
+    with_frame(vm, |c| {
+        Ok(super::enumeration::properties(c, receiver, false, false)?
+            .into_iter()
+            .map(|p| p.name)
+            .collect())
+    })
+}
+
+pub(crate) fn own_data(vm: &mut Vm, receiver: u64, name: &str) -> Result<Option<V>, String> {
+    with_frame(vm, |c| {
+        let key = c.layout.intern(&c.image, name)?;
+        if super::descriptors::accessor(c, receiver, key).is_some() {
+            return Ok(None);
+        }
+        super::objects::own(c, receiver, key)?
+            .map(|bits| c.vm.host_value(bits))
+            .transpose()
+    })
+}
+
+/// A revoked proxy is still a proxy, but no longer exposes its target.
+pub(crate) fn proxy_target(vm: &mut Vm, receiver: u64) -> Option<V> {
+    if !matches!(vm.native_cell(receiver), Some(NativeCell::Object(o))
+        if super::Header::kind(o[0]) == crate::aot::abi::ty::PROXY_OBJECT)
+    {
+        return None;
+    }
+    let target = with_frame(vm, |c| {
+        let target = super::proxy::of(c, receiver)
+            .map(|proxy| proxy.target)
+            .filter(|&target| target != redjs::webapi::util::NULL)
+            .unwrap_or(super::UNDEF);
+        c.vm.host_value(target)
+    });
+    Some(target.unwrap_or(crate::engine::U))
+}
+
+pub(crate) fn read_property(vm: &mut Vm, receiver: u64, name: &str) -> Result<V, String> {
+    with_frame(vm, |c| {
+        let key = if name == "\0s0" {
+            c.bindings.intrinsics[&crate::aot::abi::js::SYMBOL_ITERATOR].clone()
+        } else {
+            c.vm.alloc_native(NativeCell::string(name))?
+        };
+        let bits = super::keyed::read(c, receiver, key.bits)?;
+        c.vm.host_value(bits)
+    })
+}
+
+pub(crate) fn write_property(
+    vm: &mut Vm,
+    receiver: u64,
+    name: &str,
+    value: V,
+) -> Result<(), String> {
+    with_frame(vm, |c| {
+        let key = c.vm.alloc_native(NativeCell::string(name))?;
+        let value = c.bindings.wrap(c.vm, value)?;
+        super::keyed::write(c, receiver, key.bits, value, true)?;
+        c.vm.native_store(receiver);
+        Ok(())
+    })
+}
+
+pub(super) fn with_frame<T>(
+    vm: &mut Vm,
+    f: impl FnOnce(&mut Calls<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let active = vm.native_cells.active.cast::<Calls<'_>>();
+    if !active.is_null() {
+        // SAFETY: invoke_callback publishes this frame only for the synchronous call.
+        // Reborrow the suspended frame's other fields, using the VM from redjs.
+        unsafe {
+            let mut nested = Calls {
+                vm,
+                image: (*active).image,
+                bindings: (*active).bindings,
+                globals: &mut *(*active).globals,
+                layout: &mut *(*active).layout,
+                constants: &mut *(*active).constants,
+                depth: (*active).depth,
+                failed: 0,
+                error: None,
+            };
+            return f(&mut nested);
+        }
+    }
+
+    let owner = vm.native_cells.owner.cast::<Instance<'_>>();
+    if owner.is_null() {
+        return Err("The AOT callback has no live host context.".into());
+    }
+    // SAFETY: Instance::context pins the owner on this thread. No image frame is
+    // running. Only the disjoint non-VM fields are accessed through the owner.
+    unsafe {
+        let layout = &mut (*owner).layout;
+        let bindings = &(*owner).bindings;
+        let image = (*owner).image;
+        layout.prepare(&image, vm.code.0, (*owner).table.as_ptr(), &bindings.cells);
+        let mut frame = Calls {
+            vm,
+            layout,
+            image,
+            bindings,
+            globals: &mut (*owner).globals,
+            constants: &mut (*owner).constants,
+            depth: 0,
+            failed: 0,
+            error: None,
+        };
+        let result = f(&mut frame);
+        (*owner).module.refresh(vm, layout)?;
+        result
+    }
+}
+
+impl Calls<'_> {
+    fn redjs_call(&mut self, callee: u64, this: V, args: &[V]) -> Result<V, String> {
+        let receiver = self.bindings.wrap(self.vm, this)?;
+        let args = args
+            .iter()
+            .map(|&v| self.bindings.wrap(self.vm, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bits = self.host_call(callee, receiver, &args)?;
+        self.vm.host_value(bits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+    use redjs::webapi::events;
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn inspector_reads_data_without_running_proxy_traps_or_getters() {
+        let bytes = compile(
+            r#"
+            globalThis.reads = 0;
+            const row = { n: 7, get problem() { ++globalThis.reads; return 8; } };
+            const list = [row];
+            globalThis.probe = new Proxy(list, { get() { ++globalThis.reads; return 9; } });
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays boxed through the synchronous module and inspector reads.
+        unsafe {
+            m.context();
+            m.evaluate(1).unwrap();
+        }
+        let probe = m.global("probe").unwrap();
+        let list = super::proxy_target(&mut m.vm, probe.bits).unwrap();
+        let data = |vm: &mut crate::Vm, value, name: &str| {
+            let bits = vm.host_primitive(value).unwrap().unwrap();
+            super::own_data(vm, bits, name).unwrap()
+        };
+        assert_eq!(
+            data(&mut m.vm, list, "length"),
+            Some(crate::engine::num(1.))
+        );
+        let row = data(&mut m.vm, list, "0").unwrap();
+        assert_eq!(data(&mut m.vm, row, "n"), Some(crate::engine::num(7.)));
+        assert_eq!(data(&mut m.vm, row, "problem"), None);
+        assert_eq!(m.global("reads").unwrap().as_number(), Some(0.));
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn native_host_keeps_the_image_object_live_and_observes_writes() {
+        let bytes = compile(
+            r#"
+            const item = {label: "before", get current() {return this.label}};
+            globalThis.item = item;
+            globalThis.readLabel = () => item.label;
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays pinned and the getter only reads a boxed field.
+        unsafe {
+            m.context();
+            m.evaluate(1).unwrap();
+        }
+        let item = m.global("item").unwrap();
+        let handle = m.vm.host_value(item.bits).unwrap();
+        let label =
+            m.vm.host_property(Some(handle), "current")
+                .unwrap()
+                .unwrap();
+        assert_eq!(m.vm.host_value(item.bits).unwrap(), handle);
+        let before = m.vm.host_primitive(label).unwrap().unwrap();
+        let before = m.vm.native_cells.root(before).unwrap();
+        assert_eq!(m.text(&before).unwrap(), "before");
+        let updated = m.string("after").unwrap();
+        m.vm.host_set(handle, "label", updated.bits).unwrap();
+        drop(updated);
+        m.collect(true);
+        let read = m.global("readLabel").unwrap();
+        // SAFETY: this is the synchronous, argument-free getter from the module above.
+        let result = unsafe { m.call(&read, &[]) }.unwrap();
+        assert_eq!(m.text(&result).unwrap(), "after");
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn native_promise_uses_host_microtask_queue() {
+        let bytes = compile(
+            r#"
+            const promise = Promise.resolve(41);
+            promise.then(value => { globalThis.answer = value + 1; });
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays boxed, and the reaction has a single numeric argument.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            assert!(m.global("answer").is_none());
+            m.collect(true);
+            redjs::web::checkpoint(g);
+        }
+        m.after_wave();
+        assert_eq!(m.global("answer").unwrap().as_number(), Some(42.));
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn event_reenters_image_after_gc() {
+        let source = r#"
+          declare const __SK_AOT_HOST__: typeof globalThis;
+          const doc = __SK_AOT_HOST__.document;
+          doc.addEventListener("custom", (event) => {
+              globalThis.seen = event.type;
+          });
+        "#;
+        let bytes = compile(source);
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        m.import_global("document").unwrap();
+        // SAFETY: the owner stays boxed, and the listener only reads a native event.
+        unsafe {
+            let g = m.context();
+            m.evaluate(1).unwrap();
+            for full in [true, false, true] {
+                m.collect(full);
+                let doc = redjs::api::Context::from_raw(g)
+                    .global_get("document")
+                    .unwrap();
+                let event = events::new_trusted_event(g, "custom");
+                assert!(events::dispatch(g, doc.0, event));
+                let seen = m.global("seen").unwrap();
+                assert_eq!(m.text(&seen).unwrap(), "custom");
+            }
+        }
+    }
+}

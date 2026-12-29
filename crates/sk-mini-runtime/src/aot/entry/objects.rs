@@ -1,0 +1,1276 @@
+use super::{descriptors, operations::calls, proxy};
+use super::{
+    Calls, Closure, Header, Image, NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
+};
+use crate::aot::abi::{js, op, ty};
+use crate::aot::cell::Words;
+use crate::aot::{range, word, PROGRAM_TABLES};
+
+mod access;
+mod extension {
+    use super::{
+        calls, fields, layout, references, shape, word, Image, InstancePtr, NativeCell, Slot,
+        Words, PROGRAM_TABLES,
+    };
+    use crate::aot::{
+        abi::ty,
+        cell::{Extension, Header},
+        wide,
+    };
+
+    pub(super) fn find(image: &Image<'_>, o: &Words, key: u32) -> Result<Option<Slot>, String> {
+        let Some(ext) = &o.extension else {
+            return Ok(None);
+        };
+        let Some(f) = fields(image, shape(o))?
+            .chunks_exact(12)
+            .find(|f| f[4] & 0x42 == 2 && word(f, 0) & 0xff_ffff == key)
+        else {
+            return Ok(None);
+        };
+        Slot::in_extension(f, ext.words[0])
+    }
+
+    pub(super) fn grow(image: &Image<'_>, o: &mut Words, requested: u64) -> Result<(), String> {
+        let record = layout(image, shape(o))?;
+        let program = image.section(PROGRAM_TABLES).unwrap();
+        let flags = word(record, 0);
+        if flags & (1 << 29) == 0 {
+            return Err("Expected an AOT object with an extension.".into());
+        }
+        let end = (program.len() - record.len())
+            .checked_sub(4 * ((flags >> 28) as usize & 1))
+            .filter(|&n| n >= 16)
+            .ok_or("Truncated AOT object extension.")?;
+        let first = wide(program, end - 8);
+        if o.extension.is_none() {
+            let (_, narrow) = references(program, record)?;
+            let after = (narrow.as_ptr() as usize)
+                .wrapping_sub(program.as_ptr() as usize)
+                .wrapping_add(narrow.len());
+            let refs = program
+                .get(after..)
+                .and_then(|b| b.get(..28))
+                .ok_or("Invalid AOT extension references.")?;
+            let slot = word(refs, 0);
+            let at = (slot & 0xff_ffff) as usize;
+            let width = match slot >> 24 {
+                1 => 8,
+                2 => 4,
+                _ => return Err("Invalid AOT extension representation.".into()),
+            };
+            if slot != word(program, end - 16)
+                || !at.is_multiple_of(width)
+                || at < 16
+                || at + width > o.len() * 8
+            {
+                return Err("Invalid AOT extension storage.".into());
+            }
+            let masks = [wide(refs, 4), wide(refs, 12), wide(refs, 20)];
+            o.attach(Box::new(Extension {
+                words: Words::new(65),
+                slot,
+                masks,
+            }));
+        }
+        let storage = &mut o.extension.as_mut().unwrap().words;
+        let old = storage[0];
+        let mut bits = old | requested | first;
+        storage[0] = bits;
+        // The highest granule moves first so unread values remain in place.
+        while bits != 0 {
+            let bit = 1u64 << (63 - bits.leading_zeros());
+            let index = bits.count_ones() as usize;
+            if bit & old != 0 {
+                storage[index] = storage[(bits & old).count_ones() as usize];
+            } else {
+                storage[index] = 0;
+            }
+            bits ^= bit;
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe extern "sysv64" fn ensure(instance: InstancePtr, base: u64, requested: u64) {
+        // SAFETY: the allocating property stub holds this compiled object live.
+        let c = unsafe { calls(instance) };
+        let result = match c.vm.native_cell_mut(base) {
+            Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::COMPILED_OBJECT => {
+                grow(&c.image, o, requested)
+            }
+            _ => Err("Expected a compiled AOT receiver for extension storage.".into()),
+        };
+        if let Err(e) = result {
+            c.fail(e);
+        } else {
+            c.vm.native_store(base);
+        }
+    }
+}
+mod fields;
+mod leaf;
+pub(super) mod lookup;
+pub(super) use fields::Slot;
+pub(super) use fields::{encode_cell, references, MIN_CELL};
+
+const LAYOUTS: usize = 68 + 2 * 8;
+const ALLOCATION_ROWS: usize = 68 + 5 * 8;
+const ALLOCATION_FORMS: usize = 68 + 6 * 8;
+const ENVIRONMENT: u8 = 3;
+const CLOSURE: u8 = 4;
+const SHAPE_MARK: u32 = 1 << 23;
+
+pub(super) fn shape(o: &Words) -> u32 {
+    ((o[1] >> 32) as u32 | SHAPE_MARK).wrapping_neg()
+}
+
+pub(super) fn layout<'a>(image: &Image<'a>, shape: u32) -> Result<&'a [u8], String> {
+    let program = image.section(PROGRAM_TABLES).unwrap();
+    let record = range(program, LAYOUTS, 4)
+        .and_then(|table| table.chunks_exact(4).nth(shape as usize))
+        .and_then(|at| program.get(word(at, 0) as usize..))
+        .filter(|data| data.len() >= 28 && shape != 0 && word(data, 8) == shape)
+        .ok_or("Invalid AOT shape layout.")?;
+    Ok(record)
+}
+
+pub(super) fn fields<'a>(image: &Image<'a>, shape: u32) -> Result<&'a [u8], String> {
+    let record = layout(image, shape)?;
+    let count = word(record, 16) as u16 as usize;
+    record
+        .get(32..32 + count * 12)
+        .ok_or_else(|| "Invalid AOT field records.".into())
+}
+
+struct Allocation {
+    header: Header,
+    parent: Option<u64>,
+    order_and_shape: u64,
+    len: usize,
+    kind: u8,
+    narrow: Vec<u32>,
+    empty_slots: Vec<Slot>,
+}
+
+impl Allocation {
+    fn read(c: &mut Calls<'_>, number: u32) -> Result<Self, String> {
+        let p = c.image.section(PROGRAM_TABLES).unwrap();
+        let row = range(p, ALLOCATION_ROWS, 6)
+            .and_then(|rows| rows.chunks_exact(6).nth(number as usize))
+            .ok_or("Unknown AOT allocation site.")?;
+        let shape = word(row, 0) & 0xff_ffff;
+        let form_id = word(row, 2) >> 8;
+        let form = range(p, ALLOCATION_FORMS, 10)
+            .and_then(|forms| forms.chunks_exact(10).nth(form_id as usize))
+            .ok_or("Unknown AOT allocation form.")?;
+        let len = (word(form, 6) >> 16 | u32::from(form[7] >> 2) << 16) as usize;
+        let record = layout(&c.image, shape)?;
+        let kind = record[0] & 15;
+        let mut narrow = Vec::new();
+        let mut empty_slots = Vec::new();
+        let mut order_and_shape = 0;
+        let header = if shape >= word(p, 32) {
+            if len == 0 || len * 8 < word(record, 16) as usize {
+                return Err("Truncated AOT environment or function.".into());
+            }
+            match kind {
+                ENVIRONMENT => Header::environment(shape),
+                CLOSURE => Header::full_closure(),
+                _ => return Err(format!("Unsupported AOT environment kind {kind}.")),
+            }
+        } else {
+            if !(2..=u16::MAX as usize).contains(&len)
+                || len * 8 < word(record, 12) as usize
+                || matches!(kind, ENVIRONMENT | CLOSURE)
+            {
+                return Err("Invalid AOT object size or kind.".into());
+            }
+            let mut keys = vec![0; len - 2];
+            let (_, offsets) = references(p, record)?;
+            for entry in offsets.chunks_exact(4) {
+                let offset = word(entry, 0);
+                if offset < 16 || !offset.is_multiple_of(4) || offset as usize >= len * 8 {
+                    return Err("Invalid narrow reference in AOT object.".into());
+                }
+                narrow.push(offset);
+            }
+            // Optional fields outside the cell may have no storage at birth.
+            let flags = word(record, 0);
+            let mut extension = 0;
+            let empty_extension = if flags & (1 << 29) != 0 {
+                let end = (p.len() - record.len())
+                    .checked_sub(4 * ((flags >> 28) as usize & 1))
+                    .filter(|&n| n >= 16)
+                    .ok_or("Truncated AOT extension layout.")?;
+                extension = word(p, end - 16);
+                let offset = (extension & 0xff_ffff) as usize;
+                if offset < 16 || !offset.is_multiple_of(4) || offset + 4 > len * 8 {
+                    return Err("Invalid AOT extension offset.".into());
+                }
+                p[end - 8..end] == [0; 8]
+            } else {
+                false
+            };
+            for f in fields(&c.image, shape)?.chunks_exact(12) {
+                if f[4] & 3 == 3 && f[3] & 1 == 0 && empty_extension {
+                    continue;
+                }
+                let slot = Slot::parse(f, len)?;
+                // Cached stores write a full JSValue without checking the field type.
+                if f[3] & 0x21 == 0x21
+                    && f[4] & 0x41 == 0
+                    && f[5] & 0x40 == 0
+                    && let Some(index) = slot.boxed_word()
+                {
+                    keys[index - 2] = word(f, 0) & 0xff_ffff;
+                }
+                if slot.needs_absent_marker() {
+                    empty_slots.push(slot);
+                }
+            }
+            let unmarked = if form[7] & 1 != 0 {
+                !SHAPE_MARK
+            } else {
+                u32::MAX
+            };
+            order_and_shape =
+                u64::from(shape.wrapping_neg() & unmarked) << 32 | u64::from(word(form, 0));
+            c.layout.compiled_header(record, keys, extension)?
+        };
+        let parent = if form[7] & 2 != 0 {
+            super::classes::allocation_prototype(c, number)?
+        } else {
+            None
+        };
+        Ok(Self {
+            header,
+            parent,
+            kind,
+            len,
+            order_and_shape,
+            narrow,
+            empty_slots,
+        })
+    }
+
+    fn allocate(self, c: &mut Calls<'_>, body: Option<&[u8]>) -> Result<u64, String> {
+        let parent = self.parent;
+        let address = c.vm.alloc_native(self.cell(body)?)?.bits;
+        if let Some(proto) = parent {
+            super::classes::set_parent(c, address, proto)?;
+        }
+        Ok(address)
+    }
+
+    fn cell(self, body: Option<&[u8]>) -> Result<NativeCell, String> {
+        if self.kind == CLOSURE {
+            if body.is_some() {
+                return Err("Unsupported template for an AOT function.".into());
+            }
+            return Closure::uninitialized_full(self.len).map(NativeCell::Closure);
+        }
+        let first = if self.kind == ENVIRONMENT { 1 } else { 2 };
+        let mut words = Words::with_capacity(self.len, if first == 1 { 0 } else { self.len + 8 });
+        words[0] = self.header.bits();
+        if first == 2 {
+            words[1] = self.order_and_shape;
+            words.narrow_fields(self.narrow);
+        }
+        if let Some(data) = body {
+            let values = data
+                .get(..(self.len - first) * 8)
+                .ok_or("Truncated AOT allocation template.")?;
+            for (slot, bytes) in words[first..].iter_mut().zip(values.as_chunks::<8>().0) {
+                *slot = u64::from_le_bytes(*bytes);
+            }
+        } else {
+            for slot in self.empty_slots {
+                slot.write(&mut words, 0)?;
+            }
+        }
+        Ok(NativeCell::Object(words))
+    }
+}
+
+pub(super) fn allocate(c: &mut Calls<'_>, number: u32) -> Result<u64, String> {
+    Allocation::read(c, number)?.allocate(c, None)
+}
+
+pub(super) fn set_field(
+    c: &mut Calls<'_>,
+    base: u64,
+    index: u16,
+    value: u64,
+) -> Result<(), String> {
+    let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base) else {
+        return Err("Expected an AOT object for an inline field.".into());
+    };
+    if Header::kind(o[0]) != ty::COMPILED_OBJECT {
+        return Err("Expected a compiled AOT object for an inline field.".into());
+    }
+    let field = fields(&c.image, shape(o))?
+        .chunks_exact(12)
+        .nth(index as usize)
+        .ok_or("Unknown AOT field index.")?;
+    Slot::parse(field, o.len())?.write(o, value)
+}
+
+type InstancePtr = *const *const RuntimeTable;
+
+unsafe extern "sysv64" fn allocate_slow(instance: InstancePtr, number: u32) -> u64 {
+    // SAFETY: the allocating stub has stopped the mutator for this instance.
+    let c = unsafe { calls(instance) };
+    allocate(c, number).unwrap_or_else(|e| c.fail(e))
+}
+
+unsafe extern "sysv64" fn allocate_template(
+    instance: InstancePtr,
+    number: u32,
+    body: usize,
+) -> u64 {
+    // SAFETY: the instance owns this mapped image for the duration of the request.
+    let c = unsafe { calls(instance) };
+    let offset = body.wrapping_sub(c.vm.code.0 as usize);
+    let result = c
+        .image
+        .code()
+        .get(offset..)
+        .ok_or_else(|| "AOT template outside the image.".to_string())
+        .and_then(|bytes| Allocation::read(c, number)?.allocate(c, Some(bytes)));
+    result.unwrap_or_else(|e| c.fail(e))
+}
+
+unsafe extern "sysv64" fn allocation_header(instance: InstancePtr, number: u32) -> u64 {
+    // SAFETY: the requesting stub belongs to this instance.
+    let c = unsafe { calls(instance) };
+    Allocation::read(c, number)
+        .map(|a| a.header.bits())
+        .unwrap_or_else(|e| c.fail(e))
+}
+
+unsafe extern "sysv64" fn dictionary(instance: InstancePtr) -> u64 {
+    // SAFETY: the requesting stub belongs to this instance.
+    let c = unsafe { calls(instance) };
+    c.layout
+        .object(None, vec![], &[])
+        .and_then(|o| c.vm.alloc_native(NativeCell::Object(o)))
+        .map(|v| v.bits)
+        .unwrap_or_else(|e| c.fail(e))
+}
+
+pub(super) fn index(c: &Calls<'_>, key: u32) -> Option<usize> {
+    let text = c.layout.name(&c.image, key)?;
+    let i = text.parse::<u32>().ok()?;
+    (i != u32::MAX && i.to_string() == text).then_some(i as usize)
+}
+
+pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
+    c.vm.native_cells.check_lifetime(base)?;
+    if proxy::of(c, base).is_some() {
+        return Err("AOT Proxy property descriptors are unavailable.".into());
+    }
+    if base == c.globals.object.bits {
+        return Ok(c.globals.get(key));
+    }
+    if let Some(value) = super::module::export(c, base, key) {
+        return value.map(Some);
+    }
+    if let Some((value, _)) = super::boxed::own(c, base, key) {
+        return Ok(Some(value));
+    }
+    if redjs::webapi::util::dec_f64(base).is_some()
+        || matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE)
+    {
+        return Ok(None);
+    }
+    let receiver = c.vm.native_cell(base).ok_or_else(|| {
+        format!(
+            "Cannot read AOT property {:?} on {}{}.",
+            c.layout
+                .name(&c.image, key)
+                .unwrap_or_else(|| key.to_string()),
+            match base {
+                UNDEF => "undefined",
+                redjs::webapi::util::NULL => "null",
+                _ => "this receiver",
+            },
+            c.layout
+                .last_miss
+                .and_then(|k| c.layout.name(&c.image, k))
+                .map(|k| format!(" after unresolved property {k:?}"))
+                .unwrap_or_default()
+        )
+    })?;
+    if matches!(receiver, NativeCell::Array(_) | NativeCell::String(_))
+        && c.layout.name(&c.image, key).as_deref() == Some("length")
+    {
+        return Ok(super::keyed::read_length(c, base));
+    }
+    if let NativeCell::Array(a) = receiver
+        && let Some(i) = index(c, key)
+    {
+        return Ok(a.elements().nth(i).filter(|v| *v != 0));
+    }
+    if let NativeCell::Object(o) = receiver
+        && let Some(slot) = super::arguments::mapped_slot(c, o, key)
+    {
+        return Ok(Some(o[slot]));
+    }
+    if let NativeCell::Object(o) = receiver
+        && Header::kind(o[0]) == ty::COMPILED_OBJECT
+        && o[1] & access::FIELD_OUTSIDE_SLOT != 0
+        && let Some(value) = access::extra(c, base, key)
+    {
+        return Ok(Some(value));
+    }
+    if let NativeCell::Object(o) | NativeCell::Host(o, _) = receiver
+        && let Some(i) = c.layout.slot(o[0] as u32, key)
+        && o[i] != 0
+    {
+        return Ok(Some(o[i]));
+    }
+    if let NativeCell::Object(o) = receiver
+        && let Some(ext) = &o.extension
+        && let Some(slot) = extension::find(&c.image, o, key)?
+    {
+        return slot.read(&ext.words);
+    }
+    if let NativeCell::Object(o) = receiver
+        && let Some(slot) = Slot::find(&c.image, o, key)?
+    {
+        return slot.read(o);
+    }
+    Ok(c.vm
+        .native_cells
+        .members
+        .get(&base)
+        .and_then(|fields| fields.get(&key))
+        .copied())
+}
+
+pub(super) fn parent(c: &Calls<'_>, base: u64) -> u64 {
+    use super::intrinsics::{ARRAY_PROTOTYPE, FUNCTION_PROTOTYPE, OBJECT_PROTOTYPE};
+    let base = proxy::target(c, base);
+    if let Some(&next) = c.vm.native_cells.prototypes.get(&base) {
+        return next;
+    }
+    let id = match c.vm.native_cell(base) {
+        None if redjs::webapi::util::dec_f64(base).is_some() => js::NUMBER_PROTOTYPE,
+        None if matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE) => {
+            js::BOOLEAN_PROTOTYPE
+        }
+        Some(NativeCell::String(_)) => js::STRING_PROTOTYPE,
+        Some(NativeCell::BigInt(_)) => super::bigint::PROTO,
+        Some(NativeCell::Array(_)) if base != c.bindings.intrinsics[&ARRAY_PROTOTYPE].bits => {
+            ARRAY_PROTOTYPE
+        }
+        Some(NativeCell::Closure(_) | NativeCell::Method(..) | NativeCell::Bound(_)) => {
+            FUNCTION_PROTOTYPE
+        }
+        _ => OBJECT_PROTOTYPE,
+    };
+    c.bindings.intrinsics[&id].bits
+}
+
+pub(super) fn get(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
+    let result = resolve(c, base, key, true, base)?;
+    if result.is_none() {
+        c.layout.last_miss = Some(key);
+    }
+    Ok(result)
+}
+
+pub(super) fn has(c: &mut Calls<'_>, base: u64, key: u32) -> Result<bool, String> {
+    Ok(resolve(c, base, key, false, base)?.is_some())
+}
+
+pub(super) fn resolve(
+    c: &mut Calls<'_>,
+    mut base: u64,
+    key: u32,
+    read: bool,
+    receiver: u64,
+) -> Result<Option<u64>, String> {
+    for _ in 0..256 {
+        if let Some(p) = proxy::of(c, base) {
+            if read {
+                if let Some(value) = p.get(c, key, receiver)? {
+                    return Ok(Some(value));
+                }
+            } else if let Some(present) = p.has(c, key)? {
+                return Ok(present.then_some(UNDEF));
+            }
+            base = p.target;
+            continue;
+        }
+        if let Some(value) = access::resolved_own(c, base, key)? {
+            if read && let Some([get, _]) = descriptors::accessor(c, base, key) {
+                if get == UNDEF {
+                    return Ok(Some(UNDEF));
+                }
+                return c.host_call(get, receiver, &[]).map(Some);
+            }
+            return Ok(Some(value));
+        }
+        if !read
+            && let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+            && let Some(name) = c.layout.name(&c.image, key)
+            && let Some(present) = c.vm.host_proxy_has(handle, &name)?
+        {
+            return Ok(present.then_some(UNDEF));
+        }
+        if base == c.globals.object.bits
+            && let Some(name) = c.layout.name(&c.image, key)
+            && let Some(value) = c.vm.host_lazy_global(&name)?
+        {
+            return Ok(Some(c.bindings.wrap(c.vm, value)?));
+        }
+        if let Some(value) = super::typed::property(c, base, key)? {
+            return Ok(Some(value));
+        }
+        if let Some(&NativeCell::Host(_, handle) | &NativeCell::Method(_, handle)) =
+            c.vm.native_cell(base)
+            && handle != crate::engine::U
+            && let Some(value) = c.host_get(handle, key)?
+        {
+            return Ok(Some(value));
+        }
+        if base == c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits
+            && c.layout.name(&c.image, key).as_deref() == Some("__proto__")
+        {
+            return Ok(Some(parent(c, receiver)));
+        }
+        let next = parent(c, base);
+        if next == redjs::webapi::util::NULL {
+            return Ok(None);
+        }
+        base = next;
+    }
+    Err("AOT prototype chain is cyclic or too long.".into())
+}
+
+pub(super) fn put(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Result<(), String> {
+    assign(c, base, key, value, true)
+}
+
+pub(super) fn assign(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    value: u64,
+    strict: bool,
+) -> Result<(), String> {
+    if !set(c, base, key, value, base)? && strict {
+        return Err(format!(
+            "Cannot assign to read-only AOT property {:?}.",
+            c.layout
+                .name(&c.image, key)
+                .unwrap_or_else(|| key.to_string())
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn set(
+    c: &mut Calls<'_>,
+    mut base: u64,
+    key: u32,
+    value: u64,
+    receiver: u64,
+) -> Result<bool, String> {
+    for level in 0..256 {
+        let Some(p) = proxy::on_write(c, base, key)? else {
+            break;
+        };
+        if level == 255 {
+            return Err("AOT Proxy write chain is cyclic or too long.".into());
+        }
+        if let Some(ok) = p.set(c, key, value, receiver)? {
+            return Ok(ok);
+        }
+        base = p.target;
+    }
+    let destination = proxy::checked_target(c, receiver)?;
+    if matches!(c.vm.native_cell(destination), Some(NativeCell::Array(_)))
+        && let Some(i) = index(c, key)
+    {
+        return super::keyed::set_index(c, destination, i, value);
+    }
+    if matches!(
+        c.vm.native_cell(base),
+        Some(NativeCell::Array(_) | NativeCell::String(_))
+    ) && c.layout.name(&c.image, key).as_deref() == Some("length")
+    {
+        return super::keyed::set_length(c, destination, value);
+    }
+    if c.layout.lookup(&c.image, "__proto__") == Some(key) && own(c, base, key)?.is_none() {
+        let mut ancestor = parent(c, base);
+        for _ in 0..256 {
+            if ancestor == redjs::webapi::util::NULL || own(c, ancestor, key)?.is_some() {
+                break;
+            }
+            if ancestor == c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits {
+                if value == redjs::webapi::util::NULL
+                    || !matches!(
+                        c.vm.native_cell(value),
+                        None | Some(NativeCell::String(_) | NativeCell::Symbol(_))
+                    )
+                {
+                    if !descriptors::extensible(c, destination) && parent(c, destination) != value {
+                        return Ok(false);
+                    }
+                    super::classes::set_parent(c, destination, value)?;
+                }
+                return Ok(true);
+            }
+            ancestor = parent(c, ancestor);
+        }
+    }
+    match descriptors::write_mode(c, base, key)? {
+        descriptors::Write::Store => {}
+        descriptors::Write::Setter(setter) => {
+            return c.host_call(setter, receiver, &[value]).map(|_| true);
+        }
+        descriptors::Write::Blocked => return Ok(false),
+    }
+    if destination != base {
+        if !matches!(c.vm.native_cell(destination), Some(NativeCell::Object(_))) {
+            return Err("Expected an ordinary AOT Reflect.set receiver.".into());
+        }
+        // Reflect.set already resolved the target. Only the receiver's own descriptor matters.
+        if own(c, destination, key)?.is_none() {
+            if !descriptors::extensible(c, destination) {
+                return Ok(false);
+            }
+        } else if !matches!(
+            descriptors::write_mode(c, destination, key)?,
+            descriptors::Write::Store
+        ) {
+            return Ok(false);
+        }
+        base = destination;
+    }
+    if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+        && own(c, base, key)?.is_none()
+        && let Some(name) = c.layout.name(&c.image, key)
+    {
+        return c.vm.host_set(handle, &name, value).map(|_| true);
+    }
+    store(c, base, key, value).map(|_| true)
+}
+
+pub(super) fn store(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Result<(), String> {
+    c.vm.native_cells.check_lifetime(base)?;
+    if base == c.globals.object.bits {
+        return c.globals.set(c.vm, key, value);
+    }
+    if let Some(NativeCell::Object(o)) = c.vm.native_cell(base)
+        && let Some(slot) = super::arguments::mapped_slot(c, o, key)
+        && let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base)
+    {
+        o[slot] = value;
+        c.vm.native_store(base);
+        return Ok(());
+    }
+    if access::store_named(c, base, key, value)? {
+        return Ok(());
+    }
+    let has_added = c.vm.native_cells.added_keys.contains_key(&base);
+    let Some(receiver) = c.vm.native_cell_mut(base) else {
+        return Err(format!(
+            "Unsupported AOT receiver for assignment to property {key}."
+        ));
+    };
+    if let NativeCell::Object(o) = receiver
+        && key < 0x8000_0000
+    {
+        let structure = o[0] as u32;
+        if let Some(index) = c.layout.slot(structure, key) {
+            let added = std::mem::replace(&mut o[index], value) == 0;
+            if added {
+                c.vm.native_cells
+                    .added_keys
+                    .entry(base)
+                    .or_default()
+                    .push(key);
+            }
+            return Ok(());
+        }
+        if !has_added
+            && !c.layout.guarded(structure)
+            && Header::kind(o[0]) == ty::FINAL_OBJECT
+            && o.len() < 64
+        {
+            return c.layout.store(o, key, value);
+        }
+    }
+    let old =
+        c.vm.native_cells
+            .members
+            .entry(base)
+            .or_default()
+            .insert(key, value);
+    if old.is_none() {
+        c.vm.native_cells
+            .added_keys
+            .entry(base)
+            .or_default()
+            .push(key);
+    }
+    Ok(())
+}
+
+struct DeletableField {
+    slot: Slot,
+    extension: bool,
+    initialized: bool,
+    configurable: bool,
+}
+
+fn deletion_field(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<DeletableField>, String> {
+    let Some(NativeCell::Object(o)) = c.vm.native_cell(base) else {
+        return Ok(None);
+    };
+    if Header::kind(o[0]) != ty::COMPILED_OBJECT || key > 0xff_ffff {
+        return Ok(None);
+    }
+    let Some(f) = fields(&c.image, shape(o))?
+        .chunks_exact(12)
+        .find(|f| f[4] & 0x40 == 0 && word(f, 0) & 0xff_ffff == key)
+    else {
+        return Ok(None);
+    };
+    let extension = f[4] & 2 != 0;
+    let (slot, words) = if extension {
+        let Some(ext) = &o.extension else {
+            return Ok(None);
+        };
+        let Some(slot) = Slot::in_extension(f, ext.words[0])? else {
+            return Ok(None);
+        };
+        (slot, &ext.words)
+    } else {
+        (Slot::parse(f, o.len())?, o)
+    };
+    Ok((!slot.absent(words)).then_some(DeletableField {
+        slot,
+        extension,
+        initialized: f[3] & 1 != 0,
+        configurable: f[5] & 0x20 == 0,
+    }))
+}
+
+pub(super) fn delete(c: &mut Calls<'_>, base: u64, key: u32, strict: bool) -> Result<bool, String> {
+    if let Some(p) = proxy::of(c, base) {
+        return p.delete(c, key, strict);
+    }
+    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
+        if let Some(i) = index(c, key) {
+            return super::keyed::delete_index(c, base, i, strict);
+        }
+        if c.layout.name(&c.image, key).as_deref() == Some("length") {
+            return if strict {
+                Err("Cannot delete an array's length.".into())
+            } else {
+                Ok(false)
+            };
+        }
+    }
+    let field = deletion_field(c, base, key)?;
+    if field.is_none() && own(c, base, key)?.is_none() {
+        if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+            && let Some(name) = c.layout.name(&c.image, key)
+            && let Some(ok) = c.vm.host_proxy_delete(handle, &name)?
+        {
+            if strict && !ok {
+                return Err("The host Proxy refused property deletion.".into());
+            }
+            return Ok(ok);
+        }
+        return Ok(true);
+    }
+    if !descriptors::configurable(c, base, key) || field.as_ref().is_some_and(|f| !f.configurable) {
+        return if strict {
+            Err("Cannot delete a non-configurable AOT property.".into())
+        } else {
+            Ok(false)
+        };
+    }
+    super::arguments::detach(c, base, key, None);
+    if base == c.globals.object.bits {
+        c.globals.remove(key);
+    } else if let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base) {
+        if let Some(field) = field {
+            c.layout.guard_stores(o)?;
+            if field.extension {
+                field.slot.clear(&mut o.extension.as_mut().unwrap().words)?;
+            } else {
+                field.slot.clear(o)?;
+            }
+            if field.initialized {
+                o[1] &= !(u64::from(SHAPE_MARK) << 32);
+            }
+        } else if let Some(i) = c.layout.slot(o[0] as u32, key) {
+            c.layout.guard_stores(o)?;
+            o[i] = 0;
+        }
+    }
+    if let Some(map) = c.vm.native_cells.members.get_mut(&base) {
+        map.remove(&key);
+    }
+    if let Some(keys) = c.vm.native_cells.added_keys.get_mut(&base) {
+        keys.retain(|&id| id != key);
+    }
+    if let Some(map) = c.vm.native_cells.descriptors.get_mut(&base) {
+        map.remove(&key);
+    }
+    if let Some(map) = c.vm.native_cells.accessors.get_mut(&base) {
+        map.remove(&key);
+    }
+    Ok(true)
+}
+
+unsafe extern "sysv64" fn get_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+    // SAFETY: the receiver is looked up only in this instance's registry.
+    let c = unsafe { calls(instance) };
+    let value = get(c, base, key)
+        .map(|v| v.unwrap_or(UNDEF))
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn get_cached(
+    instance: InstancePtr,
+    base: u64,
+    key: u32,
+    _frame: u32,
+) -> OperationResult {
+    // SAFETY: caching is optional, the receiver and key use the same ABI.
+    unsafe { get_by_id(instance, base, key) }
+}
+
+unsafe extern "sysv64" fn has_own(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+    // SAFETY: the receiver is looked up only in this instance's registry.
+    let c = unsafe { calls(instance) };
+    let value = own(c, base, key)
+        .map(|v| u64::from(v.is_some()))
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn in_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+    // SAFETY: the receiver is looked up only in this instance's registry.
+    let c = unsafe { calls(instance) };
+    let value = has(c, base, key)
+        .map(u64::from)
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+unsafe extern "sysv64" fn put_by_id<const MODE: u32>(
+    instance: InstancePtr,
+    base: u64,
+    key: u32,
+    value: u64,
+) -> u64 {
+    // SAFETY: the stub has stopped the mutator, and the VM remembers the owner.
+    let c = unsafe { calls(instance) };
+    let result = if MODE == 2 {
+        descriptors::define_field(c, base, key, value)
+    } else {
+        assign(c, base, key, value, MODE == 0)
+    };
+    if let Err(e) = result {
+        c.fail(e);
+    }
+    0
+}
+
+unsafe extern "sysv64" fn delete_by_id<const STRICT: bool>(
+    instance: InstancePtr,
+    base: u64,
+    key: u32,
+) -> OperationResult {
+    // SAFETY: the stub operates on this VM's named properties only.
+    let c = unsafe { calls(instance) };
+    let value = delete(c, base, key, STRICT)
+        .map(u64::from)
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe fn uid_key(c: &mut Calls<'_>, uid: *const u8) -> Result<u32, String> {
+    // SymbolImpl immediately follows the four-word symbol prefix. Two symbols
+    // with identical descriptions must keep distinct keys.
+    if let Some(base) = (uid as u64).checked_sub(32)
+        && let Some(NativeCell::Symbol(o)) = c.vm.native_cell(base)
+        && o[1] == uid as u64
+    {
+        return Ok(o[9] as u32);
+    }
+    // SAFETY: name stubs keep the underlying identifier alive during this call.
+    let name = unsafe { uid_text(uid) }?;
+    c.layout.intern(&c.image, &name)
+}
+
+unsafe fn uid_text(uid: *const u8) -> Result<String, String> {
+    if uid.is_null() || !(uid as usize).is_multiple_of(8) {
+        return Err("Invalid AOT property identifier.".into());
+    }
+    // SAFETY: DeleteByName supplies a rooted UniquedStringImpl. Its length,
+    // character pointer and flags occupy offsets 4, 8 and 16 in the x64 ABI.
+    let (length, data, flags) = unsafe {
+        (
+            uid.add(4).cast::<u32>().read() as usize,
+            uid.add(8).cast::<*const u8>().read(),
+            uid.add(16).cast::<u32>().read(),
+        )
+    };
+    if flags & 0x20 != 0
+        || data.is_null()
+        || length > i32::MAX as usize
+        || flags & 4 == 0 && !(data as usize).is_multiple_of(2)
+    {
+        return Err("Unknown AOT string or symbol identifier.".into());
+    }
+    let name = if flags & 4 != 0 {
+        // SAFETY: the string owns length contiguous Latin-1 code units.
+        unsafe { std::slice::from_raw_parts(data, length) }
+            .iter()
+            .copied()
+            .map(char::from)
+            .collect()
+    } else {
+        // SAFETY: the string owns length contiguous UTF-16 code units.
+        let units = unsafe { std::slice::from_raw_parts(data.cast::<u16>(), length) };
+        String::from_utf16(units).map_err(|_| "Unpaired surrogate in an AOT property name.")?
+    };
+    Ok(name)
+}
+
+unsafe extern "sysv64" fn delete_by_name<const STRICT: bool>(
+    instance: InstancePtr,
+    base: u64,
+    uid: *const u8,
+) -> OperationResult {
+    // SAFETY: the suspended stub keeps the receiver and its property UID alive.
+    let c = unsafe { calls(instance) };
+    let value = unsafe { uid_key(c, uid) }
+        .and_then(|key| delete(c, base, key, STRICT))
+        .map(u64::from)
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn put_cached(
+    instance: InstancePtr,
+    base: u64,
+    value: u64,
+    key: u32,
+    _cache: usize,
+    mode: u32,
+) -> u64 {
+    // SAFETY: the receiver, key and value follow the uncached operation ABI.
+    unsafe {
+        match mode {
+            1 => put_by_id::<1>(instance, base, key, value),
+            2 => put_by_id::<2>(instance, base, key, value),
+            _ => put_by_id::<0>(instance, base, key, value),
+        }
+    }
+}
+
+unsafe extern "sysv64" fn define_field(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+    value: u64,
+) -> u64 {
+    // SAFETY: the executing frame roots the receiver, key and value until return.
+    let c = unsafe { calls(instance) };
+    if let Err(e) = descriptors::property_key(c, property)
+        .and_then(|key| descriptors::define_field(c, base, key, value))
+    {
+        c.fail(e);
+    }
+    0
+}
+
+unsafe extern "sysv64" fn created<const BY_OFFSET: bool>(
+    instance: InstancePtr,
+    base: u64,
+    requested: u32,
+) {
+    // SAFETY: the stub has completed a field write on the suspended image frame.
+    let c = unsafe { calls(instance) };
+    let key = if BY_OFFSET {
+        let Some(NativeCell::Object(o)) = c.vm.native_cell(base) else {
+            c.fail("An AOT field creation requires a record.".into());
+            return;
+        };
+        let row = fields(&c.image, shape(o)).ok().and_then(|items| {
+            items
+                .chunks_exact(12)
+                .find(|f| f[4] & 2 == 0 && word(f, 8) & 0xff_ffff == requested)
+        });
+        let Some(row) = row else {
+            c.fail(format!("Unsupported AOT field location {requested}."));
+            return;
+        };
+        word(row, 0) & 0xff_ffff
+    } else {
+        requested
+    };
+    c.vm.native_store(base);
+    let order = c.vm.native_cells.added_keys.entry(base).or_default();
+    if !order.contains(&key) {
+        order.push(key);
+    }
+}
+
+unsafe extern "sysv64" fn try_finish_birth(instance: InstancePtr, base: u64) {
+    // SAFETY: the allocating image has returned from its constructor, keeping the cell live.
+    let c = unsafe { calls(instance) };
+    finish_birth(c, base);
+}
+
+fn finish_birth(c: &mut Calls<'_>, base: u64) {
+    let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base) else {
+        return;
+    };
+    // Shape bit 23 is clear until initialization completes. Keep the checked
+    // paths for properties outside their original slots and for frozen records.
+    let unmarked = u64::from(SHAPE_MARK) << 32;
+    if Header::kind(o[0]) != ty::COMPILED_OBJECT || o[1] & (unmarked | 0x3800_0000) != 0 {
+        return;
+    }
+    let Ok(items) = fields(&c.image, shape(o)) else {
+        return;
+    };
+    for field in items.chunks_exact(12).filter(|f| f[3] & 3 != 0) {
+        let Ok(slot) = Slot::parse(field, o.len()) else {
+            return;
+        };
+        if slot.absent(o)
+            || field[3] & 2 != 0
+                && !matches!(slot.read(o), Ok(Some(v)) if v != UNDEF && v != redjs::webapi::util::NULL)
+        {
+            return;
+        }
+    }
+    o[1] |= unmarked;
+}
+
+pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
+    access::install(slots);
+    lookup::install(slots);
+    leaf::install(slots);
+    slots[op::ENSURE_EXTENSION_GRANULES] = extension::ensure as *const ();
+    slots[op::ENSURE_EXTENSION_GRANULES_WITHOUT_COLLECTING] = extension::ensure as *const ();
+    slots[op::TRY_FINISH_BIRTH] = try_finish_birth as *const ();
+    slots[op::VIRTUAL_CALL_TRAMPOLINE] = super::host::virtual_call as *const ();
+    slots[op::IS_CONSTRUCTOR] = proxy::is_constructor as *const ();
+    slots[op::DID_CREATE_FIELD] = created::<false> as *const ();
+    slots[op::DID_CREATE_FIELD_AT] = created::<true> as *const ();
+    descriptors::install(slots);
+    slots[op::DEFINE_BY_ID] = put_by_id::<2> as *const ();
+    slots[op::DEFINE_FIELD] = define_field as *const ();
+    slots[op::ALLOCATE_SLOW] = allocate_slow as *const ();
+    slots[op::ALLOCATE_SLOW_FROM_TEMPLATE] = allocate_template as *const ();
+    slots[op::GET_HEADER_OF_ALLOCATION] = allocation_header as *const ();
+    slots[op::NEW_DICTIONARY] = dictionary as *const ();
+    slots[op::GET_BY_ID] = get_by_id as *const ();
+    slots[op::PUT_BY_ID] = put_by_id::<0> as *const ();
+    slots[op::PUT_BY_ID_SLOPPY] = put_by_id::<1> as *const ();
+    slots[op::DELETE_BY_ID] = delete_by_id::<true> as *const ();
+    slots[op::DELETE_BY_ID_SLOPPY] = delete_by_id::<false> as *const ();
+    slots[op::DELETE_BY_NAME] = delete_by_name::<true> as *const ();
+    slots[op::DELETE_BY_NAME_SLOPPY] = delete_by_name::<false> as *const ();
+    slots[op::IN_BY_ID_AND_CACHE] = in_by_id as *const ();
+    slots[op::HAS_OWN_BY_ID_AND_CACHE] = has_own as *const ();
+    slots[op::GET_BY_ID_AND_CACHE] = get_cached as *const ();
+    slots[op::PUT_BY_ID_AND_CACHE] = put_cached as *const ();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aot::entry::tests::fixture;
+    use crate::aot::Value;
+
+    #[test]
+    fn property_uid_reads_latin1_and_wide_names() {
+        for name in ["éÿ", "имя 🦀", "a\0b"] {
+            let s = crate::aot::string::FlatString::new(Header::string(), name);
+            // SAFETY: the string owns the implementation and the character buffer.
+            let text = unsafe { uid_text(s.implementation() as *const u8) }.unwrap();
+            assert_eq!(text, name);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn delete_by_name_keeps_symbol_identity() {
+        fixture(
+            r#"(o:Record<symbol,unknown>) {
+            const a = Symbol("same"), b = Symbol("same");
+            o[a] = 1;
+            o[b] = 2;
+            return delete o[a] && !(a in o) && o[b] === 2;
+        }"#,
+            |m, f| {
+                assert!(m.image.uses(op::DELETE_BY_NAME));
+                let object = m.object(&[]).unwrap();
+                // SAFETY: the module's two symbol keys remain live through the deletion.
+                let result = unsafe { m.call(f, &[object]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn delete_and_reinsert_compiled_property() {
+        fixture(
+            "(value:unknown,key:string) {
+            const o:Record<string,unknown> = {x:value,y:2};
+            if (!delete o[key] || key in o || o.y !== 2) return false;
+            o[key] = value;
+            return o[key] === value && o.y === 2;
+        }",
+            |m, f| {
+                let value = m.string("kept").unwrap();
+                let key = m.string("x").unwrap();
+                // SAFETY: the compiled record has ordinary boxed fields.
+                let result = unsafe { m.call(f, &[value, key]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn image_allocates_and_reads_its_own_object() {
+        let source = "(o:{x:unknown,y:unknown}|null,x:unknown,y:unknown) {
+            if (o===null) return {y,x}; return o.x;
+        }";
+        fixture(source, |m, f| {
+            let x = m.string("retained").unwrap();
+            let child = x.bits;
+            // SAFETY: this entry allocates one record of two boxed slots then reads one by shape.
+            let record = unsafe { m.call(f, &[Value::NULL, x, Value::number(42.)]) }.unwrap();
+            m.collect(true);
+            assert!(m.vm.native_cell(child).is_some());
+            let Some(NativeCell::Object(o)) = m.vm.native_cell(record.bits) else {
+                panic!()
+            };
+            assert_eq!((o[0] >> 40) as u8, 97);
+            assert_ne!(shape(o), 0);
+            assert_eq!((o[1] as u32) >> 15, 2);
+            // SAFETY: record and entry are from the same image and the branch reads o.x.
+            let read = unsafe { m.call(f, &[record, Value::UNDEFINED, Value::UNDEFINED]) }.unwrap();
+            assert_eq!(m.text(&read).unwrap(), "retained");
+            drop(read);
+            m.collect(true);
+            assert!(m.vm.native_cell(child).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn adding_an_inline_property_updates_the_active_instance() {
+        fixture("(o:{x?:unknown},v:unknown) {o.x=v;return o.x;}", |m, f| {
+            let obj = m.object(&[]).unwrap();
+            let other = m.object(&[]).unwrap();
+            let key = m.layout.key(&m.image, "x").unwrap();
+            m.collect(true);
+            for i in 0..80 {
+                let value = m.string(&format!("v{i}")).unwrap();
+                let ptr = value.bits;
+                // SAFETY: the receiver is extensible and all stores use boxed slots.
+                let read = unsafe { m.call(f, &[obj.clone(), value]) }.unwrap();
+                assert_eq!(read.bits, ptr);
+                drop(read);
+                m.collect(false);
+                assert!(m.vm.native_cell(ptr).is_some());
+            }
+            let Some(NativeCell::Object(o)) = m.vm.native_cell(other.bits) else {
+                panic!()
+            };
+            assert_eq!(m.layout.slot(o[0] as u32, key), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn mutable_environment_traces_the_first_variable() {
+        let source = "(v:unknown){
+            let item=v; return function swap(x:unknown) { const prev=item; item=x; return prev; };
+        }";
+        fixture(source, |m, f| {
+            let initial = m.string("initial").unwrap();
+            // SAFETY: the closure captures an environment with a single boxed variable.
+            let swap = unsafe { m.call(f, &[initial]) }.unwrap();
+            m.collect(true);
+            for (prev, new) in [("initial", "next"), ("next", "last")] {
+                let input = m.string(new).unwrap();
+                // SAFETY: swap uses the environment from this image and the normal write barrier.
+                let read = unsafe { m.call(&swap, &[input]) }.unwrap();
+                assert_eq!(m.text(&read).unwrap(), prev);
+                m.collect(false);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn full_closure_property_and_capture_are_both_traced() {
+        let source = "(x:unknown, y:unknown) {
+            function read(){return x;} read.value=y; return read;
+        }";
+        fixture(source, |m, f| {
+            let x = m.string("captured").unwrap();
+            let y = m.string("property").unwrap();
+            let ptr = y.bits;
+            // SAFETY: this factory requests a full closure and stores a boxed property.
+            let read = unsafe { m.call(f, &[x, y]) }.unwrap();
+            m.collect(true);
+            assert!(m.vm.native_cell(ptr).is_some());
+            // SAFETY: the returned function loads the first full-closure capture.
+            let result = unsafe { m.call(&read, &[]) }.unwrap();
+            assert_eq!(m.text(&result).unwrap(), "captured");
+            drop(read);
+            m.collect(true);
+            assert!(m.vm.native_cell(ptr).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn late_closure_captures_are_initialized_by_the_image() {
+        let source = "(a:number,b:number,c:number,d:number){
+            const e=a+b;return function get(){return a+b+c+d+e;}
+        }";
+        fixture(source, |m, f| {
+            // SAFETY: the image stores its fifth boxed capture just after the allocation stub.
+            let get = unsafe { m.call(f, &[1., 2., 3., 4.].map(Value::number)) }.unwrap();
+            m.collect(true);
+            // SAFETY: all five captures are boxed numbers in this VM.
+            assert_eq!(unsafe { m.call(&get, &[]) }.unwrap().as_number(), Some(13.));
+        });
+    }
+}

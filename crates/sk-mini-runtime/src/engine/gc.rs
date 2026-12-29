@@ -1,7 +1,16 @@
 use super::*;
+use crate::aot::cell::NativeCell;
 mod incremental;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+
+pub(super) struct ActiveFrame {
+    pub id: usize,
+    pub ptr: *const V,
+    pub p: V,
+    pub managed: bool,
+    pub map: usize,
+}
 
 #[derive(Default)]
 struct MarkCycle {
@@ -19,11 +28,14 @@ pub(super) struct Collector {
     pub pumping: bool,
     pub(super) finalizing: bool,
     retired: Vec<usize>,
+    pub frames: Vec<ActiveFrame>,
     pub roots: Vec<V>,
     pub kept: HashSet<V>,
+    pub checkpoint: bool,
     pub allocated: usize,
     pub threshold: usize,
     pub promoted: usize,
+    pub resumes: usize,
     pub promoted_bytes: usize,
     pub mark_slices: usize,
     pub incremental: usize,
@@ -32,15 +44,24 @@ pub(super) struct Collector {
     cycle: MarkCycle,
     poll_in: usize,
     slice_stress: bool,
+    atomic: bool,
     pub total: Duration,
     pub longest: Duration,
     pub reclaimed: usize,
     pub peak_slots: usize,
     pub minors: usize,
     pub majors: usize,
+    pub audio_majors: usize,
     pub minor_time: Duration,
     pub full_time: Duration,
+    pub safepoints: usize,
+    pub max_depth: usize,
+    pub scanned: usize,
+    pub possible: usize,
     pub old_scans: usize,
+    stress: bool,
+    every_guard: bool,
+    full_only: bool,
     verify: bool,
     last_full_live: usize,
     since_full: usize,
@@ -49,10 +70,42 @@ pub(super) struct Collector {
     young: Vec<usize>,
     dirty: Vec<bool>,
     remembered: Vec<usize>,
+    weak_collections: HashSet<usize>,
     samples: Vec<u32>,
 }
 
 impl Collector {
+    pub(super) fn new() -> Self {
+        let on = |s| std::env::var_os(s).is_some();
+        Self {
+            stress: on("SK_GC_STRESS"),
+            every_guard: on("SK_GC_EVERY_GUARD"),
+            full_only: on("SK_GC_FULL_ONLY"),
+            atomic: on("SK_GC_ATOMIC"),
+            slice_stress: on("SK_GC_SLICE_STRESS"),
+            verify: on("SK_GC_VERIFY"),
+            threshold: 768 * 1024,
+            samples: if std::env::args().nth(1).as_deref() == Some("--inspect") {
+                Vec::with_capacity(4096)
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn percentile99(&self) -> u32 {
+        if self.samples.is_empty() {
+            return 0;
+        }
+        let mut s = self.samples.clone();
+        let k = (s.len() * 99).div_ceil(100) - 1;
+        *s.select_nth_unstable(k).1
+    }
+
+    pub(super) fn managed(&self) -> bool {
+        self.frames.last().is_some_and(|frame| frame.managed)
+    }
     pub(super) fn was_marked(&self, v: V) -> bool {
         (atoms::ATOMS..atoms::END).contains(&v)
             || idx(v).is_some_and(|i| self.marked.get(i) == Some(&true))
@@ -74,9 +127,14 @@ impl Collector {
 
     pub(super) fn bytes(cell: &Cell) -> usize {
         let extra = match cell {
-            Cell::Str(s) => s.capacity(),
-            Cell::List(xs) => xs.capacity() * size_of::<V>(),
+            Cell::Aot(cell) => cell.bytes(),
+            Cell::Str(s) | Cell::Native(s) => s.capacity(),
+            Cell::List(xs) | Cell::Typed(xs, _) | Cell::Func(_, xs, _) => {
+                xs.capacity() * size_of::<V>()
+            }
+            Cell::Continue(c, false) => size_of_val(&*c.saved),
             Cell::Map(xs) => xs.capacity() * size_of::<(V, V)>(),
+            _ => 0,
         };
         size_of::<Option<Cell>>() + extra
     }
@@ -108,6 +166,24 @@ impl Vm {
         result
     }
 
+    pub(crate) fn keep_results(&mut self, values: &[V]) {
+        self.gc
+            .roots
+            .extend(values.iter().copied().filter(|&v| idx(v).is_some()));
+    }
+
+    pub(crate) fn array_callback(
+        &mut self,
+        callback: V,
+        receiver: V,
+        args: &[V],
+        managed: bool,
+    ) -> V {
+        self.scoped_roots(args, |m| {
+            m.dispatch_inner(callback, receiver, args, U, managed)
+        })
+    }
+
     pub(super) fn alloc(&mut self, cell: Cell) -> V {
         self.gc.charge(Collector::bytes(&cell));
         let index = if let Some(i) = self.free.pop() {
@@ -123,24 +199,185 @@ impl Vm {
             self.heap.len() - 1
         };
         self.gc.young.push(index);
+        if matches!(
+            self.heap[index],
+            Some(Cell::Aot(NativeCell::WeakCollection(_)))
+        ) {
+            self.gc.weak_collections.insert(index);
+        }
         BASE + index as V
     }
 
+    pub(super) fn publish_map(&mut self, map: usize) -> V {
+        self.gc.frames.last_mut().unwrap().map = map;
+        U
+    }
+
+    pub(super) fn guard(&mut self, map: usize) -> V {
+        if self.budget == 0 {
+            self.fail("Loop budget exhausted");
+        } else {
+            self.budget -= 1;
+        }
+        if self.failed() {
+            return 0;
+        }
+        // The task pump commits a batch of native graph changes after running JS.
+        // Defer ordinary collections until then, but keep long callbacks bounded.
+        if self.gc.pumping
+            && !self.gc.every_guard
+            && !self.gc.slice_stress
+            && self.gc.allocated < 4 * 1024 * 1024
+            && !self.gc_requested()
+        {
+            return 1;
+        }
+        if (self.gc.marking
+            || self.gc.allocated >= self.gc.threshold
+            || self.gc.every_guard
+            || self.gc_requested())
+            && self.gc.managed()
+            && !self.gc.finalizing
+        {
+            if self.gc.marking
+                && self.gc.poll_in != 0
+                && !self.gc_requested()
+                && self.gc.allocated < 4 * 1024 * 1024
+            {
+                self.gc.poll_in -= 1;
+            } else {
+                self.publish_map(map);
+                self.poll_gc(self.gc.every_guard);
+            }
+        }
+        1
+    }
+
+    fn major_due(&self) -> bool {
+        let gc = &self.gc;
+        gc.full_only
+            || gc.majors == 0
+            || self.full_requested()
+            || gc.since_full >= 31
+            || gc.promoted >= (gc.last_full_live / 2).max(2048)
+            || self.heap.len() - self.free.len() >= 950_000
+            || gc.promoted_bytes >= 8 * 1024 * 1024
+    }
+
+    pub(crate) fn end_turn_gc(&mut self) {
+        if self.depth == 0 && self.native_cells.active.is_null() && self.jobs.idle() {
+            self.gc.kept.clear();
+        }
+        if self.gc.marking
+            || self.gc.stress
+            || self.gc.allocated >= self.gc.threshold
+            || self.gc_requested()
+        {
+            self.poll_gc(self.gc.stress);
+        }
+    }
+
+    fn poll_gc(&mut self, force_full: bool) {
+        if force_full || self.full_requested() {
+            self.collect(true);
+        } else if self.gc.marking {
+            self.mark_slice(false);
+        } else if !self.major_due() {
+            self.collect(false);
+        } else if self.gc.majors == 0
+            || self.gc.atomic
+            || self.gc.full_only
+            || self.heap.len() - self.free.len() >= 950_000
+        {
+            self.collect(true);
+        } else {
+            if redjs::webapi::audio::busy(self.red_ctx()) {
+                self.gc.audio_majors += 1;
+            }
+            self.begin_mark();
+        }
+    }
+
     fn roots(&mut self, todo: &mut Vec<V>) {
+        self.native_cells.roots(todo);
+        todo.push(self.global);
+        todo.extend(&self.pending);
+        todo.extend(self.thrown);
         todo.extend(&self.gc.roots);
         todo.extend(&self.gc.kept);
+        if let Some((v, _, _)) = self.suspended {
+            todo.push(v);
+        }
+        self.jobs.trace(todo);
+        self.trace_pins(todo);
+        todo.extend(self.builtins.values().copied());
+        todo.extend(self.vars.values().copied());
+        for active in &self.gc.frames {
+            let f = &self.prog.funcs[&active.id];
+            let map = &f.maps[active.map];
+            self.gc.scanned += map.len();
+            self.gc.possible += f.slots;
+            todo.push(active.p);
+            // SAFETY: execute owns the fixed-size Vec until this frame is popped.
+            // Every caller has stopped writing its slots before entering the helper.
+            let slots = unsafe { std::slice::from_raw_parts(active.ptr, f.slots) };
+            todo.extend(map.iter().map(|&i| slots[i as usize]));
+        }
+    }
+
+    fn header(&self, i: usize, todo: &mut Vec<V>) {
+        if let Some(Cell::Aot(cell)) = &self.heap[i] {
+            self.native_cells.trace_properties(cell.address(), todo);
+            if let NativeCell::Object(words) = cell {
+                todo.extend(
+                    words
+                        .narrow_edges()
+                        .filter_map(|bits| self.native_cells.handle(bits)),
+                );
+            }
+            if let NativeCell::Host(_, v) | NativeCell::Method(_, v) = cell {
+                todo.push(*v);
+            }
+            return;
+        }
+        if matches!(self.heap[i], Some(Cell::Str(_))) {
+            return;
+        }
+        let v = BASE + i as V;
+        self.bridge.buffers.trace(v, todo);
+        if let Some(o) = self.props(v) {
+            todo.extend(
+                o.fields
+                    .values()
+                    .chain(o.private.values())
+                    .chain(o.getters.values())
+                    .chain(o.setters.values())
+                    .copied(),
+            );
+            todo.extend(o.proto);
+        }
     }
 
     fn children(&self, i: usize, todo: &mut Vec<V>) {
+        self.header(i, todo);
         let Some(cell) = &self.heap[i] else { return };
         match cell {
-            Cell::List(xs) => todo.extend(xs),
+            Cell::Aot(cell) => self.native_cells.trace(cell.references(), todo),
+            Cell::Proxy(target, handler) => todo.extend([*target, *handler]),
+            Cell::List(xs) | Cell::Func(_, xs, _) => todo.extend(xs),
+            Cell::Promise(p) => p.trace(todo),
+            Cell::Resolver(r) => r.trace(todo),
+            Cell::Continue(c, _) => {
+                todo.push(c.p);
+                todo.extend(c.saved.iter().copied());
+            }
+            Cell::Iter(x, _) => todo.push(*x),
             Cell::Map(map) => {
                 for &(k, v) in map {
                     todo.extend([k, v]);
                 }
             }
-            Cell::Str(_) => {}
+            _ => {}
         }
     }
 
@@ -159,10 +396,61 @@ impl Vm {
             marked[i] = true;
             self.children(i, todo);
         }
+        if !self.gc.weak_collections.is_empty() {
+            self.mark_weak_values(marked, todo);
+        }
+    }
+
+    fn mark_weak_values(&self, marked: &mut [bool], todo: &mut Vec<V>) {
+        // A value becomes reachable only after both its map and key are live.
+        // Values can in turn reveal further maps or keys.
+        let mut pending = HashMap::<usize, Vec<V>>::new();
+        let visit =
+            |i: usize, live: &[bool], work: &mut Vec<V>, pending: &mut HashMap<usize, Vec<V>>| {
+                let Some(Cell::Aot(NativeCell::WeakCollection(map))) = &self.heap[i] else {
+                    return;
+                };
+                for [key, value] in map.ephemerons() {
+                    let Some(v) = self.native_cells.handle(value) else {
+                        continue;
+                    };
+                    let Some(key) = self.native_cells.handle(key).and_then(idx) else {
+                        continue;
+                    };
+                    if live[key] {
+                        work.push(v);
+                    } else {
+                        pending.entry(key).or_default().push(v);
+                    }
+                }
+            };
+        for &i in &self.gc.weak_collections {
+            if marked[i] {
+                visit(i, marked, todo, &mut pending);
+            }
+        }
+        while let Some(v) = todo.pop() {
+            let Some(i) = idx(v) else { continue };
+            if !self.occupied(i) || marked[i] {
+                continue;
+            }
+            marked[i] = true;
+            self.children(i, todo);
+            if let Some(values) = pending.remove(&i) {
+                todo.extend(values);
+            }
+            visit(i, marked, todo, &mut pending);
+        }
     }
 
     fn check_safe(&mut self) {
         assert!(!self.gc.in_gc && !self.gc.finalizing);
+        assert!(self.gc.frames.iter().all(|f| f.managed));
+        assert_eq!(self.depth as usize, self.gc.frames.len());
+        if self.depth > 0 {
+            self.gc.safepoints += 1;
+            self.gc.max_depth = self.gc.max_depth.max(self.gc.frames.len());
+        }
     }
 
     pub(crate) fn collect(&mut self, full: bool) {
@@ -205,12 +493,31 @@ impl Vm {
             self.gc.todo = todo;
         }
         self.sweep(marked, full);
-        self.pause(start.elapsed(), full);
+        self.timing(start.elapsed(), full, Duration::ZERO);
     }
 
     fn sweep(&mut self, marked: Vec<bool>, full: bool) {
         let before = self.heap.len() - self.free.len();
         self.gc.in_gc = true;
+        self.gc.weak_collections.retain(|&i| {
+            if !marked[i] {
+                return false;
+            }
+            if let Some(Cell::Aot(NativeCell::WeakCollection(map))) = &mut self.heap[i] {
+                map.sweep(|key| {
+                    self.native_cells
+                        .handle(key)
+                        .and_then(idx)
+                        .is_some_and(|k| marked[k])
+                });
+            }
+            true
+        });
+        self.native_cells.sweep_finalizers(
+            |v| idx(v).is_some_and(|i| marked[i]),
+            |owner| self.jobs.cleanup(owner),
+        );
+        let finalizers = self.red_sweep(&marked, full);
         if full {
             for (i, c) in self.heap.iter().enumerate() {
                 if !marked[i] && c.is_some() {
@@ -223,14 +530,25 @@ impl Vm {
                 if marked[i] {
                     self.gc.promoted += 1;
                     let cell = self.heap[i].as_ref().unwrap();
-                    self.gc.promoted_bytes += Collector::bytes(cell);
+                    self.gc.promoted_bytes +=
+                        Collector::bytes(cell) + self.bridge.buffers.owner_bytes(BASE + i as V);
                 } else {
                     self.gc.retired.push(i);
                 }
             }
         }
         for &i in &self.gc.retired {
-            self.heap[i] = None;
+            if let Some(Cell::Aot(cell)) = self.heap[i].take() {
+                if let NativeCell::Host(_, handle) | NativeCell::Method(_, handle) = &cell
+                    && self.native_cells.wrappers.get(handle) == Some(&cell.address())
+                {
+                    self.native_cells.wrappers.remove(handle);
+                }
+                if let NativeCell::Symbol(words) = &cell {
+                    self.native_cells.symbols.remove(&(words[9] as u32));
+                }
+                self.native_cells.retire(cell.address());
+            }
         }
         let after = before - self.gc.retired.len();
         self.gc.reclaimed += before - after;
@@ -260,6 +578,11 @@ impl Vm {
         }
         self.gc.marked = marked;
         self.gc.in_gc = false;
+        // A finalizer can allocate or register a new weak handle. Retired IDs still belong
+        // to the dying instances until all native callbacks have returned.
+        self.gc.finalizing = true;
+        finalizers.run();
+        self.gc.finalizing = false;
         self.free.append(&mut self.gc.retired);
         if full && self.heap.len() > 2 * after + 2048 {
             while self.heap.last().is_some_and(Option::is_none) {
@@ -272,6 +595,11 @@ impl Vm {
             self.gc.marked.truncate(self.heap.len());
             self.gc.dirty.truncate(self.heap.len());
         }
+    }
+
+    fn timing(&mut self, elapsed: Duration, full: bool, previous: Duration) {
+        self.pause(elapsed, full);
+        self.record_gc(full, elapsed + previous);
     }
 
     fn pause(&mut self, elapsed: Duration, full: bool) {
@@ -298,11 +626,36 @@ impl Vm {
 }
 
 #[cfg(test)]
+impl Vm {
+    pub(crate) fn collect_incremental(&mut self) {
+        self.begin_mark();
+        self.mark_slice(true);
+    }
+
+    pub(crate) fn pause_native_scan(&mut self, address: u64) {
+        let owner = self.native_cells.handle(address).and_then(idx).unwrap();
+        self.gc.slice_stress = true;
+        self.gc.verify = true;
+        self.begin_mark();
+        while self.gc.marking && !self.gc.cycle.cursor.is_some_and(|(i, _)| i == owner) {
+            self.mark_slice(false);
+        }
+        assert!(self.gc.marking);
+        self.gc.rescans = 0;
+    }
+
+    pub(crate) fn finish_native_scan(&mut self) {
+        self.mark_slice(true);
+        assert!(self.gc.rescans > 0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn test_vm() -> Vm {
-        let mut vm = Vm::default();
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
         vm.gc.verify = true;
         vm.gc.slice_stress = true;
         vm
@@ -354,6 +707,25 @@ mod tests {
             vm.mark_slice(true);
             assert!(vm.gc.was_marked(child));
         });
+    }
+
+    #[test]
+    fn array_and_map_methods_charge_their_backing_storage() {
+        let mut vm = test_vm();
+        let list = vm.array(Vec::new());
+        let map = vm.alloc(Cell::Map(Vec::new()));
+        for owner in [list, map] {
+            let before = vm.gc.allocated;
+            let initial = Collector::bytes(vm.cell(owner).unwrap());
+            if owner == list {
+                vm.sequence(owner, "push", &[U; 128]);
+            } else {
+                vm.map_call("set", owner, &[U, U]);
+            }
+            let growth = Collector::bytes(vm.cell(owner).unwrap()) - initial;
+            assert!(growth > 0);
+            assert_eq!(vm.gc.allocated, before + growth);
+        }
     }
 
     #[test]

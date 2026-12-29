@@ -6234,6 +6234,20 @@ dependencies = [
 [[package]]
 name = "sk-mini-runtime"
 version = "0.16.0"
+dependencies = [
+ "fastrand",
+ "half",
+ "inventory",
+ "num-bigint",
+ "num-traits",
+ "redjs",
+ "redjs-webgpu",
+ "serde",
+ "serde_json",
+ "sk-windows",
+ "skathi-macros",
+ "toml",
+]
 
 [[package]]
 name = "sk-net"

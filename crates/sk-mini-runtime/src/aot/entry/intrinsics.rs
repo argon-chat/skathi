@@ -1,0 +1,280 @@
+use super::{
+    operations::calls, Calls, Header, Instance, NativeCell, OperationResult, RuntimeTable,
+    ENTRY_COUNT, UNDEF,
+};
+use crate::aot::abi::{js, op, ty};
+use crate::aot::weak::WeakKind;
+use redjs::webapi::util::{dec_f64, FALSE, NULL, TRUE};
+
+pub(super) const FUNCTION_PROTOTYPE: u32 = js::FUNCTION_PROTOTYPE;
+pub(super) const PROMISE_PROTOTYPE: u32 = js::PROMISE_PROTOTYPE;
+pub(super) const ARRAY_PROTOTYPE: u32 = js::ARRAY_PROTOTYPE;
+pub(super) const OBJECT_PROTOTYPE: u32 = js::OBJECT_PROTOTYPE;
+pub(super) const WEAK_MAP_PROTOTYPE: u32 = js::WEAK_MAP_PROTOTYPE;
+pub(super) const WEAK_SET_PROTOTYPE: u32 = js::WEAK_SET_PROTOTYPE;
+
+impl Instance<'_> {
+    pub(super) fn member(&mut self, holder: u32, name: &str, id: u32) -> Result<(), String> {
+        let key = self.layout.intern(&self.image, name)?;
+        let base = self.bindings.intrinsics[&holder].bits;
+        let value = self.bindings.intrinsics[&id].bits;
+        let registry = &mut self.vm.native_cells;
+        if registry
+            .members
+            .entry(base)
+            .or_default()
+            .insert(key, value)
+            .is_none()
+        {
+            registry.added_keys.entry(base).or_default().push(key);
+        }
+        let attributes = if name == "prototype"
+            || matches!(self.vm.native_cell(value), Some(NativeCell::Symbol(_)))
+        {
+            0
+        } else {
+            super::descriptors::WRITABLE | super::descriptors::CONFIGURABLE
+        };
+        self.vm
+            .native_cells
+            .descriptors
+            .entry(base)
+            .or_default()
+            .insert(key, attributes);
+        Ok(())
+    }
+
+    pub(super) fn bind_intrinsics(&mut self) -> Result<(), String> {
+        self.bind_numbers()?;
+        self.bind_classes()?;
+        self.bind_errors()?;
+        let base = self.bindings.intrinsics[&OBJECT_PROTOTYPE].bits;
+        self.vm.native_cells.prototypes.insert(base, NULL);
+        let mut empty = crate::aot::cell::Words::new(8);
+        empty[0] = Header::enumerator().bits();
+        let enumerator = self.vm.alloc_native(NativeCell::Object(empty))?;
+        self.layout.words[self.layout.base + 0x3338 / 8] = enumerator.bits;
+        self.bindings.host_roots.push(enumerator);
+        self.bind_array_iterators()?;
+        self.bind_string_iterators()?;
+        self.bind_collection_iterators()?;
+        self.bind_generators()?;
+        self.bind_typed()?;
+
+        self.bind_math()?;
+        self.bind_uri()?;
+        for (&id, value) in &self.bindings.intrinsics {
+            self.bindings.dispatch.entry(value.bits).or_insert(id);
+        }
+        Ok(())
+    }
+}
+
+impl Calls<'_> {
+    pub(super) fn new_object(&mut self, proto: u64) -> Result<u64, String> {
+        if proto != NULL
+            && matches!(
+                self.vm.native_cell(proto),
+                None | Some(NativeCell::String(_))
+            )
+        {
+            return Err("Object.create requires an object or null prototype.".into());
+        }
+        let words = self.layout.object(None, vec![], &[])?;
+        let bits = self.vm.alloc_native(NativeCell::Object(words))?.bits;
+        self.vm.native_cells.prototypes.insert(bits, proto);
+        Ok(bits)
+    }
+
+    pub(super) fn equal(&self, a: u64, b: u64, same_value: bool) -> bool {
+        if let (Some(a), Some(b)) = (dec_f64(a), dec_f64(b)) {
+            return if same_value {
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            } else {
+                a == b
+            };
+        }
+        if let (Some(NativeCell::String(a)), Some(NativeCell::String(b))) =
+            (self.vm.native_cell(a), self.vm.native_cell(b))
+        {
+            return a.len() == b.len() && (0..a.len() as usize).all(|i| a.unit(i) == b.unit(i));
+        }
+        if let (Some(NativeCell::BigInt(x)), Some(NativeCell::BigInt(y))) =
+            (self.vm.native_cell(a), self.vm.native_cell(b))
+        {
+            return x[0] == y[0] && x[2..] == y[2..];
+        }
+        a == b
+    }
+
+    pub(super) fn intrinsic(
+        &mut self,
+        id: u32,
+        receiver: u64,
+        args: &[u64],
+    ) -> Result<u64, String> {
+        let first = args.first().copied().unwrap_or(UNDEF);
+        if let Some(&handler) = self.bindings.handlers.get(&id) {
+            return handler(self, id, receiver, args);
+        }
+        match id {
+            js::MAP_ITERATOR_PROTO_NEXT | js::SET_ITERATOR_PROTO_NEXT => {
+                super::collections::iterator_call(self, id, receiver)
+            }
+            super::arrays::ARRAY_ITERATOR_NEXT => super::arrays::next(self, receiver),
+            super::arrays::ITERATOR_IDENTITY => Ok(receiver),
+            super::strings::STRING_NEXT => super::strings::next(self, id, receiver),
+            js::IS_FINITE | js::IS_NA_N | js::PARSE_FLOAT | js::PARSE_INT => {
+                super::numbers::intrinsic(self, id, args)
+            }
+            js::DECODE_URI
+            | js::DECODE_URI_COMPONENT
+            | js::ENCODE_URI
+            | js::ENCODE_URI_COMPONENT => super::uri::intrinsic(self, id, first),
+            _ => Err(format!("Unknown AOT builtin {id}.")),
+        }
+    }
+
+    pub(super) fn object_tag(&mut self, receiver: u64) -> Result<u64, String> {
+        let tag = match receiver {
+            UNDEF => "Undefined",
+            NULL => "Null",
+            TRUE | FALSE => "Boolean",
+            _ if dec_f64(receiver).is_some() => "Number",
+            _ => {
+                let symbol = self.bindings.intrinsics[&js::SYMBOL_TO_STRING_TAG].bits;
+                let key = super::descriptors::property_key(self, symbol)?;
+                if let Some(value) = super::objects::get(self, receiver, key)?
+                    && let Some(NativeCell::String(text)) = self.vm.native_cell(value)
+                {
+                    let label = format!("[object {}]", text.to_string_lossy());
+                    return Ok(self.vm.alloc_native(NativeCell::string(&label))?.bits);
+                }
+                let mut value = receiver;
+                while let Some(p) = super::proxy::of(self, value) {
+                    value = p.target;
+                }
+                match self.vm.native_cell(value) {
+                    Some(NativeCell::Array(_)) => "Array",
+                    Some(NativeCell::String(_)) => "String",
+                    Some(NativeCell::BigInt(_)) => "BigInt",
+                    Some(NativeCell::Boxed(o)) => super::boxed::tag(self, o[2]),
+                    Some(NativeCell::Symbol(_)) => "Symbol",
+                    Some(NativeCell::Collection(o)) if Header::kind(o[0]) == ty::JS_MAP => "Map",
+                    Some(NativeCell::Collection(_)) => "Set",
+                    Some(NativeCell::WeakCollection(w)) if w.kind == WeakKind::Map => "WeakMap",
+                    Some(NativeCell::WeakCollection(_)) => "WeakSet",
+                    Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::REG_EXP_OBJECT => {
+                        "RegExp"
+                    }
+                    Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::JS_DATE => "Date",
+                    Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::ERROR_INSTANCE => {
+                        "Error"
+                    }
+                    _ if self.callable(value) => "Function",
+                    _ => "Object",
+                }
+            }
+        };
+        Ok(self
+            .vm
+            .alloc_native(NativeCell::string(&format!("[object {tag}]")))?
+            .bits)
+    }
+
+    pub(super) fn callable(&self, bits: u64) -> bool {
+        matches!(
+            self.vm.native_cell(bits),
+            Some(NativeCell::Method(..) | NativeCell::Closure(_) | NativeCell::Bound(_))
+        ) || super::proxy::of(self, bits).is_some_and(|p| p.callable(self))
+    }
+
+    pub(super) fn truthy(&self, value: u64) -> bool {
+        match value {
+            FALSE | UNDEF | NULL => false,
+            _ if let Some(n) = dec_f64(value) => n != 0. && !n.is_nan(),
+            _ if let Some(NativeCell::String(s)) = self.vm.native_cell(value) => s.len() != 0,
+            _ if let Some(NativeCell::BigInt(s)) = self.vm.native_cell(value) => s.len() > 2,
+            _ => true,
+        }
+    }
+
+    fn type_index(&self, value: u64) -> usize {
+        match value {
+            UNDEF => 0,
+            _ if matches!(self.vm.native_cell(value), Some(NativeCell::BigInt(_))) => 1,
+            TRUE | FALSE => 2,
+            _ if dec_f64(value).is_some() => 3,
+            _ if matches!(self.vm.native_cell(value), Some(NativeCell::String(_))) => 4,
+            _ if matches!(self.vm.native_cell(value), Some(NativeCell::Symbol(_))) => 5,
+            _ if self.callable(value) => 7,
+            _ => 6,
+        }
+    }
+}
+
+type Ptr = *const *const RuntimeTable;
+
+unsafe extern "sysv64" fn create(p: Ptr, proto: u64, _small: u32) -> u64 {
+    // SAFETY: the stub holds an active instance and rooted prototype.
+    let c = unsafe { calls(p) };
+    c.new_object(if proto == 0 { NULL } else { proto })
+        .unwrap_or_else(|e| c.fail(e))
+}
+
+unsafe extern "sysv64" fn strict_eq(p: Ptr, a: u64, b: u64) -> OperationResult {
+    // SAFETY: both operands are rooted by the active frame.
+    let c = unsafe { calls(p) };
+    OperationResult {
+        value: u64::from(c.equal(a, b, false)),
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn to_boolean(p: Ptr, value: u64) -> usize {
+    // SAFETY: the active frame owns the boxed operand.
+    let c = unsafe { calls(p) };
+    usize::from(c.truthy(value))
+}
+
+unsafe extern "sysv64" fn type_of(p: Ptr, value: u64) -> u64 {
+    // SAFETY: the instance owns all eight canonical type strings.
+    let c = unsafe { calls(p) };
+    c.layout.words[c.layout.base + 0x88 / 8 + c.type_index(value)]
+}
+
+unsafe extern "sysv64" fn is_callable(p: Ptr, value: u64) -> usize {
+    // SAFETY: the active frame owns the boxed operand.
+    usize::from(unsafe { calls(p) }.callable(value))
+}
+
+unsafe extern "sysv64" fn require_callable(p: Ptr, value: u64) -> u64 {
+    // SAFETY: the active frame owns the boxed operand.
+    let c = unsafe { calls(p) };
+    if !c.callable(value) {
+        let error = if value == UNDEF {
+            if let Some(name) = c
+                .layout
+                .last_miss
+                .and_then(|key| c.layout.name(&c.image, key))
+            {
+                format!("Cannot call undefined in AOT. The last unresolved property was {name:?}.")
+            } else {
+                "Cannot call undefined in AOT.".into()
+            }
+        } else {
+            "The AOT callee is not a function.".into()
+        };
+        c.fail(error);
+    }
+    0
+}
+
+pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
+    slots[op::THROW_UNLESS_CALLABLE] = require_callable as *const ();
+    slots[op::TO_BOOLEAN] = to_boolean as *const ();
+    slots[op::TYPE_OF] = type_of as *const ();
+    slots[op::IS_CALLABLE] = is_callable as *const ();
+    slots[op::COMPARE_STRICT_EQ] = strict_eq as *const ();
+    slots[op::OBJECT_CREATE] = create as *const ();
+}

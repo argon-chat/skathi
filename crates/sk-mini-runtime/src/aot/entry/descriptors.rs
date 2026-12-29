@@ -1,0 +1,1156 @@
+use super::{
+    enumeration, numbers, objects, operations::calls, Calls, Header, NativeCell, OperationResult,
+    RuntimeTable, ENTRY_COUNT, UNDEF,
+};
+use crate::aot::{
+    abi::{js, method_kind, op, ty},
+    cell::Integrity,
+};
+use redjs::webapi::util::{enc_bool, NULL};
+
+pub(super) const WRITABLE: u8 = 1;
+const ENUMERABLE: u8 = 2;
+pub(super) const CONFIGURABLE: u8 = 4;
+const DEFAULT: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
+const FLAGS: [(&str, u8); 3] = [
+    ("writable", WRITABLE),
+    ("enumerable", ENUMERABLE),
+    ("configurable", CONFIGURABLE),
+];
+
+fn field_attributes(c: &Calls<'_>, base: u64, key: u32) -> Option<u8> {
+    let NativeCell::Object(o) = c.vm.native_cell(base)? else {
+        return None;
+    };
+    if Header::kind(o[0]) != ty::COMPILED_OBJECT {
+        return None;
+    }
+    let field = objects::fields(&c.image, objects::shape(o))
+        .ok()?
+        .chunks_exact(12)
+        .find(|f| f[4] & 0x40 == 0 && crate::aot::word(f, 0) & 0xff_ffff == key)?;
+    // The image stores ReadOnly, DontEnum and DontDelete in FieldData::flags bits 11..13.
+    Some(!(field[5] >> 3) & DEFAULT)
+}
+
+fn level(c: &Calls<'_>, base: u64) -> Integrity {
+    c.vm.native_cells
+        .integrity
+        .get(&base)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(super) fn extensible(c: &Calls<'_>, base: u64) -> bool {
+    numbers::is_object(c, base) && level(c, base) == Integrity::Extensible
+}
+
+pub(super) fn frozen(c: &Calls<'_>, base: u64) -> bool {
+    level(c, base) == Integrity::Frozen
+}
+
+fn attributes(c: &Calls<'_>, base: u64, key: u32) -> u8 {
+    if let Some((_, attrs)) = super::boxed::own(c, base, key) {
+        return attrs;
+    }
+    let registry = &c.vm.native_cells;
+    let attrs = if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
+        && let Some(i) = objects::index(c, key)
+    {
+        a.attributes(i).map_or(DEFAULT, |attrs| {
+            (u8::from(attrs.writable) * WRITABLE)
+                | (u8::from(attrs.enumerable) * ENUMERABLE)
+                | (u8::from(attrs.configurable) * CONFIGURABLE)
+        })
+    } else if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
+        && c.layout.name(&c.image, key).as_deref() == Some("length")
+    {
+        u8::from(a.length_writable()) * WRITABLE
+    } else {
+        registry
+            .descriptors
+            .get(&base)
+            .and_then(|d| d.get(&key))
+            .copied()
+            .or_else(|| field_attributes(c, base, key))
+            .unwrap_or(DEFAULT)
+    };
+    match level(c, base) {
+        Integrity::Frozen => attrs & ENUMERABLE,
+        Integrity::Sealed => attrs & !CONFIGURABLE,
+        _ => attrs,
+    }
+}
+
+pub(super) fn configurable(c: &Calls<'_>, base: u64, key: u32) -> bool {
+    attributes(c, base, key) & CONFIGURABLE != 0
+}
+
+pub(super) fn is_enumerable(c: &Calls<'_>, base: u64, key: u32) -> bool {
+    attributes(c, base, key) & ENUMERABLE != 0
+}
+
+pub(super) fn accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
+    if let Some(pair) =
+        c.vm.native_cells
+            .accessors
+            .get(&base)
+            .and_then(|a| a.get(&key))
+    {
+        return Some(*pair);
+    }
+    let value = objects::own(c, base, key).ok()??;
+    match c.vm.native_cell(value) {
+        Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::GETTER_SETTER => {
+            Some([o[1], o[2]].map(|v| if v == 0 { UNDEF } else { v }))
+        }
+        _ => None,
+    }
+}
+
+pub(super) enum Write {
+    Store,
+    Blocked,
+    Setter(u64),
+}
+
+pub(super) fn write_mode(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Write, String> {
+    let receiver = base;
+    let extensible = extensible(c, base);
+    let store = || {
+        if extensible {
+            Write::Store
+        } else {
+            Write::Blocked
+        }
+    };
+    for _ in 0..256 {
+        if objects::own(c, base, key)?.is_some() {
+            if let Some([_, setter]) = accessor(c, base, key) {
+                return Ok(if setter == UNDEF {
+                    Write::Blocked
+                } else {
+                    Write::Setter(setter)
+                });
+            }
+            return Ok(if attributes(c, base, key) & WRITABLE != 0 {
+                if base == receiver {
+                    Write::Store
+                } else {
+                    store()
+                }
+            } else {
+                Write::Blocked
+            });
+        }
+        let Some(&next) = c.vm.native_cells.prototypes.get(&base) else {
+            return Ok(store());
+        };
+        if next == NULL {
+            return Ok(store());
+        }
+        base = next;
+    }
+    Err("AOT prototype chain is cyclic or too long.".into())
+}
+
+pub(super) fn property_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
+    let value = numbers::primitive(c, value, "string")?;
+    let name = match c.vm.native_cell(value) {
+        Some(NativeCell::Symbol(o)) => return Ok(o[9] as u32),
+        Some(NativeCell::String(s)) => s
+            .try_text()
+            .ok_or("Unpaired surrogate in an AOT property name.")?,
+        _ => String::from_utf16_lossy(&c.primitive_units(value)?),
+    };
+    c.layout.intern(&c.image, &name)
+}
+
+#[derive(Default)]
+struct Description {
+    value: Option<u64>,
+    getter: Option<u64>,
+    setter: Option<u64>,
+    mask: u8,
+    attrs: u8,
+}
+
+impl Description {
+    fn flag(&mut self, bit: u8, value: bool) {
+        self.mask |= bit;
+        if value {
+            self.attrs |= bit;
+        }
+    }
+
+    fn define(self, c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
+        self.apply(c, base, key, false)
+    }
+
+    fn apply(self, c: &mut Calls<'_>, base: u64, key: u32, reflect: bool) -> Result<u64, String> {
+        let success = if reflect { enc_bool(true) } else { base };
+        let old = objects::own(c, base, key)?;
+        let previous = accessor(c, base, key);
+        let is_data = self.value.is_some() || self.mask & WRITABLE != 0;
+        let is_accessor = self.getter.is_some() || self.setter.is_some();
+        if is_data && is_accessor {
+            return Err("A property descriptor cannot contain both a value or writable flag and an accessor.".into());
+        }
+        let pair = if is_accessor || previous.is_some() && !is_data {
+            let [get, set] = previous.unwrap_or([UNDEF; 2]);
+            let pair = [self.getter.unwrap_or(get), self.setter.unwrap_or(set)];
+            if pair.iter().any(|&v| v != UNDEF && !c.callable(v)) {
+                return Err("A property getter or setter must be a function or undefined.".into());
+            }
+            Some(pair)
+        } else {
+            None
+        };
+        let before = if old.is_some() {
+            attributes(c, base, key)
+        } else {
+            0
+        };
+        let mut after = (before & !self.mask) | self.attrs;
+        if pair.is_some() {
+            after &= !WRITABLE;
+        }
+        let value = if pair.is_some() {
+            UNDEF
+        } else {
+            self.value
+                .or_else(|| old.filter(|_| previous.is_none()))
+                .unwrap_or(UNDEF)
+        };
+        if let Some(prev) = old {
+            if before & CONFIGURABLE == 0
+                && (previous != pair
+                    || (before ^ after) & (ENUMERABLE | CONFIGURABLE) != 0
+                    || pair.is_none()
+                        && before & WRITABLE == 0
+                        && (after & WRITABLE != 0 || !c.equal(prev, value, true)))
+            {
+                if reflect {
+                    return Ok(enc_bool(false));
+                }
+                let name = c
+                    .layout
+                    .name(&c.image, key)
+                    .unwrap_or_else(|| format!("Symbol({key})"));
+                let owner = match c.vm.native_cell(base) {
+                    _ if base == c.globals.object.bits => "globalThis",
+                    Some(NativeCell::Closure(_)) => "a function",
+                    Some(NativeCell::Method(..)) => "a native method",
+                    Some(NativeCell::Host(..)) => "a host object",
+                    _ => "an object",
+                };
+                let label = c
+                    .layout
+                    .lookup(&c.image, "name")
+                    .and_then(|k| objects::own(c, base, k).ok().flatten())
+                    .and_then(|v| match c.vm.native_cell(v) {
+                        Some(NativeCell::String(s)) => Some(format!(" {:?}", s.to_string_lossy())),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Cannot redefine non-configurable AOT property {name:?} on {owner}{label}."
+                ));
+            }
+            if before == after && previous == pair && (pair.is_some() || c.equal(prev, value, true))
+            {
+                return Ok(success);
+            }
+        } else if !extensible(c, base) {
+            if reflect {
+                return Ok(enc_bool(false));
+            }
+            return Err("Cannot add a property to a non-extensible object.".into());
+        }
+        if let Some(NativeCell::Array(array)) = c.vm.native_cell(base) {
+            if let Some(index) = objects::index(c, key) {
+                if pair.is_some() {
+                    return Err("Indexed array accessors are unsupported in mini.".into());
+                }
+                if index >= array.len() && !array.length_writable() {
+                    if reflect {
+                        return Ok(enc_bool(false));
+                    }
+                    return Err("Cannot extend an array with read-only length.".into());
+                }
+                let attrs = crate::aot::array::IndexAttributes {
+                    writable: after & WRITABLE != 0,
+                    configurable: after & CONFIGURABLE != 0,
+                    enumerable: after & ENUMERABLE != 0,
+                };
+                super::arrays::mutate(c, base, |a| a.define(index, value, attrs))?;
+                c.vm.native_store(base);
+                return Ok(success);
+            }
+            if c.layout.name(&c.image, key).as_deref() == Some("length") {
+                let ok = if self.value.is_some() {
+                    super::keyed::set_length(c, base, value)?
+                } else {
+                    true
+                };
+                if after & WRITABLE == 0
+                    && let Some(NativeCell::Array(a)) = c.vm.native_cell_mut(base)
+                {
+                    a.lock_length();
+                }
+                if !ok {
+                    if reflect {
+                        return Ok(enc_bool(false));
+                    }
+                    return Err("Cannot remove a non-configurable array index.".into());
+                }
+                return Ok(success);
+            }
+        }
+        match c.vm.native_cell_mut(base) {
+            Some(NativeCell::Object(o)) => {
+                if after != DEFAULT {
+                    if Header::kind(o[0]) == ty::COMPILED_OBJECT
+                        && c.layout.slot(o[0] as u32, key).is_some()
+                    {
+                        o[1] |= 1 << 27;
+                    }
+                    c.layout.guard_stores(o)?;
+                }
+            }
+            Some(
+                NativeCell::Closure(_)
+                | NativeCell::Collection(_)
+                | NativeCell::Boxed(_)
+                | NativeCell::Bound(_)
+                | NativeCell::Host(..)
+                | NativeCell::Method(..)
+                | NativeCell::Array(_),
+            ) => {}
+            _ => return Err("Unsupported AOT property descriptor target.".into()),
+        }
+        if pair.is_some() || after & WRITABLE == 0 {
+            super::arguments::detach(c, base, key, self.value);
+        }
+        objects::store(c, base, key, value)?;
+        if let Some(pair) = pair {
+            c.vm.native_cells
+                .accessors
+                .entry(base)
+                .or_default()
+                .insert(key, pair);
+            c.vm.native_store(base);
+        } else if let Some(accessors) = c.vm.native_cells.accessors.get_mut(&base) {
+            accessors.remove(&key);
+        }
+        if after != DEFAULT || field_attributes(c, base, key).is_some_and(|flags| flags != DEFAULT)
+        {
+            c.vm.native_cells
+                .descriptors
+                .entry(base)
+                .or_default()
+                .insert(key, after);
+        } else if let Some(d) = c.vm.native_cells.descriptors.get_mut(&base) {
+            d.remove(&key);
+        }
+        Ok(success)
+    }
+}
+
+pub(super) fn define_method(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    function: u64,
+    kind: u32,
+) -> Result<(), String> {
+    let descriptor = match kind {
+        method_kind::METHOD => Description {
+            value: Some(function),
+            mask: DEFAULT,
+            attrs: WRITABLE | CONFIGURABLE,
+            ..Default::default()
+        },
+        method_kind::GETTER | method_kind::SETTER => Description {
+            getter: (kind == method_kind::GETTER).then_some(function),
+            setter: (kind == method_kind::SETTER).then_some(function),
+            mask: ENUMERABLE | CONFIGURABLE,
+            attrs: CONFIGURABLE,
+            ..Default::default()
+        },
+        _ => return Err("Invalid AOT method kind.".into()),
+    };
+    descriptor.define(c, base, key).map(|_| ())
+}
+
+pub(super) fn define_field(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    value: u64,
+) -> Result<(), String> {
+    Description {
+        value: Some(value),
+        mask: DEFAULT,
+        attrs: DEFAULT,
+        ..Default::default()
+    }
+    .define(c, base, key)
+    .map(|_| ())
+}
+
+pub(super) fn reflect_define(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+    let &[base, property, desc, ..] = args else {
+        return Err("Reflect.defineProperty requires a target, a name and a descriptor.".into());
+    };
+    if !numbers::is_object(c, base) {
+        return Err("Reflect.defineProperty requires an object target.".into());
+    }
+    let key = property_key(c, property)?;
+    read_descriptor(c, desc)?.apply(c, base, key, true)
+}
+
+pub(super) fn define_property(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+    let &[base, property, desc, ..] = args else {
+        return Err("Object.defineProperty requires a target, a name and a descriptor.".into());
+    };
+    if !numbers::is_object(c, base) {
+        return Err("Object.defineProperty requires an object target.".into());
+    }
+    let key = property_key(c, property)?;
+    define_from_descriptor(c, base, key, desc)
+}
+
+pub(super) fn define_from_descriptor(
+    c: &mut Calls<'_>,
+    base: u64,
+    key: u32,
+    desc: u64,
+) -> Result<u64, String> {
+    read_descriptor(c, desc)?.define(c, base, key)
+}
+
+fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> {
+    if !numbers::is_object(c, desc) {
+        return Err("Expected a property descriptor object.".into());
+    }
+    let mut data = Description::default();
+    for (name, bit) in [
+        ("enumerable", ENUMERABLE),
+        ("configurable", CONFIGURABLE),
+        ("value", 0),
+        ("writable", WRITABLE),
+        ("get", 0),
+        ("set", 0),
+    ] {
+        let id = c.layout.intern(&c.image, name)?;
+        if let Some(value) = objects::get(c, desc, id)? {
+            match name {
+                "get" => data.getter = Some(value),
+                "set" => data.setter = Some(value),
+                "value" => data.value = Some(value),
+                _ => data.flag(bit, c.truthy(value)),
+            }
+        }
+    }
+    Ok(data)
+}
+
+pub(super) fn get_own_property_descriptor(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+    let &[base, property, ..] = args else {
+        return Err(
+            "Object.getOwnPropertyDescriptor requires a target and a property name.".into(),
+        );
+    };
+    let key = property_key(c, property)?;
+    if let Some(value) = objects::own(c, base, key)? {
+        return describe(c, base, key, value);
+    }
+    if let Some(NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+        && let Some(name) = c.layout.name(&c.image, key)
+        && let Some((value, attrs, pair)) = c.vm.host_descriptor(*handle, &name)
+    {
+        let value = c.bindings.wrap(c.vm, value)?;
+        let pair = match pair {
+            Some([get, set]) => Some([c.bindings.wrap(c.vm, get)?, c.bindings.wrap(c.vm, set)?]),
+            None => None,
+        };
+        return descriptor(c, value, attrs, pair);
+    }
+    Ok(UNDEF)
+}
+
+pub(super) fn describe(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Result<u64, String> {
+    let attrs = attributes(c, base, key);
+    let pair = accessor(c, base, key);
+    descriptor(c, value, attrs, pair)
+}
+
+fn descriptor(
+    c: &mut Calls<'_>,
+    value: u64,
+    attrs: u8,
+    pair: Option<[u64; 2]>,
+) -> Result<u64, String> {
+    let (mut keys, mut values) = if let Some([get, set]) = pair {
+        (
+            vec![
+                c.layout.intern(&c.image, "get")?,
+                c.layout.intern(&c.image, "set")?,
+            ],
+            vec![get, set],
+        )
+    } else {
+        (
+            vec![
+                c.layout.intern(&c.image, "value")?,
+                c.layout.intern(&c.image, "writable")?,
+            ],
+            vec![value, enc_bool(attrs & WRITABLE != 0)],
+        )
+    };
+    for &(name, bit) in &FLAGS[1..] {
+        keys.push(c.layout.intern(&c.image, name)?);
+        values.push(enc_bool(attrs & bit != 0));
+    }
+    let object = c.layout.object(None, keys, &values)?;
+    Ok(c.vm.alloc_native(NativeCell::Object(object))?.bits)
+}
+
+fn restrict(c: &mut Calls<'_>, base: u64, requested: Integrity) -> Result<(), String> {
+    if !numbers::is_object(c, base) || level(c, base) >= requested {
+        return Ok(());
+    }
+    if requested == Integrity::Frozen
+        && super::typed::view(c, base)
+            .and_then(|v| c.vm.items(v))
+            .is_some_and(|v| !v.is_empty())
+    {
+        restrict(c, base, Integrity::NonExtensible)?;
+        return Err("Cannot freeze a typed array with elements.".into());
+    }
+    match c.vm.native_cell_mut(base) {
+        Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::COMPILED_OBJECT => {
+            let record = objects::layout(&c.image, objects::shape(o))?;
+            c.layout.guard_stores(o)?;
+            // The compiled order word carries cumulative non-extensible, sealed and frozen bits.
+            const NON_EXTENSIBLE: u64 = 1 << 29;
+            const SEALED: u64 = 1 << 30;
+            const FROZEN: u64 = 1 << 31;
+            o[1] |= NON_EXTENSIBLE;
+            if requested >= Integrity::Sealed {
+                o[1] |= SEALED;
+            }
+            if requested == Integrity::Frozen {
+                o[1] |= FROZEN;
+            }
+            if record[2] & 1 != 0 {
+                o[1] &= !(1 << 55);
+            }
+        }
+        Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::FINAL_OBJECT => {
+            c.layout.guard_stores(o)?
+        }
+        Some(NativeCell::Array(a)) => a.restrict(requested),
+        _ => {}
+    }
+    if requested == Integrity::Frozen {
+        super::arguments::freeze(c, base);
+    }
+    c.vm.native_cells.integrity.insert(base, requested);
+    Ok(())
+}
+
+pub(super) fn freeze(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+    let base = args.first().copied().unwrap_or(UNDEF);
+    restrict(c, base, Integrity::Frozen)?;
+    Ok(base)
+}
+
+fn meets(c: &mut Calls<'_>, base: u64, required: Integrity) -> Result<bool, String> {
+    if !numbers::is_object(c, base) || level(c, base) >= required {
+        return Ok(true);
+    }
+    if extensible(c, base) {
+        return Ok(false);
+    }
+    if super::typed::view(c, base)
+        .and_then(|v| c.vm.items(v))
+        .is_some_and(|v| !v.is_empty())
+        && required == Integrity::Frozen
+    {
+        return Ok(false);
+    }
+    for property in enumeration::properties(c, base, true, true)? {
+        let key = if let Some(key) = property.key {
+            key
+        } else {
+            c.layout.intern(&c.image, &property.name)?
+        };
+        let attrs = attributes(c, base, key);
+        if attrs & CONFIGURABLE != 0
+            || required == Integrity::Frozen
+                && attrs & WRITABLE != 0
+                && accessor(c, base, key).is_none()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn integrity(c: &mut Calls<'_>, id: u32, base: u64) -> Result<u64, String> {
+    if matches!(
+        id,
+        js::REFLECT_IS_EXTENSIBLE | js::REFLECT_PREVENT_EXTENSIONS
+    ) && !numbers::is_object(c, base)
+    {
+        return Err("Reflect requires an object target.".into());
+    }
+    match id {
+        js::OBJECT_IS_EXTENSIBLE | js::REFLECT_IS_EXTENSIBLE => Ok(enc_bool(extensible(c, base))),
+        js::OBJECT_IS_SEALED => meets(c, base, Integrity::Sealed).map(enc_bool),
+        js::OBJECT_IS_FROZEN => meets(c, base, Integrity::Frozen).map(enc_bool),
+        js::OBJECT_FREEZE => freeze(c, &[base]),
+        js::OBJECT_SEAL => {
+            restrict(c, base, Integrity::Sealed)?;
+            Ok(base)
+        }
+        js::OBJECT_PREVENT_EXTENSIONS | js::REFLECT_PREVENT_EXTENSIONS => {
+            restrict(c, base, Integrity::NonExtensible)?;
+            Ok(if id == js::REFLECT_PREVENT_EXTENSIONS {
+                enc_bool(true)
+            } else {
+                base
+            })
+        }
+        _ => Err("Unknown object integrity operation.".into()),
+    }
+}
+
+type InstancePtr = *const *const RuntimeTable;
+
+unsafe extern "sysv64" fn define_bits(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+    value: u64,
+    setter: u64,
+    bits: u32,
+) -> u64 {
+    // SAFETY: the stub supplies PropertyDescriptorBits and rooted values.
+    let c = unsafe { calls(instance) };
+    let mut data = Description {
+        value: (bits & 1 != 0).then_some(value),
+        getter: (bits & 128 != 0).then_some(value),
+        setter: (bits & 256 != 0).then_some(setter),
+        ..Default::default()
+    };
+    for (index, (_, bit)) in FLAGS.into_iter().enumerate() {
+        let pair = bits >> (1 + 2 * index);
+        if pair & 1 != 0 {
+            data.flag(bit, pair & 2 != 0);
+        }
+    }
+    if let Err(e) = property_key(c, property).and_then(|key| data.define(c, base, key)) {
+        c.fail(e);
+    }
+    0
+}
+
+unsafe extern "sysv64" fn object_define(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+    descriptor: u64,
+) -> OperationResult {
+    // SAFETY: the executing image keeps the receiver and descriptor alive.
+    let c = unsafe { calls(instance) };
+    let value = define_property(c, &[base, property, descriptor]).unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+fn set_name(c: &mut Calls<'_>, function: u64, name: u64, kind: u32) -> Result<(), String> {
+    let prefix = match kind {
+        method_kind::METHOD => "",
+        method_kind::GETTER => "get ",
+        method_kind::SETTER => "set ",
+        _ => return Err("Invalid computed method kind.".into()),
+    };
+    let mut units: Vec<_> = prefix.encode_utf16().collect();
+    if let Some(NativeCell::Symbol(words)) = c.vm.native_cell(name) {
+        if words[2] != 0 {
+            units.push(u16::from(b'['));
+            units.extend(c.primitive_units(words[2])?);
+            units.push(u16::from(b']'));
+        }
+    } else {
+        units.extend(c.primitive_units(name)?);
+    }
+    let value = super::strings::emit(c, units)?;
+    let key = c.layout.intern(&c.image, "name")?;
+    Description {
+        value: Some(value),
+        mask: DEFAULT,
+        attrs: CONFIGURABLE,
+        ..Default::default()
+    }
+    .define(c, function, key)
+    .map(|_| ())
+}
+
+unsafe extern "sysv64" fn set_function_name(
+    p: InstancePtr,
+    function: u64,
+    name: u64,
+    kind: u32,
+) -> u64 {
+    // SAFETY: the compiler has already converted the name to a string or symbol.
+    let c = unsafe { calls(p) };
+    if let Err(e) = set_name(c, function, name, kind) {
+        c.fail(e);
+    }
+    0
+}
+
+fn add_accessor(
+    c: &mut Calls<'_>,
+    base: u64,
+    property: u64,
+    function: u64,
+    getter: bool,
+    enumerable: bool,
+) -> Result<(), String> {
+    let key = property_key(c, property)?;
+    Description {
+        getter: getter.then_some(function),
+        setter: (!getter).then_some(function),
+        mask: ENUMERABLE | CONFIGURABLE,
+        attrs: CONFIGURABLE | (u8::from(enumerable) * ENUMERABLE),
+        ..Default::default()
+    }
+    .define(c, base, key)
+    .map(|_| ())
+}
+
+unsafe extern "sysv64" fn define_accessors(
+    p: InstancePtr,
+    base: u64,
+    count: u32,
+    getters: u32,
+    enumerable: u32,
+    pairs: *const [u64; 2],
+) -> u64 {
+    // SAFETY: the image spills one DefinedAccessor (key and function) per mask bit.
+    let c = unsafe { calls(p) };
+    if count > u32::BITS || (count != 0 && (pairs.is_null() || !pairs.is_aligned())) {
+        c.fail("Invalid AOT accessor list.".into());
+        return 0;
+    }
+    for i in 0..count {
+        // SAFETY: the checked count bounds this pair in the active spill range.
+        let [property, function] = unsafe { *pairs.add(i as usize) };
+        if let Err(e) = add_accessor(
+            c,
+            base,
+            property,
+            function,
+            getters & (1 << i) != 0,
+            enumerable & (1 << i) != 0,
+        ) {
+            c.fail(e);
+            break;
+        }
+    }
+    0
+}
+
+unsafe extern "sysv64" fn define_accessor(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+    function: u64,
+    flags: u32,
+) -> u64 {
+    // SAFETY: this operation receives a property name and a rooted image function.
+    let c = unsafe { calls(instance) };
+    if let Err(e) = add_accessor(c, base, property, function, flags & 1 != 0, flags & 2 != 0) {
+        c.fail(e);
+    }
+    0
+}
+
+unsafe extern "sysv64" fn get_descriptor(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+) -> OperationResult {
+    // SAFETY: all arguments belong to the current VM.
+    let c = unsafe { calls(instance) };
+    let value = get_own_property_descriptor(c, &[base, property]).unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn enumerable(
+    instance: InstancePtr,
+    base: u64,
+    property: u64,
+) -> OperationResult {
+    // SAFETY: the stub supplies a rooted receiver and property name.
+    let c = unsafe { calls(instance) };
+    let value = property_key(c, property)
+        .and_then(|key| {
+            Ok(u64::from(
+                objects::own(c, base, key)?.is_some() && attributes(c, base, key) & ENUMERABLE != 0,
+            ))
+        })
+        .unwrap_or_else(|e| c.fail(e));
+    OperationResult {
+        value,
+        exception: 0,
+    }
+}
+
+unsafe extern "sysv64" fn getter_setter(
+    instance: *const *const RuntimeTable,
+    getter: u64,
+    setter: u64,
+) -> u64 {
+    // SAFETY: the stub holds both accessors live while their shared cell is allocated.
+    let c = unsafe { calls(instance) };
+    let mut words = crate::aot::cell::Words::new(3);
+    words[0] = Header::getter_setter().bits();
+    words[1] = getter;
+    words[2] = setter;
+    c.vm.alloc_native(NativeCell::Object(words))
+        .map(|v| v.bits)
+        .unwrap_or_else(|e| c.fail(e))
+}
+
+pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
+    slots[op::NEW_GETTER_SETTER] = getter_setter as *const ();
+    slots[op::DEFINE_OWN_PROPERTY] = define_bits as *const ();
+    slots[op::DEFINE_ACCESSOR] = define_accessor as *const ();
+    slots[op::DEFINE_ACCESSORS] = define_accessors as *const ();
+    slots[op::SET_FUNCTION_NAME] = set_function_name as *const ();
+    slots[op::PROPERTY_IS_ENUMERABLE] = enumerable as *const ();
+    slots[op::GET_OWN_PROPERTY_DESCRIPTOR] = get_descriptor as *const ();
+    slots[op::OBJECT_DEFINE_PROPERTY] = object_define as *const ();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{tests::fixture, Value};
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn accessor_masks_pair_properties_and_compute_function_names() {
+        fixture("() { return function access() { return 12; }; }", |m, f| {
+            // SAFETY: this fixture returns a closure owned by the active image.
+            let function = unsafe { m.call(f, &[]) }.unwrap();
+            let object = m.object(&[]).unwrap();
+            let key = m.string("amount").unwrap();
+            let pairs = [[key.bits, function.bits]; 2];
+            // SAFETY: m stays pinned through this synchronous sequence of callbacks.
+            unsafe { m.context() };
+            super::super::callbacks::with_frame(&mut m.vm, |c| {
+                let id = property_key(c, key.bits)?;
+                // SAFETY: pairs holds two rooted key/function pairs for the duration of both operations.
+                unsafe {
+                    c.run_native(|p| {
+                        set_function_name(p.cast(), function.bits, key.bits, method_kind::GETTER)
+                    })?;
+                    c.run_native(|p| {
+                        define_accessors(p.cast(), object.bits, 2, 1, 3, pairs.as_ptr())
+                    })?;
+                }
+                assert_eq!(accessor(c, object.bits, id), Some([function.bits; 2]));
+                assert!(is_enumerable(c, object.bits, id));
+                let name = c.layout.intern(&c.image, "name")?;
+                let value = objects::get(c, function.bits, name)?.unwrap();
+                assert_eq!(
+                    String::from_utf16(&c.primitive_units(value)?).unwrap(),
+                    "get amount"
+                );
+                assert!(!is_enumerable(c, function.bits, name));
+                Ok(())
+            })
+            .unwrap()
+        });
+    }
+
+    fn assert_text(source: &str, want: &str) {
+        fixture(source, |m, f| {
+            // SAFETY: the fixture is a closed zero-argument function returning text.
+            let value = unsafe { m.call(f, &[]) }.unwrap_or_else(|e| panic!("{source}: {e}"));
+            assert_eq!(m.text(&value).unwrap(), want, "{source}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn native_integrity_tracks_properties_after_prevent_extensions() {
+        assert_text(
+            r#"() {
+            const o={x:1};
+            const prevented=Reflect.preventExtensions(o);
+            return [prevented,Reflect.isExtensible(o),Object.isExtensible(o),Object.isSealed(o),
+                Reflect.set(o,"x",7),o.x,Reflect.set(o,"y",8), Reflect.defineProperty(o,"y",{value:2}),
+                Reflect.deleteProperty(o,"x"),Object.isSealed(o),Object.isFrozen(o)].join();
+        }"#,
+            "true,false,false,false,true,7,false,false,true,true,true",
+        );
+        assert_text(
+            r#"() {
+            const o={x:1};
+            Object.seal(o);
+            o.x=4;
+            const desc=Object.getOwnPropertyDescriptor(o,"x");
+            return [Object.isSealed(o),Object.isFrozen(o),o.x,desc?.configurable,desc?.writable,
+                Reflect.deleteProperty(o,"x"),Reflect.defineProperty(o,"x",{configurable:true}),
+                Reflect.defineProperty(o,"x",{writable:false}),Object.isFrozen(o),
+                Reflect.set(o,"x",5),Reflect.defineProperty(o,"x",{value:4}),o.x].join();
+        }"#,
+            "true,false,4,false,true,false,false,true,true,false,true,4",
+        );
+        assert_text(
+            r#"() {
+            const o={};
+            const key=Symbol("held");
+            Reflect.defineProperty(o,key,{value:0,writable:true});
+            Object.preventExtensions(o);
+            return [Object.isSealed(o),Object.isFrozen(o),Reflect.set(o,key,3),Reflect.get(o,key),
+                Reflect.defineProperty(o,key,{writable:false}),Object.isFrozen(o)].join();
+        }"#,
+            "true,false,true,3,true,true",
+        );
+        assert_text(
+            r#"() {
+            const o={}; let called=0;
+            const descriptor:PropertyDescriptor=Object.create(null);
+            descriptor.set=(v:number)=>{called=v;};
+            Reflect.defineProperty(o,"x",descriptor);
+            Object.freeze(o);
+            return [Reflect.set(o,"x",8),called,Object.isSealed(42),Object.isFrozen(null),Object.isExtensible("abc")].join();
+        }"#,
+            "true,8,true,true,false",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn native_integrity_respects_array_holes_length_and_elements() {
+        assert_text(
+            r#"() {
+            const a=[1,2];
+            Object.seal(a);
+            return [Reflect.set(a,0,9), Reflect.set(a,2,7),Reflect.deleteProperty(a,1),
+                Reflect.set(a,"length",0),a.length,a[0],Object.isSealed(a),Object.isFrozen(a),
+                Reflect.set(Object.freeze(a),0,1),Object.getOwnPropertyDescriptor(a,"length")?.writable].join();
+        }"#,
+            "true,false,false,false,2,9,true,false,false,false",
+        );
+        assert_text(
+            r#"() {
+            const a=[1,2,3];
+            Object.preventExtensions(a);
+            return [Reflect.deleteProperty(a,1),Reflect.set(a,1,7),Reflect.set(a,"length",4),a.length,
+                Reflect.set(a,3,7),Reflect.set(a,2,4),a[2],Object.isSealed(a)].join();
+        }"#,
+            "true,false,true,4,false,true,4,false",
+        );
+        assert_text(
+            r#"() {
+            const a=[1,2];
+            const ok=Reflect.defineProperty(a,0,{value:4,enumerable:false,writable:false,configurable:false});
+            Reflect.defineProperty(a,"length",{writable:false});
+            return [ok,a[0],Object.keys(a).join(),Reflect.set(a,0,9),Reflect.deleteProperty(a,0),Reflect.set(a,2,3),Reflect.set(a,"length",1)].join("/");
+        }"#,
+            "true/4/1/false/false/false/false",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn window_getter_reads_live_stack_after_collection() {
+        let source = "(o:{fullscreenElement?:unknown},stack:unknown[]|null) {
+            if(stack!==null) Object.defineProperty(o,'fullscreenElement',{
+                get:()=>stack[stack.length-1]??null,configurable:true,enumerable:true
+            });
+            return o.fullscreenElement;
+        }";
+        fixture(source, |m, f| {
+            let object = m.object(&[]).unwrap();
+            let top = m.string("top").unwrap();
+            let stack = m.array(&[Value::NULL, top]).unwrap();
+            let ptr = stack.bits;
+            // SAFETY: this entry installs a getter closure capturing a boxed array.
+            let read = unsafe { m.call(f, &[object.clone(), stack]) }.unwrap();
+            assert_eq!(m.text(&read).unwrap(), "top");
+            drop(read);
+            m.collect(true);
+            let Some(NativeCell::Array(a)) = m.vm.native_cell_mut(ptr) else {
+                panic!()
+            };
+            a.set_len(1).unwrap();
+            // SAFETY: the getter now observes the shortened array retained through the descriptor.
+            let read = unsafe { m.call(f, &[object, Value::NULL]) }.unwrap();
+            assert!(read.is_null());
+            m.collect(true);
+            assert!(m.vm.native_cell(ptr).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn reflection_and_presence_skip_getters_while_values_runs_them() {
+        let source = "(o:object,key:string,value:unknown) {
+            let called=false;
+            const read=()=>{called=true;return value;};
+            Object.defineProperty(o,key,{get:read,enumerable:true,configurable:true});
+            const desc=Object.getOwnPropertyDescriptor(o,key);
+            if (desc?.get!==read || desc?.set!==undefined || !(key in o)) return null;
+            if (Object.keys(o).length!==1 || called) return null;
+            return Object.values(o)[0];
+        }";
+        fixture(source, |m, f| {
+            let obj = m.object(&[]).unwrap();
+            let name = m.string("computed").unwrap();
+            let value = m.string("getter ran").unwrap();
+            // SAFETY: this entry reads a rooted closure with two boxed captures.
+            let result = unsafe { m.call(f, &[obj, name, value]) }.unwrap();
+            assert_eq!(m.text(&result).unwrap(), "getter ran");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn accessor_redefinition_obeys_configurable_and_releases_captures() {
+        let source = "(o:object,name:string,v:unknown,install:boolean) {
+            if (install) Object.defineProperty(o,name,{get:()=>v,configurable:true});
+            else Object.defineProperty(o,name,{value:v,configurable:false});
+            return o[name];
+        }";
+        fixture(source, |m, f| {
+            let obj = m.object(&[]).unwrap();
+            let key = m.string("computed").unwrap();
+            let value = m.string("getter").unwrap();
+            let child = value.bits;
+            let mut args = [obj, key, value, Value::boolean(true)];
+            // SAFETY: the installed getter takes no arguments and returns a boxed capture.
+            assert_eq!(unsafe { m.call(f, &args) }.unwrap().bits, child);
+            args[2] = Value::NULL;
+            args[3] = Value::boolean(false);
+            // SAFETY: this branch replaces the configurable getter with a fixed value.
+            assert!(unsafe { m.call(f, &args) }.unwrap().is_null());
+            m.collect(true);
+            assert!(m.vm.native_cell(child).is_none());
+            args[3] = Value::boolean(true);
+            // SAFETY: the rejected descriptor leaves the entry through the error guard.
+            let error = unsafe { m.call(f, &args) }.unwrap_err();
+            assert!(error.contains("non-configurable"), "{error}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn getter_and_setter_use_the_original_receiver() {
+        let source = "(o:Record<string,unknown>,key:string,v:unknown) {
+            Object.defineProperty(o,key,{
+                get:function(){return this.value;}, set:function(x:unknown){this.value=x;},
+                configurable:true
+            });
+            o[key]=v; return o[key];
+        }";
+        fixture(source, |m, f| {
+            let object = m.object(&[("value", Value::NULL)]).unwrap();
+            let key = m.string("throughAccessor").unwrap();
+            let value = m.string("assigned").unwrap();
+            // SAFETY: the property calls the image's getter and setter on a rooted receiver.
+            let result = unsafe { m.call(f, &[object, key, value]) }.unwrap();
+            assert_eq!(m.text(&result).unwrap(), "assigned");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn readonly_dynamic_global_retains_value_and_rejects_redefinition() {
+        let source = "(name:string,value:unknown) {
+            Object.defineProperty(globalThis,name,{value,writable:false,enumerable:true,configurable:false});
+            return Object.getOwnPropertyDescriptor(globalThis,name);
+        }";
+        fixture(source, |m, f| {
+            let key = m.string("dynamicKey").unwrap();
+            let input = m.string("first").unwrap();
+            let ptr = input.bits;
+            // SAFETY: this entry uses a named data descriptor and strings belonging to this VM.
+            let desc = unsafe { m.call(f, &[key.clone(), input]) }.unwrap();
+            m.collect(true);
+            let Some(NativeCell::Object(o)) = m.vm.native_cell(desc.bits) else {
+                panic!()
+            };
+            assert_eq!(o[2], ptr);
+            assert_eq!(o[3..], [enc_bool(false), enc_bool(true), enc_bool(false)]);
+            let same = m.string("first").unwrap();
+            // SAFETY: SameValue compares distinct string cells with equal contents.
+            unsafe { m.call(f, &[key.clone(), same]) }.unwrap();
+            // SAFETY: the VM rejects this incompatible data descriptor via the entry guard.
+            let error = unsafe { m.call(f, &[key, Value::NULL]) }.unwrap_err();
+            assert!(error.contains("non-configurable"), "{error}");
+            let id = m.layout.key(&m.image, "dynamicKey").unwrap();
+            assert_eq!(m.globals.get(id), Some(ptr));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn freeze_invalidates_inline_store_cache_and_keeps_reads() {
+        let source = "(o:{x:unknown}, v:unknown, op:number) {
+            if (op===1) return Object.isFrozen(Object.freeze(o));
+            if (op===2) return o.x;
+            o.x=v; return o.x;
+        }";
+        fixture(source, |m, f| {
+            let object = m.object(&[("x", Value::NULL)]).unwrap();
+            let ptr = object.bits;
+            let mut run = |op: f64, value: f64| {
+                // SAFETY: all stores use the same structure-checked property site and the
+                // only builtins are Object.freeze and Object.isFrozen.
+                unsafe {
+                    m.call(
+                        f,
+                        &[object.clone(), Value::number(value), Value::number(op)],
+                    )
+                }
+            };
+            for _ in 0..8 {
+                assert_eq!(run(0., 1.).unwrap().as_number(), Some(1.));
+            }
+            assert_eq!(run(1., 0.).unwrap().as_bool(), Some(true));
+            let error = run(0., 2.).unwrap_err();
+            assert!(error.contains("read-only"), "{error}");
+            assert_eq!(run(2., 0.).unwrap().as_number(), Some(1.));
+            drop(object);
+            m.collect(true);
+            assert!(!m.vm.native_cells.integrity.contains_key(&ptr));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn freeze_marks_compiled_record_and_blocks_direct_stores() {
+        let source = "(x:unknown,y:unknown){ const o={x}; Object.freeze(o); o.x=y; return o.x; }";
+        fixture(source, |m, f| {
+            // SAFETY: the direct store tests the integrity word before accessing the boxed field.
+            let error = unsafe { m.call(f, &[Value::NULL, Value::UNDEFINED]) }.unwrap_err();
+            assert!(error.contains("read-only"), "{error}");
+        });
+    }
+}

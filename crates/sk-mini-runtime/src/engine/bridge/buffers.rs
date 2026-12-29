@@ -1,0 +1,1217 @@
+#![allow(unsafe_op_in_unsafe_fn, non_snake_case)]
+use super::{dec, enc, live, vm, Finalizers, G};
+use crate::engine::{boolean, idx, num, Cell, Vm, U, V};
+use redjs::{
+    capi::{self, JSTypedArrayBytesDeallocator, JSValueRef},
+    glue::{brand, RjsAbInfo, RjsBrandInfo, RjsHeldBytes, RjsTaInfo, BAD_ARG, OK},
+};
+use std::{
+    cell::{Cell as Flag, UnsafeCell},
+    collections::HashMap,
+    ptr::{self, null_mut},
+    rc::Rc,
+};
+
+const MAX_ELEMENTS: usize = 1_000_000;
+const MAX_BYTES: usize = MAX_ELEMENTS * 8;
+const DATA_VIEW: u32 = 12;
+const FLOAT16: u32 = 13;
+const TYPES: [&str; 10] = [
+    "",
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float32Array",
+    "Float64Array",
+];
+
+fn kind(name: &str) -> Option<u32> {
+    if name == "Float16Array" {
+        return Some(FLOAT16);
+    }
+    TYPES
+        .iter()
+        .position(|&s| s == name)
+        .filter(|&i| i != 0)
+        .map(|i| i as u32)
+}
+fn type_name(k: u32) -> &'static str {
+    if k == FLOAT16 {
+        "Float16Array"
+    } else {
+        TYPES[k as usize]
+    }
+}
+fn from_capi(id: u32) -> Option<u32> {
+    (1..TYPES.len() as u32).find(|&k| capi::ta_kind_to_capi(k) == id)
+}
+fn width(k: u32) -> usize {
+    match k {
+        0..=3 | DATA_VIEW => 1,
+        4 | 5 | FLOAT16 => 2,
+        6..=8 => 4,
+        9 => 8,
+        _ => unreachable!(),
+    }
+}
+
+fn encode(k: u32, x: f64) -> u64 {
+    match k {
+        FLOAT16 => half::f16::from_f64(x).to_bits() as u64,
+        9 => x.to_bits(),
+        8 => (x as f32).to_bits() as u64,
+        3 => x.clamp(0., 255.).round_ties_even() as u64,
+        _ => (x.trunc() % 4294967296.) as i64 as u64,
+    }
+}
+fn decode(k: u32, x: u64) -> V {
+    num(match k {
+        FLOAT16 => half::f16::from_bits(x as u16).to_f64(),
+        1 => x as i8 as f64,
+        2 | 3 => x as u8 as f64,
+        4 => x as i16 as f64,
+        5 => x as u16 as f64,
+        6 => x as i32 as f64,
+        7 => x as u32 as f64,
+        8 => f32::from_bits(x as u32) as f64,
+        9 => f64::from_bits(x),
+        _ => unreachable!(),
+    })
+}
+
+enum Storage {
+    Local(Box<[UnsafeCell<u64>]>),
+    External {
+        ptr: G,
+        release: JSTypedArrayBytesDeallocator,
+        context: G,
+    },
+}
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Storage::External {
+            ptr,
+            release: Some(f),
+            context,
+        } = *self
+        {
+            // SAFETY: the owner gave up this allocation when it created the buffer.
+            unsafe { f(ptr, context) }
+        }
+    }
+}
+
+pub(super) struct Bytes {
+    storage: Storage,
+    n: usize,
+    max: Option<usize>,
+    lease: bool,
+    dirty: Flag<bool>,
+}
+impl Bytes {
+    fn new(n: usize) -> Option<Self> {
+        if n > MAX_BYTES {
+            return None;
+        }
+        let mut words = Vec::new();
+        let size = n.div_ceil(8).max(1);
+        words.try_reserve_exact(size).ok()?;
+        words.resize_with(size, || UnsafeCell::new(0));
+        Some(Self {
+            storage: Storage::Local(words.into_boxed_slice()),
+            n,
+            max: None,
+            lease: false,
+            dirty: Flag::new(false),
+        })
+    }
+    fn with_limit(n: usize, max: Option<usize>) -> Result<Self, String> {
+        let capacity = max.unwrap_or(n);
+        if n > capacity {
+            return Err("ArrayBuffer length exceeds maxByteLength.".into());
+        }
+        let mut bytes = Self::new(capacity).ok_or("ArrayBuffer exceeds the mini memory limit.")?;
+        bytes.n = n;
+        bytes.max = max;
+        Ok(bytes)
+    }
+    unsafe fn external(
+        ptr: G,
+        n: usize,
+        release: JSTypedArrayBytesDeallocator,
+        context: G,
+        lease: bool,
+    ) -> Option<Self> {
+        let storage = Storage::External {
+            ptr,
+            release,
+            context,
+        };
+        if ptr.is_null() || n > u32::MAX as usize {
+            return None;
+        }
+        Some(Self {
+            storage,
+            n,
+            max: None,
+            lease,
+            dirty: Flag::new(false),
+        })
+    }
+    fn ptr(&self) -> *mut u8 {
+        match &self.storage {
+            Storage::Local(words) => words.as_ptr().cast_mut().cast(),
+            Storage::External { ptr, .. } => ptr.cast(),
+        }
+    }
+    fn read_word(&self, k: u32, offset: usize) -> u64 {
+        let mut word = 0u64;
+        assert!(offset + width(k) <= self.n);
+        // SAFETY: views stay in bounds and the single VM thread serializes JS and native accesses.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                self.ptr().add(offset),
+                (&mut word as *mut u64).cast(),
+                width(k),
+            );
+        }
+        word
+    }
+    fn read(&self, k: u32, offset: usize) -> V {
+        decode(k, self.read_word(k, offset))
+    }
+    fn write(&self, k: u32, offset: usize, word: u64) {
+        assert!(offset + width(k) <= self.n);
+        // SAFETY: view bounds were checked. Local storage is interior mutable, external storage is borrowed exclusively.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                (&word as *const u64).cast(),
+                self.ptr().add(offset),
+                width(k),
+            );
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct View {
+    ab: V,
+    offset: usize,
+    len: usize,
+    k: u32,
+    // Resizable buffers can bring a temporarily out-of-bounds view back into range.
+    requested: Option<(usize, Option<usize>)>,
+}
+
+impl View {
+    fn bounds(&self, n: usize) -> Option<(usize, usize)> {
+        let Some((offset, length)) = self.requested else {
+            return Some((self.offset, self.len));
+        };
+        let available = n.checked_sub(offset)? / width(self.k);
+        let length = length.unwrap_or(available);
+        (length <= available).then_some((offset, length))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Buffers {
+    buffers: HashMap<V, Option<Rc<Bytes>>>,
+    views: HashMap<V, View>,
+    pinned: HashMap<V, Rc<Bytes>>,
+}
+impl Buffers {
+    pub(crate) fn owner_bytes(&self, v: V) -> usize {
+        self.bytes(v).map_or(0, |b| b.max.unwrap_or(b.n))
+    }
+    pub(crate) fn byte_usage(&self) -> u64 {
+        self.buffers
+            .values()
+            .flatten()
+            .map(|b| b.max.unwrap_or(b.n) as u64)
+            .sum()
+    }
+    pub(crate) fn trace(&self, v: V, roots: &mut Vec<V>) {
+        if let Some(view) = self.views.get(&v) {
+            roots.push(view.ab)
+        }
+    }
+    pub(super) fn sweep(&mut self, marked: &[bool], pending: &mut Finalizers) {
+        self.pinned.retain(|&v, _| live(v, marked));
+        self.views.retain(|&v, _| live(v, marked));
+        for (_, bytes) in self.buffers.extract_if(|&v, _| !live(v, marked)) {
+            if let Some(b) = bytes
+                && matches!(b.storage, Storage::External { .. })
+            {
+                pending.buffers.push(b);
+            }
+        }
+    }
+    fn bytes(&self, ab: V) -> Option<&Rc<Bytes>> {
+        self.buffers.get(&ab)?.as_ref()
+    }
+}
+
+impl Vm {
+    pub(crate) fn aot_array_buffer(&mut self, n: usize, max: Option<usize>) -> Result<V, String> {
+        self.attach_buffer(Bytes::with_limit(n, max)?)
+            .ok_or_else(|| "Unable to allocate ArrayBuffer.".into())
+    }
+
+    pub(crate) fn aot_buffer_method(
+        &mut self,
+        method: &str,
+        receiver: V,
+        args: &[V],
+    ) -> Result<V, String> {
+        if matches!(method, "seq.slice" | "seq.reverse")
+            && let Some(b) = self.bridge.buffers.pinned.get(&receiver)
+        {
+            b.dirty.set(true);
+            self.sync_buffers();
+        }
+        let value = self
+            .buffer_builtin(method, receiver, args)
+            .ok_or("Invalid buffer method or receiver.")?;
+        if self.failed() {
+            let error = self.take_exception();
+            return Err(self.text(error));
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn aot_buffer_length(&self, ab: V) -> Result<usize, String> {
+        self.bridge
+            .buffers
+            .bytes(ab)
+            .map(|b| b.n)
+            .ok_or_else(|| "Expected an attached ArrayBuffer.".into())
+    }
+
+    pub(crate) fn aot_change_buffer(
+        &mut self,
+        ab: V,
+        n: usize,
+        transfer: bool,
+        fixed: bool,
+    ) -> Result<(V, Vec<V>), String> {
+        let bufs = &self.bridge.buffers;
+        let b = bufs.bytes(ab).ok_or("Expected an attached ArrayBuffer.")?;
+        let mut affected = vec![ab];
+        for (&v, view) in &bufs.views {
+            if view.ab == ab {
+                if !transfer
+                    && view.k != DATA_VIEW
+                    && view.bounds(n).is_some_and(|(_, len)| len > MAX_ELEMENTS)
+                {
+                    return Err("Resized typed array exceeds the mini element limit.".into());
+                }
+                affected.push(v);
+            }
+        }
+        let pins = affected
+            .iter()
+            .filter(|v| bufs.pinned.contains_key(v))
+            .count();
+        if b.lease || !matches!(b.storage, Storage::Local(_)) || Rc::strong_count(b) != 1 + pins {
+            return Err("Cannot change a buffer owned or borrowed by the host.".into());
+        }
+        if transfer {
+            let new = Bytes::with_limit(n, if fixed { None } else { b.max })?;
+            // SAFETY: the two allocations are separate and have at least the copied length.
+            unsafe { ptr::copy_nonoverlapping(b.ptr(), new.ptr(), b.n.min(n)) }
+            let result = self
+                .attach_buffer(new)
+                .ok_or("Unable to transfer ArrayBuffer.")?;
+            for v in &affected {
+                self.bridge.buffers.pinned.remove(v);
+            }
+            self.remove_buffer(ab, false, true)
+                .ok_or("Unable to detach ArrayBuffer.")?;
+            return Ok((result, affected));
+        }
+        if n > b.max.ok_or("Cannot resize a fixed-length ArrayBuffer.")? {
+            return Err("ArrayBuffer length exceeds maxByteLength.".into());
+        }
+        let bufs = &mut self.bridge.buffers;
+        for v in &affected {
+            bufs.pinned.remove(v);
+        }
+        let b = bufs
+            .buffers
+            .get_mut(&ab)
+            .and_then(Option::as_mut)
+            .and_then(Rc::get_mut)
+            .ok_or("Unable to resize a borrowed ArrayBuffer.")?;
+        if n < b.n {
+            // SAFETY: the entire reserved capacity remains allocated across resizes.
+            unsafe { ptr::write_bytes(b.ptr().add(n), 0, b.n - n) }
+        }
+        b.n = n;
+        b.dirty.set(true);
+        for v in &affected[1..] {
+            let view = bufs.views.get_mut(v).unwrap();
+            (view.offset, view.len) = view.bounds(n).unwrap_or_default();
+            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(*v).unwrap()] {
+                xs.resize(view.len, num(0.));
+            }
+        }
+        self.sync_buffers();
+        Ok((U, affected))
+    }
+
+    pub(crate) fn aot_data_word(
+        &mut self,
+        receiver: V,
+        offset: usize,
+        little: bool,
+        value: Option<u64>,
+    ) -> Result<u64, String> {
+        let &view = self
+            .bridge
+            .buffers
+            .views
+            .get(&receiver)
+            .filter(|v| v.k == DATA_VIEW)
+            .ok_or("Expected a DataView.")?;
+        let bytes = self
+            .bridge
+            .buffers
+            .bytes(view.ab)
+            .ok_or("Detached DataView.")?;
+        if offset.checked_add(8).is_none_or(|end| end > view.len) {
+            return Err("DataView offset out of range.".into());
+        }
+        let start = view.offset + offset;
+        let order = |word: u64| if little { word } else { word.swap_bytes() };
+        if let Some(word) = value {
+            self.write_backing(receiver, view.ab, 9, start, order(word));
+            Ok(0)
+        } else {
+            Ok(order(bytes.read_word(9, start)))
+        }
+    }
+
+    pub(crate) fn pin_aot_typed(&mut self, v: V) -> Result<Option<RjsHeldBytes>, String> {
+        if !matches!(self.cell(v), Some(Cell::Typed(..)))
+            && !self.is_data_view(v)
+            && !self.is_buffer(v)
+        {
+            return Ok(None);
+        }
+        let ab = self
+            .buffer_owner(v)
+            .ok_or("Unsupported AOT typed array view.")?;
+        if let Some(b) = self.bridge.buffers.bytes(ab).cloned() {
+            // Host detachment must not invalidate raw pointers published to native code.
+            self.bridge.buffers.pinned.insert(v, b);
+        }
+        Ok(self.expose(v, false))
+    }
+
+    pub(crate) fn aot_view_bytes(&self, v: V) -> Option<&[u8]> {
+        let buffers = &self.bridge.buffers;
+        let view = buffers.views.get(&v);
+        let bytes = buffers.bytes(view.map_or(v, |t| t.ab))?;
+        let (offset, len) = if let Some(view) = view {
+            let (offset, count) = view.bounds(bytes.n)?;
+            (offset, count.checked_mul(width(view.k))?)
+        } else {
+            (0, bytes.n)
+        };
+        if offset.checked_add(len)? > bytes.n {
+            return None;
+        }
+        // SAFETY: the owner retains the checked range while the AOT mutator is stopped.
+        Some(unsafe { std::slice::from_raw_parts(bytes.ptr().add(offset), len) })
+    }
+
+    pub(crate) fn aot_view_kind(&self, v: V) -> Option<u32> {
+        let view = self.bridge.buffers.views.get(&v)?;
+        let b = self.bridge.buffers.bytes(view.ab)?;
+        view.bounds(b.n)?;
+        Some(view.k)
+    }
+
+    pub(crate) fn aot_view_mode(&self, v: V) -> u64 {
+        let view = self.bridge.buffers.views[&v];
+        let mode = if view.k == DATA_VIEW { 0x88 } else { 0x10 };
+        match view.requested {
+            Some((_, None)) => mode | 5,
+            Some(_) => mode | 4,
+            None => mode,
+        }
+    }
+
+    pub(crate) fn aot_typed_get(&self, v: V, index: usize) -> Option<u64> {
+        let view = self.bridge.buffers.views.get(&v)?;
+        let b = self.bridge.buffers.bytes(view.ab)?;
+        (index < view.len).then(|| enc(b.read(view.k, view.offset + index * width(view.k))))
+    }
+
+    pub(crate) fn aot_typed_new(&mut self, k: u32, args: &[V]) -> Result<V, String> {
+        if let Some(&v) = args.first()
+            && let Some(bytes) = self.bridge.buffers.pinned.get(&v)
+        {
+            bytes.dirty.set(true);
+            self.sync_buffers();
+        }
+        self.typed_new(k, args)
+            .filter(|&v| v != U)
+            .ok_or_else(|| "Invalid AOT typed array length or offset.".into())
+    }
+
+    pub(crate) fn is_data_view(&self, v: V) -> bool {
+        self.bridge
+            .buffers
+            .views
+            .get(&v)
+            .is_some_and(|view| view.k == DATA_VIEW)
+    }
+    pub(crate) fn is_buffer(&self, v: V) -> bool {
+        self.bridge.buffers.buffers.contains_key(&v)
+    }
+    fn attach_buffer(&mut self, b: Bytes) -> Option<V> {
+        let ab = self.object(None);
+        if ab == U {
+            return None;
+        }
+        self.gc.charge(b.max.unwrap_or(b.n));
+        self.bridge.buffers.buffers.insert(ab, Some(Rc::new(b)));
+        Some(ab)
+    }
+    fn attach_view(&mut self, ab: V, k: u32, offset: usize, length: Option<usize>) -> Option<V> {
+        let b = self.bridge.buffers.bytes(ab)?;
+        let w = width(k);
+        let remain = b.n.checked_sub(offset)?;
+        if !offset.is_multiple_of(w)
+            || (length.is_none() && b.max.is_none() && !remain.is_multiple_of(w))
+        {
+            return None;
+        }
+        let len = length.unwrap_or(remain / w);
+        if len > remain / w || !(b.ptr() as usize).is_multiple_of(w) {
+            return None;
+        }
+        let requested = b.max.map(|_| (offset, length));
+        let v = if k == DATA_VIEW {
+            self.object(None)
+        } else {
+            if len > MAX_ELEMENTS {
+                return None;
+            }
+            let mut xs = Vec::new();
+            xs.try_reserve_exact(len).ok()?;
+            xs.extend((0..len).map(|i| b.read(k, offset + i * w)));
+            self.alloc(Cell::Typed(xs, type_name(k).into()))
+        };
+        if v == U {
+            return None;
+        }
+        self.bridge.buffers.views.insert(
+            v,
+            View {
+                ab,
+                k,
+                offset,
+                len,
+                requested,
+            },
+        );
+        Some(v)
+    }
+    fn buffer_view(&mut self, v: V) -> Option<View> {
+        if let Some(&view) = self.bridge.buffers.views.get(&v) {
+            return Some(view);
+        }
+        let Some(Cell::Typed(xs, ty)) = self.cell(v) else {
+            return None;
+        };
+        let k = kind(ty)?;
+        let len = xs.len();
+        let b = Bytes::new(len.checked_mul(width(k))?)?;
+        for (i, &x) in xs.iter().enumerate() {
+            b.write(k, i * width(k), encode(k, self.number(x)))
+        }
+        let ab = self.attach_buffer(b)?;
+        let view = View {
+            ab,
+            k,
+            offset: 0,
+            len,
+            requested: None,
+        };
+        self.gc.remember(idx(v)?);
+        self.bridge.buffers.views.insert(v, view);
+        Some(view)
+    }
+    fn buffer_owner(&mut self, v: V) -> Option<V> {
+        if self.is_buffer(v) {
+            Some(v)
+        } else {
+            self.buffer_view(v).map(|view| view.ab)
+        }
+    }
+    fn transferable(&self, bytes: &Rc<Bytes>) -> bool {
+        if bytes.lease {
+            return false;
+        }
+        let count = Rc::strong_count(bytes);
+        if count == 1 {
+            return true;
+        }
+        // Only image pins can be revoked while the calling frame is suspended in redjs.
+        let pins = self
+            .bridge
+            .buffers
+            .pinned
+            .values()
+            .filter(|v| Rc::ptr_eq(v, bytes))
+            .count();
+        count == 1 + pins && !self.native_cells.active.is_null()
+    }
+
+    fn take_for_transfer(&mut self, ab: V, movable: bool) -> Option<Bytes> {
+        let bytes = self.bridge.buffers.bytes(ab)?;
+        if !self.transferable(bytes) || (movable && !matches!(bytes.storage, Storage::Local(_))) {
+            return None;
+        }
+        let pinned = self
+            .bridge
+            .buffers
+            .pinned
+            .iter()
+            .filter_map(|(&v, pin)| Rc::ptr_eq(pin, bytes).then_some(v))
+            .collect::<Vec<_>>();
+        for v in &pinned {
+            self.bridge.buffers.pinned.remove(v);
+        }
+        let bytes = self.remove_buffer(ab, false, movable)?;
+        if !pinned.is_empty() {
+            // Invalidate every published pointer before another thread may adopt these bytes.
+            crate::aot::entry::refresh_detached(self, pinned).expect("Invalid AOT buffer mirror");
+        }
+        Some(bytes)
+    }
+
+    fn remove_buffer(&mut self, ab: V, lease: bool, movable: bool) -> Option<Bytes> {
+        let b = self.bridge.buffers.bytes(ab)?;
+        if b.lease != lease
+            || Rc::strong_count(b) != 1
+            || (movable && !matches!(b.storage, Storage::Local(_)))
+        {
+            return None;
+        }
+        let b = self.bridge.buffers.buffers.get_mut(&ab)?.take()?;
+        for (&v, view) in &mut self.bridge.buffers.views {
+            if view.ab == ab {
+                view.len = 0;
+                view.offset = 0;
+                if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(v)?] {
+                    *xs = Vec::new();
+                }
+            }
+        }
+        Rc::try_unwrap(b).ok()
+    }
+    // A native call can mutate any byte it borrowed, including bytes aliased by other views.
+    pub(crate) fn sync_buffers(&mut self) {
+        let bufs = &self.bridge.buffers;
+        for (&v, view) in &bufs.views {
+            let Some(b) = bufs.bytes(view.ab) else {
+                continue;
+            };
+            if !b.dirty.get() {
+                continue;
+            }
+            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(v).unwrap()] {
+                for (i, x) in xs.iter_mut().take(view.len).enumerate() {
+                    *x = b.read(view.k, view.offset + i * width(view.k));
+                }
+            }
+        }
+        for b in bufs.buffers.values().flatten() {
+            b.dirty.set(false)
+        }
+    }
+    pub(crate) fn buffer_write(&mut self, v: V, i: usize, x: f64) {
+        let Some(Cell::Typed(xs, ty)) = self.cell_mut(v) else {
+            return;
+        };
+        let Some(slot) = xs.get_mut(i) else { return };
+        let Some(k) = kind(ty) else { return };
+        let word = encode(k, x);
+        *slot = decode(k, word);
+        let Some(&view) = self.bridge.buffers.views.get(&v) else {
+            return;
+        };
+        if i >= view.len {
+            return;
+        }
+        let start = view.offset + i * width(k);
+        self.write_backing(v, view.ab, k, start, word);
+    }
+    fn write_backing(&mut self, v: V, ab: V, k: u32, start: usize, word: u64) {
+        let bufs = &self.bridge.buffers;
+        let Some(b) = bufs.bytes(ab) else { return };
+        let end = start + width(k);
+        b.write(k, start, word);
+        for (&other, alias) in &bufs.views {
+            if other == v || alias.ab != ab || alias.offset >= end {
+                continue;
+            }
+            let w = width(alias.k);
+            let low = start.saturating_sub(alias.offset) / w;
+            let high = ((end - alias.offset).div_ceil(w)).min(alias.len);
+            if let Some(Cell::Typed(xs, _)) = &mut self.heap[idx(other).unwrap()] {
+                for j in low..high {
+                    xs[j] = b.read(alias.k, alias.offset + j * w)
+                }
+            }
+        }
+    }
+    pub(crate) fn buffer_brand(&mut self, v: V) -> Option<RjsBrandInfo> {
+        let mut info = RjsBrandInfo::default();
+        if self.is_buffer(v) {
+            info.brand = brand::ARRAY_BUFFER;
+            if let Some(b) = self.bridge.buffers.bytes(v) {
+                info.data = b.ptr().cast();
+                info.byte_length = b.n as u64;
+                b.dirty.set(true);
+                if !self.transferable(b) {
+                    info.flags |= brand::F_NOT_DETACHABLE;
+                } else if matches!(b.storage, Storage::Local(_)) {
+                    info.flags |= brand::F_MOVABLE;
+                }
+            } else {
+                info.flags |= brand::F_DETACHED;
+            }
+        } else {
+            let view = self.buffer_view(v)?;
+            info.brand = brand::VIEW;
+            info.ta_kind = view.k;
+            info.byte_offset = view.offset as u64;
+            info.length = view.len as u64;
+            info.byte_length = (view.len * width(view.k)) as u64;
+            if self.bridge.buffers.bytes(view.ab).is_none() {
+                info.flags |= brand::F_DETACHED
+            }
+        }
+        Some(info)
+    }
+    pub(crate) fn buffer_get(&mut self, v: V, key: &str) -> Option<V> {
+        if let Some(&view) = self
+            .bridge
+            .buffers
+            .views
+            .get(&v)
+            .filter(|view| view.k == DATA_VIEW)
+        {
+            return match key {
+                "buffer" => Some(view.ab),
+                "constructor" => Some(self.native("DataView")),
+                "byteLength" | "byteOffset" if self.bridge.buffers.bytes(view.ab).is_none() => {
+                    Some(self.fail("Detached DataView"))
+                }
+                "byteLength" => Some(num(view.len as f64)),
+                "byteOffset" => Some(num(view.offset as f64)),
+                _ if data_view_method(key).is_some() => {
+                    Some(self.native(&format!("DataView.prototype.{key}")))
+                }
+                _ => None,
+            };
+        }
+        if self.is_buffer(v) {
+            return match key {
+                "byteLength" => Some(num(self.bridge.buffers.bytes(v).map_or(0, |b| b.n) as f64)),
+                "maxByteLength" => Some(num(self
+                    .bridge
+                    .buffers
+                    .bytes(v)
+                    .map_or(0, |b| b.max.unwrap_or(b.n))
+                    as f64)),
+                "detached" => Some(boolean(self.bridge.buffers.bytes(v).is_none())),
+                "resizable" => Some(boolean(
+                    self.bridge
+                        .buffers
+                        .bytes(v)
+                        .is_some_and(|b| b.max.is_some()),
+                )),
+                "slice" => Some(self.native("ArrayBuffer.prototype.slice")),
+                "constructor" => Some(self.native("ArrayBuffer")),
+                _ => None,
+            };
+        }
+        let k = match self.cell(v)? {
+            Cell::Typed(_, ty) => kind(ty)?,
+            Cell::Native(ty) if key == "BYTES_PER_ELEMENT" => {
+                return Some(num(width(kind(ty)?) as f64));
+            }
+            _ => return None,
+        };
+        match key {
+            "byteLength" => Some(num((self.items(v)?.len() * width(k)) as f64)),
+            "byteOffset" => Some(num(
+                self.bridge.buffers.views.get(&v).map_or(0, |t| t.offset) as f64,
+            )),
+            "buffer" => Some(self.buffer_view(v)?.ab),
+            "constructor" => Some(self.native(type_name(k))),
+            "BYTES_PER_ELEMENT" => Some(num(width(k) as f64)),
+            _ => None,
+        }
+    }
+    fn to_index(&self, v: V) -> Option<usize> {
+        let n = self.number(v).trunc();
+        if n.is_nan() {
+            Some(0)
+        } else if n < 0. || n > u32::MAX as f64 {
+            None
+        } else {
+            Some(n as usize)
+        }
+    }
+    fn typed_new(&mut self, k: u32, args: &[V]) -> Option<V> {
+        let a = args.first().copied().unwrap_or(U);
+        if self.is_buffer(a) {
+            let offset = self.to_index(args.get(1).copied().unwrap_or(U))?;
+            let n = match args.get(2).copied() {
+                Some(x) if x != U => Some(self.to_index(x)?),
+                _ => None,
+            };
+            return self.attach_view(a, k, offset, n);
+        }
+        if k == DATA_VIEW {
+            return None;
+        }
+        let xs = if let Some(source) = self.items(a) {
+            if source.len() > MAX_ELEMENTS {
+                return None;
+            }
+            source
+                .iter()
+                .map(|&v| decode(k, encode(k, self.number(v))))
+                .collect()
+        } else {
+            let n = self.to_index(a)?;
+            if n > MAX_ELEMENTS {
+                return None;
+            }
+            vec![num(0.); n]
+        };
+        Some(self.alloc(Cell::Typed(xs, type_name(k).into())))
+    }
+    fn view_range(&self, len: usize, args: &[V]) -> (usize, usize) {
+        let at = |i: usize, default: usize| match args.get(i).copied() {
+            None | Some(U) => default,
+            Some(x) => {
+                let n = self.number(x) as isize;
+                if n < 0 {
+                    len.saturating_sub(n.unsigned_abs())
+                } else {
+                    len.min(n as usize)
+                }
+            }
+        };
+        let start = at(0, 0);
+        (start, at(1, len).max(start))
+    }
+    pub(crate) fn buffer_builtin(&mut self, key: &str, receiver: V, args: &[V]) -> Option<V> {
+        let a = args.first().copied().unwrap_or(U);
+        if let Some(k) = kind(key) {
+            return Some(
+                self.typed_new(k, args)
+                    .unwrap_or_else(|| self.fail("Invalid typed array range or length")),
+            );
+        }
+        if key == "ArrayBuffer" {
+            return Some(
+                self.to_index(a)
+                    .and_then(Bytes::new)
+                    .and_then(|b| self.attach_buffer(b))
+                    .unwrap_or_else(|| self.fail("Invalid ArrayBuffer length")),
+            );
+        }
+        if key == "ArrayBuffer.isView" {
+            return Some(boolean(
+                self.is_data_view(a) || matches!(self.cell(a), Some(Cell::Typed(..))),
+            ));
+        }
+        if key == "DataView" {
+            return Some(
+                self.typed_new(DATA_VIEW, args)
+                    .unwrap_or_else(|| self.fail("Invalid DataView range")),
+            );
+        }
+        if let Some(name) = key.strip_prefix("DataView.prototype.") {
+            let (write, k) = data_view_method(name)?;
+            let Some(&view) = self
+                .bridge
+                .buffers
+                .views
+                .get(&receiver)
+                .filter(|view| view.k == DATA_VIEW)
+            else {
+                return Some(self.fail("Expected a DataView"));
+            };
+            let Some(b) = self.bridge.buffers.bytes(view.ab) else {
+                return Some(self.fail("Detached DataView"));
+            };
+            let w = width(k);
+            let Some(pos) = self.to_index(a).filter(|&i| i + w <= view.len) else {
+                return Some(self.fail("DataView offset out of range"));
+            };
+            let start = view.offset + pos;
+            let little = args
+                .get(if write { 2 } else { 1 })
+                .is_some_and(|&v| self.truth(v));
+            let order = |word: u64| {
+                if little {
+                    word
+                } else {
+                    word.swap_bytes() >> ((8 - w) * 8)
+                }
+            };
+            if write {
+                let word = encode(k, self.number(args.get(1).copied().unwrap_or(U)));
+                self.write_backing(receiver, view.ab, k, start, order(word));
+                return Some(U);
+            }
+            return Some(decode(k, order(b.read_word(k, start))));
+        }
+        if key == "ArrayBuffer.prototype.slice" {
+            let Some(b) = self.bridge.buffers.bytes(receiver) else {
+                return Some(self.fail("Detached ArrayBuffer"));
+            };
+            let (start, end) = self.view_range(b.n, args);
+            let Some(copy) = Bytes::new(end - start) else {
+                return Some(self.fail("ArrayBuffer slice too large"));
+            };
+            // SAFETY: the source is clipped to b.n and the new buffer is separate.
+            unsafe { ptr::copy_nonoverlapping(b.ptr().add(start), copy.ptr(), end - start) }
+            return Some(self.attach_buffer(copy).unwrap_or(U));
+        }
+        let method = key.strip_prefix("seq.")?;
+        let Cell::Typed(xs, ty) = self.cell(receiver)? else {
+            return None;
+        };
+        let k = kind(ty)?;
+        let len = xs.len();
+        match method {
+            "set" => {
+                let Some(source) = self.items(a).cloned() else {
+                    return Some(self.fail("Expected an array or typed array"));
+                };
+                let offset = self.to_index(args.get(1).copied().unwrap_or(U));
+                let Some(offset) = offset.filter(|&o| o <= len && source.len() <= len - o) else {
+                    return Some(self.fail("Typed array write out of range"));
+                };
+                for (i, x) in source.into_iter().enumerate() {
+                    self.buffer_write(receiver, offset + i, self.number(x))
+                }
+                Some(U)
+            }
+            "fill" => {
+                let x = self.number(a);
+                let (start, end) = self.view_range(len, args.get(1..).unwrap_or_default());
+                for i in start..end {
+                    self.buffer_write(receiver, i, x)
+                }
+                Some(receiver)
+            }
+            "reverse" => {
+                let xs = xs.clone();
+                for (i, x) in xs.into_iter().rev().enumerate() {
+                    self.buffer_write(receiver, i, self.number(x))
+                }
+                Some(receiver)
+            }
+            "slice" => {
+                let (start, end) = self.view_range(len, args);
+                Some(self.alloc(Cell::Typed(xs[start..end].to_vec(), ty.clone())))
+            }
+            "subarray" => {
+                let (start, end) = self.view_range(len, args);
+                let v = self.buffer_view(receiver).and_then(|view| {
+                    self.attach_view(
+                        view.ab,
+                        k,
+                        view.offset + start * width(k),
+                        if view.requested.is_some_and(|(_, len)| len.is_none())
+                            && args.get(1).is_none_or(|&v| v == U)
+                        {
+                            None
+                        } else {
+                            Some(end - start)
+                        },
+                    )
+                });
+                Some(v.unwrap_or_else(|| self.fail("Invalid subarray")))
+            }
+            _ => None,
+        }
+    }
+
+    fn expose(&mut self, v: V, hold: bool) -> Option<RjsHeldBytes> {
+        let ab = self.buffer_owner(v)?;
+        let view = self.bridge.buffers.views.get(&v);
+        let mut info = RjsHeldBytes {
+            view: u32::from(view.is_some()),
+            kind: view.map_or(0, |t| t.k),
+            ..Default::default()
+        };
+        if let Some(b) = self.bridge.buffers.bytes(ab) {
+            let offset = view.map_or(0, |t| t.offset);
+            let len = view.map_or(b.n, |t| t.len);
+            info.byte_offset = offset as u64;
+            info.length = len as u64;
+            info.byte_length = (len * width(info.kind)) as u64;
+            info.data = b.ptr().wrapping_add(offset).cast();
+            b.dirty.set(true);
+            if hold {
+                info.token = Rc::into_raw(b.clone()).cast_mut().cast()
+            }
+        }
+        Some(info)
+    }
+}
+
+fn data_view_method(name: &str) -> Option<(bool, u32)> {
+    let (write, ty) = if let Some(ty) = name.strip_prefix("get") {
+        (false, ty)
+    } else {
+        (true, name.strip_prefix("set")?)
+    };
+    let k = match ty {
+        "Int8" => 1,
+        "Uint8" => 2,
+        "Int16" => 4,
+        "Uint16" => 5,
+        "Int32" => 6,
+        "Uint32" => 7,
+        "Float32" => 8,
+        "Float64" => 9,
+        "Float16" => FLOAT16,
+        _ => return None,
+    };
+    Some((write, k))
+}
+
+fn object(v: Option<V>) -> G {
+    v.map_or(null_mut(), |v| enc(v) as G)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeTypedArray(
+    g: G,
+    ty: u32,
+    len: usize,
+    _exception: *mut JSValueRef,
+) -> G {
+    let Some(k) = from_capi(ty) else {
+        return null_mut();
+    };
+    if len > MAX_ELEMENTS {
+        return null_mut();
+    }
+    let m = vm(g);
+    object(
+        Bytes::new(len * width(k))
+            .and_then(|b| m.attach_buffer(b))
+            .and_then(|ab| m.attach_view(ab, k, 0, Some(len))),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeTypedArrayWithArrayBufferAndOffset(
+    g: G,
+    ty: u32,
+    buffer: G,
+    offset: usize,
+    len: usize,
+    _exception: *mut JSValueRef,
+) -> G {
+    object(from_capi(ty).and_then(|k| vm(g).attach_view(dec(buffer as u64), k, offset, Some(len))))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeArrayBufferWithBytesNoCopy(
+    g: G,
+    ptr: G,
+    len: usize,
+    release: JSTypedArrayBytesDeallocator,
+    context: G,
+    _exception: *mut JSValueRef,
+) -> G {
+    object(Bytes::external(ptr, len, release, context, false).and_then(|b| vm(g).attach_buffer(b)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeTypedArrayWithBytesNoCopy(
+    g: G,
+    ty: u32,
+    ptr: G,
+    len: usize,
+    release: JSTypedArrayBytesDeallocator,
+    context: G,
+    _exception: *mut JSValueRef,
+) -> G {
+    let Some(b) = Bytes::external(ptr, len, release, context, false) else {
+        return null_mut();
+    };
+    let Some(k) = from_capi(ty) else {
+        return null_mut();
+    };
+    let m = vm(g);
+    let Some(ab) = m.attach_buffer(b) else {
+        return null_mut();
+    };
+    let result = m.attach_view(ab, k, 0, None);
+    if result.is_none() {
+        m.bridge.buffers.buffers.remove(&ab);
+    }
+    object(result)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_view_buffer(g: G, v: u64, out: *mut u64) -> i32 {
+    let Some(view) = vm(g).buffer_view(dec(v)) else {
+        return BAD_ARG;
+    };
+    *out = enc(view.ab);
+    OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_typedarray_info(g: G, v: u64, out: *mut RjsTaInfo) -> i32 {
+    let Some(x) = vm(g).expose(dec(v), false).filter(|x| x.view != 0) else {
+        return BAD_ARG;
+    };
+    *out = RjsTaInfo {
+        kind: x.kind,
+        length: x.length as u32,
+        byte_length: x.byte_length as u32,
+        byte_offset: x.byte_offset as u32,
+        data: x.data,
+        detached: u32::from(x.data.is_null()),
+        shared: 0,
+    };
+    OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_info(g: G, v: u64, out: *mut RjsAbInfo) -> i32 {
+    let Some(x) = vm(g).expose(dec(v), false).filter(|x| x.view == 0) else {
+        return BAD_ARG;
+    };
+    *out = RjsAbInfo {
+        data: x.data,
+        byte_length: x.byte_length,
+        detached: u32::from(x.data.is_null()),
+        shared: 0,
+    };
+    OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_hold(g: G, v: u64, out: *mut G) {
+    *out = vm(g).expose(dec(v), true).map_or(null_mut(), |x| x.token);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_bytes_hold(g: G, v: u64, out: *mut RjsHeldBytes) -> i32 {
+    if let Some(x) = vm(g).expose(dec(v), true) {
+        *out = x;
+        OK
+    } else {
+        *out = RjsHeldBytes::default();
+        BAD_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_unhold(_g: G, token: G) {
+    if !token.is_null() {
+        // SAFETY: one strong count was transferred to this token by expose.
+        drop(Rc::from_raw(token.cast::<Bytes>()));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_detach(g: G, v: u64) -> i32 {
+    if vm(g).take_for_transfer(dec(v), false).is_some() {
+        OK
+    } else {
+        BAD_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_lease(
+    g: G,
+    ptr: G,
+    len: u64,
+    release: unsafe extern "C" fn(G, G),
+    ctx: G,
+    out: *mut u64,
+) -> i32 {
+    if ptr.is_null() || len > u32::MAX as u64 {
+        return BAD_ARG;
+    }
+    let Some(b) = Bytes::external(ptr, len as usize, Some(release), ctx, true) else {
+        return BAD_ARG;
+    };
+    let Some(ab) = vm(g).attach_buffer(b) else {
+        return BAD_ARG;
+    };
+    *out = enc(ab);
+    OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_revoke(g: G, v: u64) -> i32 {
+    let m = vm(g);
+    let ab = dec(v);
+    if matches!(m.bridge.buffers.buffers.get(&ab), Some(None))
+        || m.remove_buffer(ab, true, false).is_some()
+    {
+        OK
+    } else {
+        BAD_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_take(g: G, v: u64, data: *mut G, len: *mut u64) -> G {
+    let Some(b) = vm(g).take_for_transfer(dec(v), true) else {
+        return null_mut();
+    };
+    *data = b.ptr().cast();
+    *len = b.n as u64;
+    Box::into_raw(Box::new(b)).cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_adopt(g: G, contents: G, out: *mut u64) -> i32 {
+    if contents.is_null() {
+        return BAD_ARG;
+    }
+    // SAFETY: take hands out one Box and the caller transfers it exactly once.
+    let bytes = Box::from_raw(contents.cast::<Bytes>());
+    let Some(ab) = vm(g).attach_buffer(*bytes) else {
+        return BAD_ARG;
+    };
+    *out = enc(ab);
+    OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rjs_arraybuffer_contents_free(contents: G) {
+    if !contents.is_null() {
+        // SAFETY: as for adopt, the caller still owns this Box.
+        drop(Box::from_raw(contents.cast::<Bytes>()));
+    }
+}

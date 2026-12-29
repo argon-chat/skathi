@@ -1,0 +1,306 @@
+use super::{dec, enc, numeric, Cell, Vm, F, N, T, U, V};
+use crate::aot::cell::NativeCell;
+
+impl Vm {
+    pub(crate) fn host_value(&mut self, bits: u64) -> Result<V, String> {
+        if !redjs::webapi::util::is_cell(bits) {
+            return Ok(dec(bits));
+        }
+        match self.native_cell(bits) {
+            Some(NativeCell::String(s)) => Ok(self.string(s.to_string_lossy())),
+            Some(NativeCell::Host(_, v) | NativeCell::Method(_, v)) if *v != U => Ok(*v),
+            Some(
+                NativeCell::Object(_)
+                | NativeCell::Method(..)
+                | NativeCell::Array(_)
+                | NativeCell::Symbol(_)
+                | NativeCell::Collection(_)
+                | NativeCell::WeakCollection(_)
+                | NativeCell::Closure(_)
+                | NativeCell::Bound(_),
+            ) => self
+                .native_cells
+                .handle(bits)
+                .ok_or_else(|| "Missing AOT handle.".into()),
+            _ => Err("Unsupported AOT host argument. Expected a primitive or host object.".into()),
+        }
+    }
+
+    fn host_result(&mut self, v: V) -> Result<V, String> {
+        if self.failed() {
+            let error = self.take_exception();
+            Err(self.text(error))
+        } else {
+            Ok(v)
+        }
+    }
+
+    pub(crate) fn is_host_constructor(&self, handle: V) -> bool {
+        matches!(self.cell(handle),Some(Cell::Host(_, c, _)) if *c!=0)
+    }
+
+    pub(crate) fn construct_host(&mut self, name: &str, args: &[u64]) -> Result<V, String> {
+        let ctor = self.get(self.global, name);
+        if !self.is_host_constructor(ctor) {
+            return Err(format!("Missing redjs constructor for {name}."));
+        }
+        self.construct_host_handle(ctor, args)
+    }
+
+    pub(crate) fn construct_host_handle(&mut self, ctor: V, args: &[u64]) -> Result<V, String> {
+        let args = args
+            .iter()
+            .map(|&v| self.host_value(v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = self.dispatch(ctor, U, &args, ctor);
+        self.host_result(result)
+    }
+
+    pub(crate) fn host_field(&self, receiver: Option<V>, name: &str) -> Option<V> {
+        let mut current = receiver.unwrap_or(self.global);
+        for _ in 0..64 {
+            let o = self.props(current)?;
+            if let Some(&v) = o.fields.get(name) {
+                return Some(v);
+            }
+            if o.getters.contains_key(name) {
+                return None;
+            }
+            current = o.proto?;
+        }
+        None
+    }
+
+    pub(crate) fn host_accessor(&self, receiver: Option<V>, name: &str, setter: bool) -> Option<V> {
+        let o = self.props(receiver.unwrap_or(self.global))?;
+        let map = if setter { &o.setters } else { &o.getters };
+        map.get(name).copied().filter(|&v| self.callable(v))
+    }
+
+    pub(crate) fn host_class(&self, name: &str) -> Option<(V, V)> {
+        let &ctor = self.props(self.global)?.fields.get(name)?;
+        if !self.is_host_constructor(ctor) {
+            return None;
+        }
+        let &proto = self.props(ctor)?.fields.get("prototype")?;
+        Some((ctor, proto))
+    }
+
+    pub(crate) fn host_prototype(&self, name: &str) -> Option<V> {
+        self.host_class(name).map(|(_, proto)| proto)
+    }
+
+    pub(crate) fn call_host(
+        &mut self,
+        callee: u64,
+        this: u64,
+        global: u64,
+        args: &[u64],
+    ) -> Result<u64, String> {
+        let Some(&NativeCell::Method(_, function)) = self.native_cell(callee) else {
+            return Err("Invalid AOT host callee.".into());
+        };
+        let receiver = if this == global {
+            self.global
+        } else {
+            self.host_value(this)?
+        };
+        let args = args
+            .iter()
+            .map(|&v| self.host_value(v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let value = self.call(function, receiver, &args);
+        let value = self.host_result(value)?;
+        // The image reads a JSArray's butterfly directly. Only fresh results may be copied.
+        if matches!(self.cell(value), Some(Cell::List(_))) && self.returns_fresh_array(function) {
+            return crate::aot::entry::array_result(self, value);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn is_promise_handle(&self, handle: V) -> bool {
+        matches!(self.cell(handle), Some(Cell::Promise(_)))
+    }
+
+    pub(crate) fn native_promise(
+        &mut self,
+        method: &str,
+        receiver: V,
+        args: &[u64],
+    ) -> Result<V, String> {
+        let args = args
+            .iter()
+            .map(|&v| self.host_value(v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = self.promise_call(method, receiver, &args, false);
+        self.host_result(result)
+    }
+
+    pub(crate) fn host_primitive(&mut self, value: V) -> Result<Option<u64>, String> {
+        if let Some(text) = self.str_ref(value) {
+            let string = NativeCell::string(text);
+            Ok(Some(self.alloc_native(string)?.bits))
+        } else if numeric(value) || matches!(value, U | T | F | N) {
+            Ok(Some(enc(value)))
+        } else if let Some(Cell::Aot(cell)) = self.cell(value) {
+            Ok(Some(cell.address()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn host_parent(&self, receiver: V) -> Option<V> {
+        self.props(receiver)?.proto
+    }
+
+    pub(crate) fn host_proxy_has(
+        &mut self,
+        receiver: V,
+        name: &str,
+    ) -> Result<Option<bool>, String> {
+        if self.proxy(receiver).is_none() {
+            return Ok(None);
+        }
+        let found = self.has_key(receiver, name, false);
+        self.host_result(U).map(|_| Some(found))
+    }
+
+    pub(crate) fn host_proxy_delete(
+        &mut self,
+        receiver: V,
+        name: &str,
+    ) -> Result<Option<bool>, String> {
+        if self.proxy(receiver).is_none() {
+            return Ok(None);
+        }
+        let deleted = super::props::delete_key(self, receiver, name);
+        self.host_result(U).map(|_| Some(deleted == 1))
+    }
+
+    pub(crate) fn host_keys(&mut self, receiver: V, all: bool) -> Vec<String> {
+        if let Some(keys) = self.proxy_keys(receiver, all) {
+            return keys;
+        }
+        let Some(o) = self.props(receiver) else {
+            return vec![];
+        };
+        let mut keys = o
+            .fields
+            .keys()
+            .chain(o.getters.keys())
+            .filter(|k| {
+                !k.starts_with('\0') && (all || o.attrs.get(*k).copied().unwrap_or(0) & 2 == 0)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys
+    }
+
+    pub(crate) fn host_descriptor(
+        &mut self,
+        receiver: V,
+        key: &str,
+    ) -> Option<(V, u8, Option<[V; 2]>)> {
+        if let Some(desc) = self.proxy_descriptor(receiver, key) {
+            if desc == U {
+                return None;
+            }
+            let mut attrs = 0;
+            for (name, bit) in [("writable", 1), ("enumerable", 2), ("configurable", 4)] {
+                let bit_value = self.get(desc, name);
+                if self.truth(bit_value) {
+                    attrs |= bit;
+                }
+            }
+            if self.has_key(desc, "get", true) || self.has_key(desc, "set", true) {
+                return Some((
+                    U,
+                    attrs,
+                    Some([self.get(desc, "get"), self.get(desc, "set")]),
+                ));
+            }
+            return Some((self.get(desc, "value"), attrs, None));
+        }
+        let o = self.props(receiver)?;
+        let attrs = !(o.attrs.get(key).copied().unwrap_or(0) as u8) & 7;
+        if let Some(&v) = o.fields.get(key) {
+            return Some((v, attrs, None));
+        }
+        let &get = o.getters.get(key)?;
+        Some((
+            U,
+            attrs,
+            Some([get, o.setters.get(key).copied().unwrap_or(U)]),
+        ))
+    }
+
+    pub(crate) fn host_lazy_global(&mut self, name: &str) -> Result<Option<V>, String> {
+        if matches!(
+            self.bridge.script,
+            Some(redjs::webapi::worker::ScriptKind::Worklet)
+        ) && matches!(name, "currentFrame" | "currentTime")
+        {
+            return self.host_property(None, name);
+        }
+        if self
+            .props(self.global)
+            .is_some_and(|o| o.getters.contains_key(name))
+        {
+            return self.host_property(None, name);
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn host_global_fields(&self) -> Vec<String> {
+        let mut names = self
+            .props(self.global)
+            .into_iter()
+            .flat_map(|o| o.fields.keys())
+            .filter(|name| {
+                !matches!(
+                    self.bridge.script,
+                    Some(redjs::webapi::worker::ScriptKind::Worklet)
+                ) || !matches!(name.as_str(), "currentFrame" | "currentTime")
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names
+    }
+
+    pub(crate) fn host_globals(&self, prefix: &str) -> Vec<String> {
+        self.props(self.global)
+            .into_iter()
+            .flat_map(|o| o.fields.keys().chain(o.getters.keys()))
+            .filter(|name| name.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn host_property(
+        &mut self,
+        receiver: Option<V>,
+        name: &str,
+    ) -> Result<Option<V>, String> {
+        let target = receiver.unwrap_or(self.global);
+        if let Some(Cell::List(items)) = self.cell(target) {
+            if name == "length" {
+                return Ok(Some(super::num(items.len() as f64)));
+            }
+            if let Ok(index) = name.parse::<usize>()
+                && index.to_string() == name
+            {
+                return Ok(items.get(index).copied());
+            }
+        }
+        let value = self.prop_read(target, name);
+        value.map(|v| self.host_result(v)).transpose()
+    }
+
+    pub(crate) fn host_set(&mut self, target: V, name: &str, bits: u64) -> Result<(), String> {
+        let value = self.host_value(bits)?;
+        let result = self.set(target, name, value);
+        self.host_result(result).map(|_| ())
+    }
+}

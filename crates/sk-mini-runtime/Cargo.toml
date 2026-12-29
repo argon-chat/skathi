@@ -8,7 +8,25 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-mini = []
+# Enable the native ABI only for a host built without JavaScriptCore.
+mini = [
+    "dep:inventory", "dep:skathi-macros", "dep:sk-windows", "dep:fastrand", "dep:half", "dep:num-bigint", "dep:num-traits",
+    "dep:redjs", "dep:redjs-webgpu", "dep:serde", "dep:serde_json", "dep:toml",
+]
+
+[dependencies]
+inventory = { workspace = true, optional = true }
+skathi-macros = { workspace = true, optional = true }
+sk-windows = { workspace = true, optional = true, features = ["raw"] }
+fastrand = { version = "2", optional = true }
+half = { version = "2", optional = true }
+num-bigint = { version = "0.4", optional = true }
+num-traits = { version = "0.2", optional = true }
+redjs = { path = "../../vendor/redjs/redjs", version = "0.16.0", optional = true, default-features = false, features = ["no-jsc", "icu-root", "workers", "audio", "canvas", "indexeddb", "webcrypto"] }
+redjs-webgpu = { path = "../../vendor/redjs/redjs/webgpu", version = "0.16.0", optional = true, default-features = false, features = ["no-jsc"] }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { version = "1.1", optional = true }
 
 [lints]
 workspace = true
