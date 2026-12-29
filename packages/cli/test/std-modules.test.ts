@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { STD_MODULES, WORKER_STD_MODULES } from "../runtime-path";
 
-const STDLIB = join(import.meta.dir, "..", "..", "..", "crates", "sk-app", "src", "stdlib.rs");
+const STDLIB = join(import.meta.dir, "..", "..", "..", "crates", "sk-app", "src", "stdlib", "modules.rs");
 
 function rustList(source: string, name: string): string[] {
   const body = new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(source)?.[1];

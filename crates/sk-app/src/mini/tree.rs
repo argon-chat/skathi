@@ -1,0 +1,83 @@
+use sk_mini_runtime::aot::entry::Instance;
+use sk_runtime::JsRuntime;
+
+pub(super) fn install(instance: &mut Instance<'_>) -> Result<(), String> {
+    // SAFETY: all registrations run synchronously in the owning redjs context.
+    unsafe {
+        instance.with_context(|g| JsRuntime::from_raw(g).scope(sk_tree::install));
+    }
+    instance.import_global("document")?;
+    instance.import_globals_with_prefix("__sk_")
+}
+
+/// # Safety
+/// The caller must meet the image and module requirements of `Instance::evaluate`.
+pub(super) unsafe fn evaluate(instance: &mut Instance<'_>, module: u32) -> Result<(), String> {
+    // SAFETY: the live context is published only for the synchronous evaluation.
+    unsafe {
+        instance.with_context_mut(|g, m| JsRuntime::from_raw(g).scope(|_| m.evaluate(module)))
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_tree_registration_and_mutation() {
+    let compiler = std::env::var_os("SK_AOT_COMPILER").expect("Set SK_AOT_COMPILER to sk-aot");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("entry.ts"),
+        r#"
+        declare function __sk_intern(name: string): number;
+        declare function __sk_create_root(): number;
+        declare function __sk_create_element(tag: number): number;
+        declare function __sk_insert(child: number, parent: number, before: number): void;
+        declare function __sk_set_element_text(id: number, text: string): void;
+        declare function __sk_query(selector: string, root: number, mode: number): string;
+
+        const root = __sk_create_root();
+        const div = __sk_create_element(__sk_intern("div"));
+        __sk_insert(div, root, 0);
+        __sk_set_element_text(div, "Привет");
+        (globalThis as { root?: number }).root = root;
+        (globalThis as { child?: number }).child = div;
+        (globalThis as { matches?: string }).matches = __sk_query("div", root, 0);
+        (globalThis as { tag?: string }).tag = document.createElement("span").tagName;
+        (globalThis as { fonts?: unknown }).fonts = document.fonts;
+    "#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(compiler)
+        .current_dir(dir.path())
+        .args(["compile", "entry.ts", "entry.ir", "entry.image"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = std::fs::read(dir.path().join("entry.image")).unwrap();
+    let image = sk_mini_runtime::aot::Image::parse(&bytes).unwrap();
+    let mut instance = Instance::new(&image).unwrap();
+    install(&mut instance).unwrap();
+    instance.collect(true);
+    // SAFETY: this fixed synchronous entry calls the registered tree and document APIs.
+    unsafe { evaluate(&mut instance, 1) }.unwrap();
+    assert!(JsRuntime::try_with(|_| ()).is_none());
+    instance.collect(true);
+    let parent = instance.global("root").unwrap().as_number().unwrap() as u32;
+    let child = instance.global("child").unwrap().as_number().unwrap() as u32;
+    let matches = instance.global("matches").unwrap();
+    assert_eq!(instance.text(&matches).unwrap(), child.to_string());
+    let tag = instance.global("tag").unwrap();
+    assert_eq!(instance.text(&tag).unwrap(), "SPAN");
+    let fonts = instance.global("fonts").unwrap();
+    assert!(!fonts.is_undefined() && !fonts.is_null());
+    sk_tree::with_tree(|tree| {
+        assert_eq!(tree.node(parent).unwrap().children, [child]);
+        let node = tree.node(child).unwrap();
+        assert_eq!(node.parent, parent);
+        assert_eq!(tree.name(node.tag), "div");
+        assert_eq!(node.text, "Привет");
+    });
+}

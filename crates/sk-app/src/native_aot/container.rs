@@ -1,5 +1,6 @@
 //! Native images in shared-library sections, or in the Windows executable with `publishSingleFile`.
 #[cfg(all(sk_aot_kernels, any(test, target_os = "macos")))]
+#[path = "container/macho.rs"]
 mod macho;
 #[cfg(all(sk_aot_kernels, target_os = "macos"))]
 pub(super) use macho::kernels;

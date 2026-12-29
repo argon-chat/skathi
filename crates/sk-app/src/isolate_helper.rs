@@ -4,7 +4,9 @@ static ROUTED: AtomicBool = AtomicBool::new(false);
 
 /// Call first in an embedder's main to enable process isolates and route helper invocations.
 pub fn run_helper_if_requested() {
+    #[cfg(not(feature = "mini"))]
     ROUTED.store(true, Ordering::Release);
+    #[cfg(not(feature = "mini"))]
     if std::env::args_os()
         .skip(1)
         .eq([std::ffi::OsStr::new(sk_isolate::process::FLAG)])

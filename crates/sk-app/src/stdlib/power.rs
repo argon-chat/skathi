@@ -11,6 +11,8 @@ use sk_runtime::redjs::ffi::{redjs_protect, redjs_unprotect};
 use sk_runtime::redjs::glue;
 use sk_runtime::redjs::webapi::{abort, events, util::*};
 
+#[cfg(all(feature = "power", not(feature = "mini")))]
+use super::isolator::track_hold;
 use super::support::failure::Failure;
 use super::support::tasks::{self, opt, Bad};
 use super::support::{self, *};
@@ -26,6 +28,11 @@ pub(super) fn valid_reason(reason: &str) -> bool {
 
 type Request = Box<dyn Send>;
 type Outcome = Result<Request, HoldError>;
+
+#[cfg(all(feature = "power", feature = "mini"))]
+fn track_hold(hold: sk_desktop::power::Hold) -> Request {
+    Box::new(hold)
+}
 
 struct State {
     reason: String,
@@ -89,7 +96,7 @@ impl Acquisition {
     fn submit(self, level: Level, reason: String, source: Owner) {
         #[cfg(feature = "power")]
         if let Some(hold) = sk_desktop::power::try_share(level, &reason, source) {
-            return self.answer(Ok(super::isolator::track_hold(hold)));
+            return self.answer(Ok(track_hold(hold)));
         }
         let job = Box::new(move || {
             if self.outcome.strong_count() != 0 {
@@ -125,8 +132,8 @@ fn acquire(level: Level, reason: &str, owner: Owner) -> Outcome {
     }
     #[cfg(feature = "power")]
     return match sk_desktop::power::hold(level, reason, owner) {
-        Ok(hold) => Ok(super::isolator::track_hold(hold)),
-        #[cfg(target_os = "linux")]
+        Ok(hold) => Ok(track_hold(hold)),
+        #[cfg(all(target_os = "linux", not(feature = "mini")))]
         Err(HoldError::Unsupported) if level == Level::Display => {
             super::isolator::host_display(reason)
         }
@@ -463,6 +470,9 @@ std_fn!(fn keep_awake(g, args) {
         let weak = Arc::downgrade(&outcome);
         let owner = tasks::owner(g);
         PENDING.with(|p| p.borrow_mut().insert(id, Pending { context: owner, object, task, timeout, settler, outcome }));
+        #[cfg(feature = "mini")]
+        let source = WORKER.get().map_or(Owner::Page, Owner::Worker);
+        #[cfg(not(feature = "mini"))]
         let source = if let Some(id) = super::isolator::isolate_id(g) {
             Owner::Isolate(id)
         } else if let Some(id) = WORKER.get() { Owner::Worker(id) } else { Owner::Page };
@@ -517,6 +527,7 @@ fn take_pending(context: ContextId) -> Vec<Pending> {
     })
 }
 
+#[cfg(not(feature = "mini"))]
 pub(super) unsafe fn forget_context(g: *mut c_void) {
     let context = tasks::owner(g);
     unsafe {

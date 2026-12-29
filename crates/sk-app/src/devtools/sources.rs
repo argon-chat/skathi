@@ -1,10 +1,13 @@
 use super::*;
+#[cfg(not(feature = "mini"))]
 use crate::stdlib::isolator;
 use sk_runtime::redjs::{
-    api::{Context, Value},
+    api::Context,
     context::{self, ContextId},
-    webapi::{messaging, worker::WorkerInfo},
+    webapi::worker::WorkerInfo,
 };
+#[cfg(not(feature = "mini"))]
+use sk_runtime::redjs::{api::Value, webapi::messaging};
 use std::{collections::BTreeMap, ffi::c_void};
 
 static WORKERS: Mutex<BTreeMap<ContextId, u64>> = Mutex::new(BTreeMap::new());
@@ -51,11 +54,13 @@ pub(super) fn list() -> Vec<String> {
             .values()
             .map(|id| format!("worker:{id}")),
     );
+    #[cfg(not(feature = "mini"))]
     names.extend(isolator::sources());
     names
 }
 
 /// The context of a live worker named `worker:<id>`.
+#[cfg(not(feature = "mini"))]
 pub(super) fn worker(source: &str) -> Option<ContextId> {
     let id: u64 = source.strip_prefix("worker:")?.parse().ok()?;
     WORKERS
@@ -65,10 +70,12 @@ pub(super) fn worker(source: &str) -> Option<ContextId> {
         .find_map(|(&k, &v)| (v == id).then_some(k))
 }
 
+#[cfg(not(feature = "mini"))]
 pub(crate) struct Evaluation {
     reply: Option<Destination>,
     generation: u64,
 }
+#[cfg(not(feature = "mini"))]
 impl Evaluation {
     pub fn new(reply: Destination, generation: u64) -> Self {
         Self {
@@ -105,6 +112,7 @@ impl Evaluation {
         ));
     }
 }
+#[cfg(not(feature = "mini"))]
 impl Drop for Evaluation {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
@@ -114,6 +122,7 @@ impl Drop for Evaluation {
         }
     }
 }
+#[cfg(not(feature = "mini"))]
 pub(super) fn evaluate(
     source: String,
     js: String,

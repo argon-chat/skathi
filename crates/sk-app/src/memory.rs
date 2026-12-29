@@ -1,14 +1,20 @@
 //! `"memory": "low"` in sk.config.json: the allocators in the process keep no memory in reserve.
 
-use std::ffi::{c_int, c_long};
+#[cfg(not(feature = "mini"))]
+mod allocator {
+    use std::ffi::{c_int, c_long};
 
-unsafe extern "C" {
-    fn mi_option_set(option: c_int, value: c_long);
+    unsafe extern "C" {
+        pub(super) fn mi_option_set(option: c_int, value: c_long);
+    }
+
+    // Positions in mimalloc.h's `mi_option_e`; a test holds them to the header.
+    pub(super) const PURGE_DELAY: c_int = 15;
+    pub(super) const PAGE_COMMIT_ON_DEMAND: c_int = 40;
 }
 
-// Positions in mimalloc.h's `mi_option_e`; a test holds them to the header.
-const PURGE_DELAY: c_int = 15;
-const PAGE_COMMIT_ON_DEMAND: c_int = 40;
+#[cfg(not(feature = "mini"))]
+use allocator::*;
 
 /// Whether the mode is `low`. `SK_MEMORY` decides over the app's own setting.
 fn low(from_env: Option<&str>, configured: Option<&str>) -> bool {
@@ -27,6 +33,7 @@ pub(crate) fn apply(standalone: bool) {
         return;
     }
     configure_driver(standalone);
+    #[cfg(not(feature = "mini"))]
     // SAFETY: mimalloc's options are atomic and the option IDs are checked against its header.
     unsafe {
         // A page is committed as it fills, not whole when it is taken.

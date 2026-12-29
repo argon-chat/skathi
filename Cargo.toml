@@ -87,6 +87,7 @@ sk-intrinsics = { path = "crates/sk-intrinsics", version = "0.16.0" }
 sk-iot-crypto = { path = "iot/crypto", version = "0.16.0" }
 sk-isolate = { path = "crates/sk-isolate", version = "0.16.0" }
 sk-locale = { path = "crates/sk-locale", version = "0.16.0" }
+sk-mini-runtime = { path = "crates/sk-mini-runtime", version = "0.16.0", default-features = false }
 sk-lottie = { path = "crates/sk-lottie", version = "0.16.0" }
 sk-net = { path = "crates/sk-net", version = "0.16.0" }
 sk-payload = { path = "crates/sk-payload", version = "0.16.0" }
@@ -394,6 +395,19 @@ symphonia-core.opt-level = 3
 symphonia-codec-vorbis.opt-level = 3
 symphonia-bundle-mp3.opt-level = 3
 symphonia-codec-aac.opt-level = 3
+
+# Standalone mini apps have no JSC exception boundary. Keep this host beside the regular release.
+[profile.compact]
+inherits = "release"
+lto = false
+panic = "abort"
+
+[profile.compact.package]
+sk-app.opt-level = "s"
+skathi-gpui.opt-level = "s"
+skathi-gpui-windows.opt-level = "s"
+sk-css.opt-level = "s"
+sk-effects.opt-level = "s"
 
 # Release plus symbols for crash dumps. `SK_PDB=1` does the same for a plain `release` build.
 [profile.release-symbols]

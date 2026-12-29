@@ -1,6 +1,20 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_MINI").is_some() {
+        println!("cargo:rustc-env=SK_AOT_TARGET=x86_64-windows");
+        println!("cargo:rustc-env=SK_MINI_PROFILE={}", profile_dir().unwrap());
+        assert!(
+            std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc"),
+            "The mini runtime requires x86_64-pc-windows-msvc"
+        );
+        for flag in ["FULL", "DEBUGGER", "NATIVE_AOT"] {
+            assert!(
+                std::env::var_os(format!("CARGO_FEATURE_{flag}")).is_none(),
+                "Build sk-app with --no-default-features --features mini"
+            );
+        }
+    }
     if let Some(header) = std::env::var_os("DEP_REDJS_MIMALLOC_HEADER") {
         println!(
             "cargo:rustc-env=SK_MIMALLOC_HEADER={}",
@@ -24,7 +38,9 @@ fn main() {
     let macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     if msvc {
         suppress_release_pdb();
-        identical_code_folding();
+        if std::env::var_os("CARGO_FEATURE_MINI").is_none() {
+            identical_code_folding();
+        }
         thread_stack_commit();
     }
     if macos {
@@ -79,7 +95,7 @@ fn suppress_release_pdb() {
     println!("cargo:rerun-if-env-changed=SK_PDB");
     let asked_for_pdb =
         std::env::var("SK_PDB").is_ok_and(|v| !v.is_empty() && v != "0" && v != "false");
-    if asked_for_pdb || profile_dir().as_deref() != Some("release") {
+    if asked_for_pdb || !matches!(profile_dir().as_deref(), Some("release" | "compact")) {
         return;
     }
     // The last `/DEBUG` wins, and rustc already passed one.

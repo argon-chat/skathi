@@ -20,6 +20,7 @@ mod gpu;
 mod hid;
 mod image;
 mod intrinsics;
+#[cfg(not(feature = "mini"))]
 pub(crate) mod isolator;
 pub(crate) mod memory;
 mod network;
@@ -43,7 +44,7 @@ pub(crate) use gpu::apply_pipeline_cache;
 pub(crate) use os::ARCH;
 #[cfg(sk_debugger)]
 pub(crate) use runtime::app_native;
-#[cfg(feature = "native-aot")]
+#[cfg(all(feature = "prod", any(feature = "native-aot", feature = "mini")))]
 pub(crate) use runtime::set_app_native;
 
 pub(crate) use diagnostics::{
@@ -56,79 +57,7 @@ pub(crate) fn own_folder() -> Option<std::path::PathBuf> {
     Some(fs::dirs::layout()?.data.parent()?.to_path_buf())
 }
 
-/// Every `skathi:*` module of Skathi's own library, as `STD_MODULES` in packages/cli/runtime-path.ts.
-/// Each is importable in every host; one whose part was left out throws NotSupportedError when used.
-pub(crate) const MODULES: &[&str] = &[
-    "app",
-    "binary",
-    "collections",
-    "diagnostics",
-    "encoding",
-    "ffi",
-    "fs",
-    "gamepad",
-    "gpu",
-    "hid",
-    "image",
-    "intrinsics",
-    "isolator",
-    "memory",
-    "network",
-    "numeric",
-    "os",
-    "power",
-    "process",
-    "runtime",
-    "serial",
-    "sqlite",
-    "text",
-    "time",
-    "toml",
-    "units",
-    "usb",
-];
-
-/// The modules of [`MODULES`] whose part this host was built with; the rest import as stand-ins.
-pub(crate) fn carried() -> impl Iterator<Item = &'static str> {
-    MODULES.iter().copied().filter(|name| match *name {
-        "ffi" => cfg!(feature = "ffi"),
-        "fs" => cfg!(feature = "fs"),
-        "gamepad" => cfg!(feature = "gamepad"),
-        "gpu" => cfg!(feature = "webgpu"),
-        "hid" => cfg!(feature = "hid"),
-        "network" => cfg!(any(feature = "network", feature = "sockets")),
-        "power" => cfg!(feature = "power"),
-        "process" => cfg!(feature = "process"),
-        "sqlite" => cfg!(feature = "sqlite"),
-        "serial" => cfg!(feature = "serial"),
-        "usb" => cfg!(feature = "usb"),
-        _ => true,
-    })
-}
-
-/// The modules of [`MODULES`] a worker has, as `WORKER_STD_MODULES` in packages/cli/runtime-path.ts.
-pub(crate) const WORKER_MODULES: &[&str] = &[
-    "binary",
-    "collections",
-    "encoding",
-    "ffi",
-    "fs",
-    "gpu",
-    "image",
-    "intrinsics",
-    "memory",
-    "network",
-    "numeric",
-    "os",
-    "power",
-    "process",
-    "runtime",
-    "sqlite",
-    "text",
-    "time",
-    "toml",
-    "units",
-];
+pub(crate) use crate::std_modules::{carried, MODULES, WORKER_MODULES};
 
 /// The property of `__sk_std` a module's TS part reads.
 fn std_key(module: &str) -> &str {
@@ -257,6 +186,7 @@ pub(crate) unsafe fn install_profile(g: *mut c_void, profile: Profile, grants: &
         );
         if main {
             app::install(g, std);
+            #[cfg(not(feature = "mini"))]
             isolator::install(g, std);
         }
         os::install(g, std);

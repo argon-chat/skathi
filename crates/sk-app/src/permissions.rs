@@ -8,9 +8,9 @@ use crate::json::{self, Json};
 
 mod isolate;
 mod network;
-pub(crate) use isolate::{
-    forget_isolate, forget_realm, give_place, of, set_isolate, set_realm, take_place, Owner, Scope,
-};
+#[cfg(not(feature = "mini"))]
+pub(crate) use isolate::{forget_isolate, forget_realm, set_isolate, set_realm, Owner};
+pub(crate) use isolate::{give_place, of, take_place, Scope};
 #[cfg_attr(not(feature = "sockets"), allow(unused_imports))]
 pub(crate) use network::{AddressRule, Dest};
 

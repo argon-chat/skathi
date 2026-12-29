@@ -33,7 +33,7 @@ pub fn boot(rt: &JsRuntime) {
         loaded.payload.len() / 1024,
         loaded.asset_count()
     );
-    if !cfg!(feature = "no-jit")
+    if !cfg!(any(feature = "no-jit", feature = "mini"))
         && !meta.host_variant.is_empty()
         && wants_no_devtools(meta) == cfg!(sk_devtools)
     {
@@ -96,9 +96,17 @@ pub fn boot(rt: &JsRuntime) {
         }
         return;
     }
+    #[cfg(feature = "mini")]
+    {
+        crate::stdlib::set_app_native(true);
+        if let Err(e) = crate::perf::boot_eval("app mini image (+mount)", crate::mini::boot) {
+            crate::stdlib::set_app_native(false);
+            failed(e);
+        }
+    }
     #[cfg(feature = "no-interpreter")]
     eprintln!("[prod] the host has no interpreter and no native app image was selected");
-    #[cfg(not(feature = "no-interpreter"))]
+    #[cfg(not(any(feature = "no-interpreter", feature = "mini")))]
     {
         let Some(script) = loaded.payload.script() else {
             eprintln!("[prod] the payload has no sk/app.js — nothing to run");
@@ -110,7 +118,7 @@ pub fn boot(rt: &JsRuntime) {
     }
 }
 
-#[cfg(not(feature = "no-interpreter"))]
+#[cfg(not(any(feature = "no-interpreter", feature = "mini")))]
 pub fn reboot(rt: &JsRuntime) {
     let Some(script) = payload::get().and_then(|l| l.payload.script()) else {
         eprintln!("[prod] reload: the payload has no sk/app.js — nothing to run");
@@ -157,7 +165,7 @@ fn wants_no_devtools(meta: &payload::Meta) -> bool {
             .any(|part| part == "no-devtools")
 }
 
-#[cfg(all(sk_devtools, feature = "no-jit"))]
+#[cfg(all(sk_devtools, any(feature = "no-jit", feature = "mini")))]
 pub fn devtools_allowed() -> bool {
     payload::get().is_some_and(|l| l.meta.publish_devtools == Some(true))
 }

@@ -6,6 +6,7 @@ use sk_runtime::JsRuntime;
 
 use sk_devtools_proto::memory as wire;
 
+#[cfg(not(feature = "mini"))]
 unsafe extern "C" {
     fn mi_stats_get_json(buf_size: usize, buf: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
 }
@@ -72,6 +73,7 @@ pub(super) fn with_resident(mut c: wire::Category, r: Option<[f64; 2]>) -> wire:
 
 /// The `current` of `"name": { "total": .., "peak": .., "current": N }` in
 /// mimalloc's JSON.
+#[cfg(not(feature = "mini"))]
 pub(super) fn mi_current(json: &str, name: &str) -> Option<f64> {
     let at = json.find(&format!("\"{name}\":"))?;
     let rest = &json[at..];
@@ -84,22 +86,26 @@ pub(super) fn mi_current(json: &str, name: &str) -> Option<f64> {
     digits.parse().ok()
 }
 
+#[derive(Default)]
 pub(super) struct Mimalloc {
     pub(super) committed: f64,
     /// Live allocations: `malloc_normal` + `malloc_huge`.
+    #[cfg(not(feature = "mini"))]
     pub(super) live: f64,
     pub(super) json: Option<wire::Mimalloc>,
 }
 
+#[cfg(feature = "mini")]
+pub(super) fn mimalloc() -> Mimalloc {
+    Mimalloc::default()
+}
+
+#[cfg(not(feature = "mini"))]
 pub(super) fn mimalloc() -> Mimalloc {
     let mut buf = vec![0u8; 64 * 1024];
     let p = unsafe { mi_stats_get_json(buf.len(), buf.as_mut_ptr().cast()) };
     if p.is_null() {
-        return Mimalloc {
-            committed: 0.0,
-            live: 0.0,
-            json: None,
-        };
+        return Mimalloc::default();
     }
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     let text = String::from_utf8_lossy(&buf[..len]);
@@ -158,6 +164,7 @@ pub(super) fn jsc_stats() -> Jsc {
 
 /// `release_memory` (full collections, then pages back to the OS); with `code`,
 /// also drops compiled code not running. Returns ms taken.
+#[cfg(not(feature = "mini"))]
 pub(super) fn collect(code: bool) -> f64 {
     let how = if code {
         crate::gc::Collection::ReleaseCode
@@ -167,6 +174,13 @@ pub(super) fn collect(code: bool) -> f64 {
     // SAFETY: devtools commands run on the JS thread.
     let taken = JsRuntime::with(|rt| unsafe { crate::gc::collect(rt.raw(), how) });
     (taken * 10.0).round() / 10.0
+}
+
+#[cfg(feature = "mini")]
+pub(super) fn collect(_: bool) -> f64 {
+    let start = std::time::Instant::now();
+    crate::mini::collect_for_inspector();
+    ms(start)
 }
 
 pub(super) struct Renderer {
