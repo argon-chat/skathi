@@ -116,6 +116,14 @@ unsafe extern "C" fn rjs_async_iterator_prototype(g: G) -> u64 {
     enc(m.bridge.async_iterator)
 }
 impl Vm {
+    pub(in crate::engine) fn sequence_index(&self, v: V, key: &str) -> Option<usize> {
+        if matches!(self.cell(v), Some(Cell::Typed)) {
+            entry::typed_index_name(key)
+        } else {
+            key.parse().ok()
+        }
+    }
+
     pub(in crate::engine) fn props(&self, v: V) -> Option<&Object> {
         self.cell(v)
             .and_then(Cell::object)
@@ -151,7 +159,8 @@ impl Vm {
                 None => self.define_data(target, k, x, attrs),
             };
         }
-        if self.sequence_len(v).is_some() && (k == "length" || k.parse::<usize>().is_ok()) {
+        if self.sequence_len(v).is_some() && (k == "length" || self.sequence_index(v, k).is_some())
+        {
             self.set(v, k, x);
             return !self.failed();
         }
@@ -275,7 +284,7 @@ impl Vm {
             };
         }
         if let Some(len) = self.sequence_len(v)
-            && (k == "length" || k.parse::<usize>().is_ok_and(|i| i < len))
+            && (k == "length" || self.sequence_index(v, k).is_some_and(|i| i < len))
         {
             return true;
         }
@@ -684,6 +693,30 @@ unsafe extern "C" fn JSObjectSetPrototype(g: G, obj: G, proto: *const c_void) {
     if let Some(o) = vm(g).props_mut(dec(obj as u64)) {
         o.proto = idx(v).map(|_| v)
     }
+}
+
+#[test]
+fn typed_view_host_properties_use_only_canonical_numeric_indices() {
+    let mut m = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+    let view = m.aot_typed_new(2, &[num(2.)]).unwrap();
+    m.set(view, "1", num(9.));
+    for key in ["tag", "01", "+1", "1.0", "1e0"] {
+        assert!(m.define_data(view, key, num(11.), 0));
+        m.set(view, key, num(17.));
+        assert!(m.has_key(view, key, true));
+        assert_eq!(m.get(view, key), num(17.));
+        assert_eq!(delete_key(&mut m, view, key), 1);
+        assert!(!m.has_key(view, key, true));
+        assert_eq!(m.get(view, key), U);
+    }
+    for key in ["-1", "-0", "0.5", "2", "NaN", "Infinity"] {
+        m.set(view, key, num(3.));
+        assert!(!m.has_key(view, key, true));
+        assert_eq!(m.get(view, key), U);
+    }
+    assert_eq!(m.get(view, "0"), num(0.));
+    assert_eq!(m.get(view, "1"), num(9.));
+    assert!(!m.failed());
 }
 
 #[test]

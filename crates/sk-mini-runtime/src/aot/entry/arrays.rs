@@ -487,14 +487,15 @@ fn replace(
     count: usize,
     values: &[u64],
 ) -> Result<u64, String> {
-    if read(c, base).is_ok_and(|a| a.len() == len && a.allows_bulk_writes()) {
-        return mutate(c, base, |a| {
-            a.replace(at, count, values)?;
-            Ok(enc_i32(a.len() as i32))
-        });
-    }
     let new_len = len - count + values.len();
-    if new_len > 1_000_000 {
+    if let Some(NativeCell::Array(a)) = c.vm.native_cell(base) {
+        if a.len() == len && a.allows_bulk_writes() {
+            return mutate(c, base, |a| {
+                a.replace(at, count, values)?;
+                Ok(enc_i32(a.len() as i32))
+            });
+        }
+    } else if new_len > 1_000_000 {
         return Err("Array-like receiver exceeds the mini array budget.".into());
     }
     if values.len() < count {
@@ -972,6 +973,76 @@ mod tests {
             panic!("Expected an array result");
         };
         a.elements().collect()
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn restricted_native_arrays_can_shrink_above_the_array_like_budget() {
+        fixture(
+            r#"() {
+                const size = 1_000_002;
+                const tail = new Array(size);
+                tail[size - 1] = 9;
+                Object.preventExtensions(tail);
+                const last = Array.prototype.pop.call(tail);
+                const head = new Array(size);
+                head[0] = 7;
+                Object.defineProperty(head, 1, {get(){ return 8; }, configurable: true});
+                head[size - 1] = 11;
+                const first = Array.prototype.shift.call(head);
+                return [last, tail.length, first, head.length, head[0], 1 in head, head[size - 2]].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: both arrays and the getter belong to the synchronous entry.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "9|1000001|7|1000001|8|false|11");
+                assert!(m.layout.lookup(&m.image, "500123").is_none());
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn restricted_shift_respects_inherited_accessors_and_readonly_elements() {
+        fixture(
+            r#"() {
+                const a = new Array(4);
+                let seen = 0;
+                const proto = Object.create(Array.prototype);
+                Object.defineProperty(proto, "1", {
+                    get() { return 11; },
+                    set(value) { seen = value; }
+                });
+                Object.setPrototypeOf(a, proto);
+                a[0] = 7;
+                a[2] = 18;
+                Object.preventExtensions(a);
+                const first = Array.prototype.shift.call(a);
+                const b = [3, 4];
+                Object.defineProperty(b, 0, {writable: false});
+                let blocked = false;
+                try { Array.prototype.shift.call(b); } catch (e) { blocked = e instanceof TypeError; }
+                return [first, a[0], seen, 2 in a, a.length, blocked, b.join()].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: the arrays and prototype belong to this synchronous entry.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "7|11|18|false|3|true|3,4");
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn borrowed_push_keeps_the_array_like_budget() {
+        fixture(
+            "() { return Array.prototype.push.call({ length: 1_000_000 }, 1); }",
+            |m, f| {
+                // SAFETY: the target is local to this entry.
+                let error = unsafe { m.call(f, &[]) }.unwrap_err();
+                assert!(error.contains("array budget"), "{error}");
+            },
+        );
     }
 
     #[test]

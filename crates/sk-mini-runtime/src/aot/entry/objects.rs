@@ -562,11 +562,10 @@ pub(super) fn set(
         return Ok(true);
     }
     if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
-        && super::typed::view(c, base).is_none()
         && own(c, base, key)?.is_none()
         && let Some(name) = c.layout.name(&c.image, key)
     {
-        return c.vm.host_set(handle, &name, value).map(|_| true);
+        return c.vm.host_set(handle, &name, value);
     }
     store(c, base, key, value).map(|_| true)
 }
@@ -720,7 +719,7 @@ pub(super) fn delete(c: &mut Calls<'_>, base: u64, key: u32, strict: bool) -> Re
             && let Some(ok) = c.vm.host_proxy_delete(handle, &name)?
         {
             if strict && !ok {
-                return Err("The host Proxy refused property deletion.".into());
+                return Err("The host object refused property deletion.".into());
             }
             return Ok(ok);
         }

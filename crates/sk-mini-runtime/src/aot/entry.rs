@@ -443,6 +443,7 @@ mod classes;
 mod collections;
 mod data;
 mod descriptors;
+pub(crate) use descriptors::typed_index_name;
 mod enumeration;
 mod keyed;
 mod objects;

@@ -313,6 +313,44 @@ fn native_buffer_resize_tracks_aliases_and_detach() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn to_reversed_copies_bigint_words_without_boxing_each_element() {
+    fixture(
+        r#"() {
+            const source = new BigInt64Array(4096);
+            source[0] = -1n;
+            source[4095] = 9007199254740993n;
+            Object.defineProperty(source, "constructor", { get() { throw new Error("species"); } });
+            const copy = source.toReversed();
+            return copy[0] === 9007199254740993n && copy[4095] === -1n &&
+                source[0] === -1n && source.buffer !== copy.buffer;
+        }"#,
+        |m, f| {
+            let before = m.vm.stats()["peakSlots"].as_u64().unwrap();
+            // SAFETY: the fixture only accesses its own typed arrays.
+            let result = unsafe { m.call(f, &[]) }.unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+            let growth = m.vm.stats()["peakSlots"].as_u64().unwrap() - before;
+            assert!(growth < 4096, "allocated {growth} additional slots");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn to_reversed_preserves_nan_payload_and_negative_zero() {
+    numbers(
+        r#"() {
+            const words = new Uint32Array([0x7fc01234, 0x80000000]);
+            const floats = new Float32Array(words.buffer);
+            const bits = new Uint32Array(floats.toReversed().buffer);
+            return [bits[0], bits[1]];
+        }"#,
+        &[0x8000_0000u32 as f64, 0x7fc0_1234 as f64],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_typed_copy_sort_subarray_and_with() {
     numbers(
         r#"() {

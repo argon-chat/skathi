@@ -116,6 +116,49 @@ unsafe extern "C" fn rjs_to_string(g: G, bits: u64, out: *mut u64) -> i32 {
     result(m, x, out)
 }
 impl Vm {
+    fn primitive_result(&self, value: V) -> Result<bool, String> {
+        if let Some(error) = &self.err {
+            return Err(error.clone());
+        }
+        Ok(matches!(
+            self.cell(value),
+            None | Some(
+                Cell::Str(_)
+                    | Cell::Aot(
+                        NativeCell::BigInt(_) | NativeCell::String(_) | NativeCell::Symbol(_)
+                    )
+            )
+        ))
+    }
+
+    pub(crate) fn number_primitive(&mut self, value: V) -> Result<V, String> {
+        if self.primitive_result(value)? {
+            return Ok(value);
+        }
+        let method = self.get(value, SYMBOL_TO_PRIMITIVE);
+        if !matches!(method, U | N) {
+            if !self.callable(method) {
+                return Err("Symbol.toPrimitive must be callable.".into());
+            }
+            let hint = self.string("number".into());
+            let result = self.call(method, value, &[hint]);
+            return self
+                .primitive_result(result)?
+                .then_some(result)
+                .ok_or_else(|| "Symbol.toPrimitive must return a primitive.".into());
+        }
+        for key in ["valueOf", "toString"] {
+            let method = self.get(value, key);
+            if self.callable(method) {
+                let result = self.call(method, value, &[]);
+                if self.primitive_result(result)? {
+                    return Ok(result);
+                }
+            }
+        }
+        Err("Cannot convert this object to a primitive.".into())
+    }
+
     pub(in crate::engine) fn string_value(&mut self, v: V) -> V {
         if self.isstr(v) {
             return v;

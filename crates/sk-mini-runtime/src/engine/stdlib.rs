@@ -98,7 +98,7 @@ impl Vm {
             if key == "length" {
                 return num(len.unwrap_or_else(|| self.text(v).encode_utf16().count()) as f64);
             }
-            if let Ok(i) = key.parse::<usize>() {
+            if let Some(i) = self.sequence_index(v, key) {
                 if len.is_some() {
                     return self.sequence_item(v, i).unwrap_or(U);
                 }
@@ -183,6 +183,7 @@ impl Vm {
                 "Symbol.toStringTag" => self.string("\0s1".into()),
                 "Symbol.asyncIterator" => self.string("\0s2".into()),
                 "Symbol.hasInstance" => self.string("\0s3".into()),
+                "Symbol.toPrimitive" => self.string(SYMBOL_TO_PRIMITIVE.into()),
                 "Math.PI" => num(std::f64::consts::PI),
                 "Math.E" => num(std::f64::consts::E),
                 _ => self.native(&path),
@@ -210,11 +211,18 @@ impl Vm {
         if self.failed() {
             return U;
         }
-        if matches!(self.cell(v), Some(Cell::Typed)) {
-            if let Ok(i) = key.parse::<usize>() {
+        let typed = matches!(self.cell(v), Some(Cell::Typed));
+        if typed {
+            if let Some(i) = crate::aot::entry::typed_index_name(key) {
                 self.typed_set(v, i, val);
+                return val;
             }
-            return val;
+            if matches!(
+                key,
+                "length" | "byteLength" | "byteOffset" | "buffer" | "BYTES_PER_ELEMENT"
+            ) {
+                return val;
+            }
         }
         if self.props(v).is_some_and(|o| o.frozen) {
             return self.fail("Object is frozen");
@@ -222,7 +230,12 @@ impl Vm {
         if self.prop_write(v, key, val) {
             return val;
         }
-        if let Some(o) = self.cell_mut(v).and_then(Cell::object_mut) {
+        let object = if typed {
+            self.props_mut(v)
+        } else {
+            self.cell_mut(v).and_then(Cell::object_mut)
+        };
+        if let Some(o) = object {
             o.fields.insert(key.into(), val);
             return val;
         }

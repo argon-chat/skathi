@@ -576,15 +576,22 @@ pub(super) fn define_native(
         .map(|_| ())
 }
 
-// Canonical numeric keys that cannot address any element still bypass ordinary properties.
 pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
-    let name = c.layout.name(&c.image, key)?;
+    typed_index_name(&c.layout.name(&c.image, key)?)
+}
+
+// Canonical numeric keys that cannot address any element still bypass ordinary properties.
+pub(crate) fn typed_index_name(name: &str) -> Option<usize> {
+    if let Ok(i) = name.parse::<u32>()
+        && (name == "0" || !name.starts_with(['+', '0']))
+    {
+        return Some(i as usize);
+    }
     if name == "-0" {
         return Some(usize::MAX);
     }
     let n: f64 = name.parse().ok()?;
-    let units = c.primitive_units(redjs::webapi::util::enc_f64(n)).ok()?;
-    if !name.encode_utf16().eq(units) {
+    if name != super::symbols::number_label(n) {
         return None;
     }
     Some(if n >= 0. && n.fract() == 0. {

@@ -1191,6 +1191,84 @@ fn bigint_view_writes_convert_before_storing_and_reject_numbers() {
 }
 
 #[test]
+fn bigint_writes_use_number_hint_without_an_image() {
+    use crate::engine::{Object, T};
+    use redjs::webapi::util::{cf_arg, cf_this};
+
+    unsafe extern "sysv64" fn value_of(g: G, frame: G) -> u64 {
+        // SAFETY: the receiver belongs to this synchronous host call.
+        let (m, receiver) = unsafe { (vm(g), dec(cf_this(frame))) };
+        enc(m.get(receiver, "result"))
+    }
+
+    unsafe extern "sysv64" fn primitive(g: G, frame: G) -> u64 {
+        // SAFETY: the conversion hook receives its hint and receiver in this frame.
+        let (m, receiver, hint) = unsafe { (vm(g), dec(cf_this(frame)), dec(cf_arg(frame, 0))) };
+        m.set(receiver, "hint", hint);
+        enc(m.get(receiver, "exotic"))
+    }
+
+    unsafe extern "sysv64" fn throw_receiver(g: G, frame: G) -> u64 {
+        // SAFETY: the receiver is rooted by this host call.
+        unsafe { vm(g).raise(dec(cf_this(frame))) };
+        enc(T)
+    }
+
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let view = m.aot_typed_new(10, &[num(1.)]).unwrap();
+    let object = m.object(None);
+    let ordinary = m.alloc(Cell::Host(
+        value_of as *const () as usize,
+        0,
+        Object::default(),
+    ));
+    m.set(object, "valueOf", ordinary);
+    m.set(object, "result", T);
+    m.set(view, "0", object);
+    assert_eq!(m.bigint_word(view, 0), Some((10, 1)));
+    assert!(!m.failed());
+
+    m.set(object, "result", object);
+    let string = m.native("String");
+    m.set(object, "toString", string);
+    m.set(view, "0", object);
+    assert_eq!(m.bigint_word(view, 0), Some((10, 0)));
+    assert!(!m.failed());
+
+    let symbol = m.get(m.global, "Symbol");
+    let key = m.get(symbol, "toPrimitive");
+    let hook = m.alloc(Cell::Host(
+        primitive as *const () as usize,
+        0,
+        Object::default(),
+    ));
+    m.set(object, &m.text(key), hook);
+    let exact = m.string("9007199254740993".into());
+    m.set(object, "exotic", exact);
+    m.buffer_builtin("seq.fill", view, &[object]);
+    let hint = m.get(object, "hint");
+    assert_eq!(m.text(hint), "number");
+    assert_eq!(m.bigint_word(view, 0), Some((10, 9007199254740993)));
+
+    m.set(object, "exotic", object);
+    m.set(view, "0", object);
+    let error = m.take_exception();
+    let name = m.get(error, "name");
+    assert_eq!(m.text(name), "TypeError");
+    assert_eq!(m.bigint_word(view, 0), Some((10, 9007199254740993)));
+
+    let throwing = m.alloc(Cell::Host(
+        throw_receiver as *const () as usize,
+        0,
+        Object::default(),
+    ));
+    m.set(object, &m.text(key), throwing);
+    m.set(view, "0", object);
+    assert_eq!(m.take_exception(), object);
+    assert_eq!(m.bigint_word(view, 0), Some((10, 9007199254740993)));
+}
+
+#[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn bigint_host_writes_coerce_image_objects_and_propagate_exceptions() {
     use crate::aot::{

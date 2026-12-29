@@ -59,6 +59,7 @@ pub(crate) fn coerce_string(vm: &mut Vm, bits: u64) -> Result<V, String> {
 
 pub(crate) fn coerce_bigint_word(vm: &mut Vm, value: V) -> Result<u64, String> {
     if vm.native_cells.active.is_null() && vm.native_cells.owner.is_null() {
+        let value = vm.number_primitive(value)?;
         let bits = vm
             .host_primitive(value)?
             .ok_or("Expected a BigInt value.")?;
@@ -153,6 +154,7 @@ fn symbol(c: &Calls<'_>, name: &str) -> Option<u64> {
         "\0s1" => js::SYMBOL_TO_STRING_TAG,
         "\0s2" => js::SYMBOL_ASYNC_ITERATOR,
         "\0s3" => js::SYMBOL_HAS_INSTANCE,
+        crate::engine::SYMBOL_TO_PRIMITIVE => js::SYMBOL_TO_PRIMITIVE,
         _ => return None,
     };
     Some(c.bindings.intrinsics[&id].bits)

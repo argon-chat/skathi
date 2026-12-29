@@ -206,7 +206,7 @@ impl Vm {
         receiver: V,
         name: &str,
     ) -> Result<Option<bool>, String> {
-        if self.proxy(receiver).is_none() {
+        if self.proxy(receiver).is_none() && !matches!(self.cell(receiver), Some(Cell::Typed)) {
             return Ok(None);
         }
         let deleted = super::props::delete_key(self, receiver, name);
@@ -334,10 +334,16 @@ impl Vm {
         value.map(|v| self.host_result(v)).transpose()
     }
 
-    pub(crate) fn host_set(&mut self, target: V, name: &str, bits: u64) -> Result<(), String> {
+    pub(crate) fn host_set(&mut self, target: V, name: &str, bits: u64) -> Result<bool, String> {
+        if matches!(self.cell(target), Some(Cell::Typed))
+            && let Some((_, attrs, pair)) = self.host_descriptor(target, name)
+            && pair.map_or(attrs & 1 == 0, |[_, set]| set == U)
+        {
+            return Ok(false);
+        }
         let value = self.host_value(bits)?;
         let result = self.set(target, name, value);
-        self.host_result(result).map(|_| ())
+        self.host_result(result).map(|_| true)
     }
 }
 

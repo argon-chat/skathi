@@ -25,6 +25,18 @@ pub(in crate::aot::entry) fn length(c: &mut Calls<'_>, base: u64) -> Result<usiz
     Ok(len)
 }
 
+// Avoid interning a name for every hole. Accessors and Object.prototype
+// properties already have a key, but Array.prototype can have raw elements.
+pub(super) fn plain_hole(c: &mut Calls<'_>, base: u64, index: usize) -> bool {
+    let array = c.bindings.intrinsics[&js::ARRAY_PROTOTYPE].bits;
+    let object = c.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits;
+    objects::parent(c, base) == array
+        && matches!(c.vm.native_cell(array), Some(NativeCell::Array(a)) if index >= a.len())
+        && objects::parent(c, array) == object
+        && objects::parent(c, object) == super::NULL
+        && c.layout.lookup(&c.image, &index.to_string()).is_none()
+}
+
 // Missing elements stay holes for HasProperty-based methods. Methods using
 // Get must instead run the get trap even when the property does not exist.
 pub(in crate::aot::entry) fn element(
@@ -43,6 +55,9 @@ pub(in crate::aot::entry) fn element(
             let value = a.elements().nth(index).unwrap_or(0);
             if value != 0 {
                 return Ok(value);
+            }
+            if plain_hole(c, base, index) {
+                return Ok(if check { 0 } else { UNDEF });
             }
         }
         Some(NativeCell::String(_)) => return keyed::read(c, base, enc_i32(index as i32)),

@@ -142,6 +142,12 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
             let result = c.vm.aot_buffer_method("seq.reverse", handle, &[])?;
             c.bindings.wrap(c.vm, result)
         }
+        js::TYPED_ARRAY_PROTO_TO_REVERSED => {
+            let (bits, to) = super::output(c, k, len)?;
+            c.vm.copy_typed(to, 0, handle, 0, len)?;
+            c.vm.aot_buffer_method("seq.reverse", to, &[])?;
+            Ok(bits)
+        }
         js::TYPED_ARRAY_PROTO_SLICE => {
             let (start, end) = bounds(c, len, args)?;
             let count = end.saturating_sub(start);
@@ -156,7 +162,6 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
         }
         js::TYPED_ARRAY_PROTO_SET => set(c, handle, arg(0), arg(1)),
         js::TYPED_ARRAY_PROTO_SORT
-        | js::TYPED_ARRAY_PROTO_TO_REVERSED
         | js::TYPED_ARRAY_PROTO_TO_SORTED
         | js::TYPED_ARRAY_PROTO_WITH => {
             let replacement = if id == js::TYPED_ARRAY_PROTO_WITH {
@@ -181,15 +186,12 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
                 None
             };
             let mut list = values(c, handle, 0, len)?;
-            match id {
-                js::TYPED_ARRAY_PROTO_TO_REVERSED => list.reverse(),
-                js::TYPED_ARRAY_PROTO_WITH => {
-                    let (i, value) = replacement.unwrap();
-                    *list
-                        .get_mut(i)
-                        .ok_or("TypedArray.with index out of bounds.")? = value;
-                }
-                _ => sort::stable(c, &mut list, arg(0), true)?,
+            if let Some((i, value)) = replacement {
+                *list
+                    .get_mut(i)
+                    .ok_or("TypedArray.with index out of bounds.")? = value;
+            } else {
+                sort::stable(c, &mut list, arg(0), true)?;
             }
             if id == js::TYPED_ARRAY_PROTO_SORT {
                 write_values(c, handle, 0, &list)?;

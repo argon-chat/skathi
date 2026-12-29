@@ -22,6 +22,7 @@ struct Continuation {
 }
 mod stdlib;
 pub type V = u64;
+pub(crate) const SYMBOL_TO_PRIMITIVE: &str = "\0s4";
 const TAG: u64 = 0x7ff9000000000000;
 pub const U: V = TAG;
 pub const N: V = TAG + 1;
