@@ -102,7 +102,7 @@ table! {m,a,b,c;
     m.mutate_items(a, |xs| xs.push(b)).unwrap();
     a
  } else { m.fail("Cannot append to non-array") },
- Spread=>if let (Some(Cell::List(_)), Some(src)) = (m.cell(a), m.sequence_snapshot(b)) {
+ Spread=>if matches!(m.cell(a), Some(Cell::List(_))) && let Some(src) = m.sequence_snapshot(b) {
     m.mutate_items(a, |xs| xs.extend(src)).unwrap();
     a
  } else { m.fail("Expected array spread") },

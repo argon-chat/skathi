@@ -454,22 +454,75 @@ impl Vm {
     }
 
     pub(crate) fn aot_typed_get(&self, v: V, index: usize) -> Option<u64> {
-        self.typed_get(v, index).map(enc)
+        self.typed_number(v, index).map(enc)
     }
 
     pub(crate) fn typed_len(&self, v: V) -> Option<usize> {
         self.typed_view(v).map(|view| view.len)
     }
 
+    pub(crate) fn subarray_source(&self, v: V) -> Option<(u32, V, usize)> {
+        let view = self.typed_view(v)?;
+        let offset = view.requested.map_or(view.offset, |(offset, _)| offset);
+        Some((view.k, view.ab, offset))
+    }
+
     fn typed_view(&self, v: V) -> Option<View> {
         self.buffer_view(v).filter(|view| view.k != DATA_VIEW)
     }
 
-    pub(in crate::engine) fn typed_get(&self, v: V, index: usize) -> Option<V> {
+    fn typed_number(&self, v: V, index: usize) -> Option<V> {
         let view = self.typed_view(v)?;
         let b = self.bridge.buffers.bytes(view.ab)?;
         (!matches!(view.k, 10 | 11) && index < view.len)
             .then(|| b.read(view.k, view.offset + index * width(view.k)))
+    }
+
+    pub(in crate::engine) fn typed_get(&mut self, v: V, index: usize) -> Option<V> {
+        if let Some(value) = self.typed_number(v, index) {
+            return Some(value);
+        }
+        let (kind, word) = self.bigint_word(v, index)?;
+        Some(
+            crate::aot::entry::bigint::from_word(self, kind, word)
+                .and_then(|value| self.host_value(value.bits))
+                .unwrap_or_else(|e| self.fail(e)),
+        )
+    }
+
+    fn typed_word(&mut self, k: u32, value: V) -> Option<u64> {
+        let word = if matches!(k, 10 | 11) {
+            crate::aot::entry::coerce_bigint_word(self, value)
+        } else if matches!(
+            self.cell(value),
+            Some(Cell::Aot(crate::aot::cell::NativeCell::BigInt(_)))
+        ) {
+            Err("Cannot convert a BigInt to a number.".into())
+        } else {
+            return Some(encode(k, self.number(value)));
+        };
+        match word {
+            Ok(word) => Some(word),
+            Err(message) => {
+                if !self.failed() {
+                    let error = self.error_object("TypeError", message);
+                    self.raise(error);
+                }
+                None
+            }
+        }
+    }
+
+    pub(in crate::engine) fn typed_set(&mut self, v: V, index: usize, value: V) {
+        let Some(k) = self.typed_view(v).map(|view| view.k) else {
+            return;
+        };
+        if let Some(word) = self.typed_word(k, value)
+            && let Some((view, b)) = self.typed_parts(v)
+            && index < view.len
+        {
+            b.write(k, view.offset + index * width(k), word);
+        }
     }
 
     pub(crate) fn aot_typed_new(&mut self, k: u32, args: &[V]) -> Result<V, String> {
@@ -628,6 +681,27 @@ impl Vm {
         start: usize,
         count: usize,
     ) -> Result<(), String> {
+        self.copy_elements::<false>(target, offset, source, start, count)
+    }
+
+    pub(crate) fn slice_typed(
+        &mut self,
+        target: V,
+        source: V,
+        start: usize,
+        count: usize,
+    ) -> Result<(), String> {
+        self.copy_elements::<true>(target, 0, source, start, count)
+    }
+
+    fn copy_elements<const FORWARD: bool>(
+        &mut self,
+        target: V,
+        offset: usize,
+        source: V,
+        start: usize,
+        count: usize,
+    ) -> Result<(), String> {
         let invalid = "Typed array range is out of bounds.";
         let (src, from) = self.typed_parts(source).ok_or(invalid)?;
         let (dst, to) = self.typed_parts(target).ok_or(invalid)?;
@@ -644,17 +718,24 @@ impl Vm {
         if matches!(src.k, 10 | 11) != matches!(dst.k, 10 | 11) {
             return Err("Cannot mix BigInt and number typed arrays.".into());
         }
-        if src.k == dst.k || matches!(src.k, 10 | 11) {
+        let source_addr = from.ptr().addr() + begin;
+        let target_addr = to.ptr().addr() + out;
+        let overlap =
+            source_addr < target_addr + count * dw && target_addr < source_addr + count * sw;
+        if FORWARD && overlap && src.k == dst.k {
+            // A slice species can alias the source. Each byte observes previous writes.
+            for i in 0..count * sw {
+                to.write(2, out + i, from.read_word(2, begin + i));
+            }
+            return Ok(());
+        }
+        if src.k == dst.k || (matches!(src.k, 10 | 11) && !(FORWARD && overlap)) {
             // SAFETY: both ranges are in bounds. copy permits overlapping subarrays.
             unsafe { ptr::copy(from.ptr().add(begin), to.ptr().add(out), count * sw) }
             return Ok(());
         }
         let snapshot;
-        let source_addr = from.ptr().addr() + begin;
-        let target_addr = to.ptr().addr() + out;
-        let (from, begin) = if source_addr < target_addr + count * dw
-            && target_addr < source_addr + count * sw
-        {
+        let (from, begin) = if !FORWARD && overlap {
             snapshot = Bytes::new(count * sw).ok_or("Unable to copy the typed array.")?;
             // SAFETY: the snapshot is distinct and fits the checked range, even for aliased external buffers.
             unsafe { ptr::copy_nonoverlapping(from.ptr().add(begin), snapshot.ptr(), count * sw) }
@@ -663,13 +744,23 @@ impl Vm {
             (from, begin)
         };
         for i in 0..count {
-            let value = f64::from_bits(from.read(src.k, begin + i * sw));
-            to.write(dst.k, out + i * dw, encode(dst.k, value));
+            let word = if matches!(src.k, 10 | 11) {
+                from.read_word(src.k, begin + i * sw)
+            } else {
+                encode(dst.k, f64::from_bits(from.read(src.k, begin + i * sw)))
+            };
+            to.write(dst.k, out + i * dw, word);
         }
         Ok(())
     }
 
     pub(crate) fn fill_typed(&mut self, v: V, start: usize, end: usize, x: f64) {
+        if let Some(view) = self.typed_view(v) {
+            self.fill_word(v, start, end, encode(view.k, x));
+        }
+    }
+
+    fn fill_word(&mut self, v: V, start: usize, end: usize, word: u64) {
         let Some((view, b)) = self.typed_parts(v) else {
             return;
         };
@@ -678,7 +769,6 @@ impl Vm {
             return;
         }
         let w = width(view.k);
-        let word = encode(view.k, x);
         if w == 1 || word == 0 {
             // SAFETY: the range is clipped to the attached view.
             unsafe {
@@ -819,8 +909,9 @@ impl Vm {
             let len = source.len();
             let w = width(k);
             let b = Bytes::new(len.checked_mul(w)?)?;
-            for (i, &v) in source.iter().enumerate() {
-                b.write(k, i * w, encode(k, self.number(v)));
+            for i in 0..len {
+                let v = self.items(a)?.get(i).copied().unwrap_or(U);
+                b.write(k, i * w, self.typed_word(k, v)?);
             }
             let ab = self.attach_buffer(b)?;
             return self.attach_view(ab, k, 0, Some(len));
@@ -935,13 +1026,13 @@ impl Vm {
                 let Some(offset) = offset.filter(|&o| o <= len && count <= len - o) else {
                     return Some(self.fail("Typed array write out of range"));
                 };
-                if let Some(source) = self.items(a) {
-                    for (i, &x) in source.iter().enumerate() {
-                        b.write(
-                            k,
-                            view.offset + (offset + i) * width(k),
-                            encode(k, self.number(x)),
-                        );
+                if self.items(a).is_some() {
+                    for i in 0..count {
+                        let x = self.sequence_item(a, i).unwrap_or(U);
+                        self.typed_set(receiver, offset + i, x);
+                        if self.failed() {
+                            return Some(U);
+                        }
                     }
                 } else if let Err(e) = self.copy_typed(receiver, offset, a, 0, count) {
                     return Some(self.fail(e));
@@ -949,9 +1040,11 @@ impl Vm {
                 Some(U)
             }
             "fill" => {
-                let x = self.number(a);
+                let Some(word) = self.typed_word(k, a) else {
+                    return Some(U);
+                };
                 let (start, end) = self.view_range(len, args.get(1..).unwrap_or_default());
-                self.fill_typed(receiver, start, end, x);
+                self.fill_word(receiver, start, end, word);
                 Some(receiver)
             }
             "reverse" => {
@@ -1016,6 +1109,118 @@ impl Vm {
             }
         }
         Some(info)
+    }
+}
+
+#[test]
+fn bigint_sequences_preserve_words_in_generic_methods_and_promises() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    for (k, last) in [(10, "-1"), (11, "18446744073709551615")] {
+        let view = m.aot_typed_new(k, &[num(2.)]).unwrap();
+        m.write_bigint(view, 0, 7);
+        m.write_bigint(view, 1, u64::MAX);
+        let joined = m.sequence(view, "join", &[]);
+        assert_eq!(m.text(joined), format!("7,{last}"));
+        let first = m.sequence(view, "at", &[num(0.)]);
+        assert_eq!(m.text(first), "7");
+        assert!(!m.equal(first, num(7.)));
+        let indexed = m.get(view, "0");
+        assert!(m.equal(first, indexed));
+        assert!(m.truth(first));
+        let promise = m.promise_call("Promise.all", U, &[view], false);
+        m.drain_jobs();
+        let result = m.promise_state(promise).unwrap().unwrap();
+        let items = m.items(result).unwrap();
+        assert!(m.equal(items[0], first));
+        assert_eq!(m.text(items[1]), last);
+        m.write_bigint(view, 0, 0);
+        let zero = m.get(view, "0");
+        assert!(!m.truth(zero));
+        assert!(!m.equal(zero, first));
+        assert!(!m.failed());
+    }
+}
+
+#[test]
+fn bigint_view_writes_convert_before_storing_and_reject_numbers() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    for k in [10, 11] {
+        let input = m.aot_typed_new(k, &[num(1.)]).unwrap();
+        let word = (1 << 60) + 3;
+        m.write_bigint(input, 0, word);
+        let big = m.get(input, "0");
+        let text = m.string("-1".into());
+        let list = m.array(vec![big, text]);
+        let ctor = m.get(m.global, type_name(k));
+        let view = m.call(ctor, U, &[list]);
+        assert_eq!(m.bigint_word(view, 0), Some((k, word)));
+        assert_eq!(m.bigint_word(view, 1), Some((k, u64::MAX)));
+        m.set(view, "1", big);
+        assert_eq!(m.bigint_word(view, 1), Some((k, word)));
+        m.buffer_builtin("seq.fill", view, &[text]);
+        assert_eq!(m.bigint_word(view, 0), Some((k, u64::MAX)));
+        m.buffer_builtin("seq.set", view, &[list]);
+        assert_eq!(m.bigint_word(view, 0), Some((k, word)));
+        let bad = m.array(vec![num(2.)]);
+        let numeric = m.aot_typed_new(2, &[num(1.)]).unwrap();
+        for op in ["index", "constructor", "seq.set", "seq.fill", "numeric"] {
+            match op {
+                "index" => {
+                    m.set(view, "0", num(2.));
+                }
+                "constructor" => {
+                    m.call(ctor, U, &[bad]);
+                }
+                "numeric" => {
+                    m.set(numeric, "0", big);
+                }
+                "seq.set" => {
+                    m.buffer_builtin(op, view, &[bad]);
+                }
+                _ => {
+                    m.buffer_builtin(op, view, &[num(2.)]);
+                }
+            }
+            assert!(m.failed(), "{op}");
+            let error = m.take_exception();
+            let name = m.get(error, "name");
+            assert_eq!(m.text(name), "TypeError", "{op}");
+            assert_eq!(m.bigint_word(view, 0), Some((k, word)));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn bigint_host_writes_coerce_image_objects_and_propagate_exceptions() {
+    use crate::aot::{
+        entry::{tests::compile, Instance},
+        Image,
+    };
+    let bytes = compile(
+        r#"
+        globalThis.good = { valueOf() { return 18446744073709551619n; } };
+        globalThis.marker = new Error("marker");
+        globalThis.bad = { valueOf() { throw globalThis.marker; } };
+    "#,
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut instance = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: the owner stays pinned and retains the three globals during conversion.
+    unsafe {
+        let g = instance.context();
+        instance.evaluate(1).unwrap();
+        let [good, bad, marker] = ["good", "bad", "marker"].map(|name| {
+            let value = instance.global(name).unwrap();
+            vm(g).host_value(value.bits).unwrap()
+        });
+        let m = vm(g);
+        let view = m.aot_typed_new(11, &[num(1.)]).unwrap();
+        m.set(view, "0", good);
+        assert_eq!(m.bigint_word(view, 0), Some((11, 3)));
+        m.set(view, "0", bad);
+        assert_eq!(m.take_exception(), marker);
+        assert_eq!(m.bigint_word(view, 0), Some((11, 3)));
     }
 }
 

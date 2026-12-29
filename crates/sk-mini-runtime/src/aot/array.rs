@@ -258,15 +258,19 @@ impl Array {
                 return Ok(false);
             }
             if len < prev {
-                if r.level >= Integrity::Sealed {
-                    if let Some(last) = self.storage[len + 1..=prev]
+                let sealed = r.level >= Integrity::Sealed;
+                if sealed
+                    && let Some(last) = self.storage[len + 1..=prev]
                         .iter()
                         .rposition(|&v| kind.boxed(v) != 0)
-                    {
-                        len += last + 1;
-                    }
-                } else if let Some((&last, _)) =
-                    r.indices.range(len..).rev().find(|(_, a)| !a.configurable)
+                {
+                    len += last + 1;
+                }
+                if let Some((&last, _)) = r
+                    .indices
+                    .range(len..)
+                    .rev()
+                    .find(|(_, a)| sealed || !a.configurable)
                 {
                     len = last + 1;
                 }
@@ -403,24 +407,7 @@ impl Array {
             return Err("Invalid array replacement range.".into());
         }
         let end = len - remove + items.len();
-        if self.restrictions.is_some() {
-            if end > len {
-                for i in (at + remove..len).rev() {
-                    self.put(i + (end - len), self.kind().boxed(self.storage[i + 1]))?;
-                }
-            } else if end < len {
-                for i in at + remove..len {
-                    self.put(i - (len - end), self.kind().boxed(self.storage[i + 1]))?;
-                }
-                for i in (end..len).rev() {
-                    self.put(i, 0)?;
-                }
-            }
-            for (i, &item) in items.iter().enumerate() {
-                self.put(at + i, item)?;
-            }
-            return self.set_len(end);
-        }
+        debug_assert!(self.allows_bulk_writes());
         if end > len {
             self.set_len(end)?;
         }

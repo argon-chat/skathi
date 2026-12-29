@@ -89,10 +89,13 @@ impl Property {
                 let Ok(index) = self.name.parse::<usize>() else {
                     return Ok(None);
                 };
-                return Ok(a
-                    .elements()
-                    .nth(index)
-                    .filter(|&v| v != 0 && a.enumerable(index)));
+                if !a.enumerable(index) {
+                    return Ok(None);
+                }
+                if let Some(key) = a.accessor(index) {
+                    return objects::get(c, base, key);
+                }
+                return Ok(a.elements().nth(index).filter(|&v| v != 0));
             }
             if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base) {
                 let key = c.layout.intern(&c.image, &self.name)?;
@@ -190,7 +193,7 @@ pub(super) fn properties(
                 if (v != 0 || a.accessor(i).is_some()) && (all || a.enumerable(i)) {
                     result.push(Property {
                         name: i.to_string(),
-                        key: a.accessor(i),
+                        key: None,
                         value: UNDEF,
                     });
                 }
@@ -590,6 +593,34 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 mod tests {
     use super::super::{tests::fixture, Value};
     use super::*;
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn array_enumeration_observes_replaced_index_getters() {
+        fixture(
+            r#"() {
+                let reads = 0;
+                function source() {
+                    const a = [1, 2, 3];
+                    Object.defineProperty(a, "0", { get() {
+                        Object.defineProperty(a, "1", { get() { return ++reads + 10; } });
+                        Object.defineProperty(a, "2", { enumerable: false });
+                        return 1;
+                    } });
+                    return a;
+                }
+                const values = Object.values(source());
+                const entries = Object.entries(source());
+                const copy = Object.assign({}, source());
+                return [values.join(), entries.join(), copy[1], reads].join("|");
+            }"#,
+            |m, f| {
+                // SAFETY: the getter and its array are local to the synchronous entry.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(m.text(&result).unwrap(), "1,11|0,1,1,12|13|3");
+            },
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]

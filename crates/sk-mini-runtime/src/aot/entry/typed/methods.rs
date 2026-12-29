@@ -1,7 +1,5 @@
 use super::{
-    arrays,
-    buffer::{index, range},
-    checked_length, from_values, numbers, objects, view, Calls, UNDEF, V,
+    arrays, buffer::index, checked_length, from_values, numbers, objects, view, Calls, UNDEF, V,
 };
 use crate::aot::abi::js;
 use crate::aot::entry::{keyed, sort};
@@ -55,8 +53,38 @@ fn set(c: &mut Calls<'_>, handle: V, source: u64, offset: u64) -> Result<u64, St
     Ok(UNDEF)
 }
 
+fn bounds(c: &mut Calls<'_>, len: usize, args: &[u64]) -> Result<(usize, usize), String> {
+    let mut at = |i, default| match args.get(i).copied() {
+        None | Some(UNDEF) => Ok(default),
+        Some(v) => numbers::coerce(c, v).map(|n| arrays::bound(len as i64, n as i64)),
+    };
+    Ok((at(0, 0)?, at(1, len)?))
+}
+
+fn subarray(c: &mut Calls<'_>, receiver: u64, handle: V, args: &[u64]) -> Result<u64, String> {
+    let (k, buffer, offset) = c.vm.subarray_source(handle).ok_or("Missing typed array.")?;
+    let len = c.vm.typed_len(handle).unwrap();
+    let tracking = c.vm.aot_view_mode(handle) & 1 != 0 && args.get(1).is_none_or(|&v| v == UNDEF);
+    let (start, end) = bounds(c, len, args)?;
+    let ty = super::TYPES.iter().find(|r| r.kind == k).unwrap();
+    let offset = offset + start * ty.width as usize;
+    let ctor =
+        super::custom_species(c, receiver, k)?.unwrap_or(c.bindings.intrinsics[&ty.class.id].bits);
+    let buffer = c.bindings.wrap(c.vm, buffer)?;
+    let values = [
+        buffer,
+        redjs::webapi::util::enc_f64(offset as f64),
+        enc_i32(end.saturating_sub(start) as i32),
+    ];
+    let argc = if tracking { 2 } else { 3 };
+    super::construct_species(c, ctor, k, &values[..argc], 0).map(|p| p.0)
+}
+
 pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
     let handle = view(c, receiver).ok_or("Expected a typed array receiver.")?;
+    if id == js::TYPED_ARRAY_PROTO_SUBARRAY {
+        return subarray(c, receiver, handle, args);
+    }
     let k =
         c.vm.aot_view_kind(handle)
             .ok_or("The typed array is detached or out of bounds.")?;
@@ -110,66 +138,21 @@ pub(super) fn call(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> R
             }
             Ok(receiver)
         }
-        js::TYPED_ARRAY_PROTO_REVERSE
-        | js::TYPED_ARRAY_PROTO_SLICE
-        | js::TYPED_ARRAY_PROTO_SUBARRAY => {
-            let result = match id {
-                js::TYPED_ARRAY_PROTO_REVERSE => {
-                    c.vm.aot_buffer_method("seq.reverse", handle, &[])?
-                }
-                _ => {
-                    let values = range(c, args)?;
-                    if let Some(ctor) = super::custom_species(c, receiver, k)? {
-                        let start = arrays::bound(len as i64, f64::from_bits(values[0]) as i64);
-                        let end = if arg(1) == UNDEF {
-                            len
-                        } else {
-                            arrays::bound(len as i64, f64::from_bits(values[1]) as i64)
-                        };
-                        let count = end.saturating_sub(start);
-                        if id == js::TYPED_ARRAY_PROTO_SLICE {
-                            let (bits, to) = super::construct_species(
-                                c,
-                                ctor,
-                                k,
-                                &[enc_i32(count as i32)],
-                                count,
-                            )?;
-                            if count > 0 {
-                                let n = checked_length(c, handle)?.min(end).saturating_sub(start);
-                                if n != 0 {
-                                    c.vm.copy_typed(to, 0, handle, start, n)?;
-                                }
-                            }
-                            return Ok(bits);
-                        }
-                        let buffer =
-                            c.vm.buffer_get(handle, "buffer")
-                                .ok_or("Missing typed array buffer.")?;
-                        let offset =
-                            c.vm.buffer_get(handle, "byteOffset")
-                                .ok_or("Missing typed array offset.")?;
-                        let width =
-                            super::TYPES.iter().find(|r| r.kind == k).unwrap().width as usize;
-                        let offset = f64::from_bits(offset) as usize + start * width;
-                        let buffer = c.bindings.wrap(c.vm, buffer)?;
-                        let args = [buffer, enc_i32(offset as i32), enc_i32(count as i32)];
-                        let argc = if c.vm.aot_view_mode(handle) & 1 != 0 && arg(1) == UNDEF {
-                            2
-                        } else {
-                            3
-                        };
-                        return super::construct_species(c, ctor, k, &args[..argc], 0).map(|p| p.0);
-                    }
-                    let key = if id == js::TYPED_ARRAY_PROTO_SLICE {
-                        "seq.slice"
-                    } else {
-                        "seq.subarray"
-                    };
-                    c.vm.aot_buffer_method(key, handle, &values)?
-                }
-            };
+        js::TYPED_ARRAY_PROTO_REVERSE => {
+            let result = c.vm.aot_buffer_method("seq.reverse", handle, &[])?;
             c.bindings.wrap(c.vm, result)
+        }
+        js::TYPED_ARRAY_PROTO_SLICE => {
+            let (start, end) = bounds(c, len, args)?;
+            let count = end.saturating_sub(start);
+            let (bits, to) = super::species_output(c, receiver, k, count)?;
+            if count > 0 {
+                let n = checked_length(c, handle)?.min(end).saturating_sub(start);
+                if n != 0 {
+                    c.vm.slice_typed(to, handle, start, n)?;
+                }
+            }
+            Ok(bits)
         }
         js::TYPED_ARRAY_PROTO_SET => set(c, handle, arg(0), arg(1)),
         js::TYPED_ARRAY_PROTO_SORT

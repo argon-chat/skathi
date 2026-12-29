@@ -329,8 +329,7 @@ pub(super) fn read(c: &mut Calls<'_>, handle: V, index: usize) -> Result<Option<
         return Ok(Some(value));
     }
     match c.vm.bigint_word(handle, index) {
-        Some((10, word)) => super::bigint::from_i64(c, word as i64).map(Some),
-        Some((11, word)) => super::bigint::from_u64(c, word).map(Some),
+        Some((kind, word)) => Ok(Some(super::bigint::from_word(c.vm, kind, word)?.bits)),
         _ => Ok(None),
     }
 }

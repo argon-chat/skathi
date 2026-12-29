@@ -23,7 +23,7 @@ mod json;
 mod locale;
 pub(crate) use json::import_json;
 pub(super) use locale::pattern::Formatter;
-mod bigint;
+pub(crate) mod bigint;
 mod boxed;
 mod math;
 mod numbers;
@@ -33,10 +33,10 @@ mod regexp;
 mod side;
 mod sort;
 pub(crate) use callbacks::{
-    coerce_string, construct, define_property, delete_property, dispatch, has_property,
-    image_error, json_unbox, own_data, own_keys, plain_object, proxy_target, read_global,
-    read_property, read_symbol, reflect_construct, registered_symbol, throw_host, wrapper_method,
-    write_property,
+    coerce_bigint_word, coerce_string, construct, define_property, delete_property, dispatch,
+    has_property, image_error, json_unbox, own_data, own_keys, plain_object, proxy_key_list,
+    proxy_target, read_global, read_property, read_symbol, reflect_construct, registered_symbol,
+    throw_host, wrapper_method, write_property,
 };
 mod constants;
 mod control;

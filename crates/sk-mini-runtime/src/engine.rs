@@ -1,5 +1,6 @@
 mod atoms;
 mod bridge;
+use crate::aot::{cell::NativeCell, entry::bigint};
 pub use bridge::script_runtime;
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -476,14 +477,14 @@ impl Vm {
             _ => None,
         }
     }
-    pub(crate) fn sequence_item(&self, v: V, i: usize) -> Option<V> {
+    pub(crate) fn sequence_item(&mut self, v: V, i: usize) -> Option<V> {
         match self.cell(v)? {
             Cell::List(xs) => xs.get(i).copied(),
             Cell::Typed => self.typed_get(v, i),
             _ => None,
         }
     }
-    pub(crate) fn sequence_snapshot(&self, v: V) -> Option<Vec<V>> {
+    pub(crate) fn sequence_snapshot(&mut self, v: V) -> Option<Vec<V>> {
         match self.cell(v)? {
             Cell::List(xs) => Some(xs.clone()),
             Cell::Typed => (0..self.typed_len(v)?)
@@ -610,6 +611,7 @@ impl Vm {
             },
             _ if let Some(s) = self.str_ref(v) => s.to_owned(),
             _ => match self.cell(v) {
+                Some(Cell::Aot(NativeCell::BigInt(words))) => bigint::read(words).to_string(),
                 Some(Cell::List(xs)) => xs
                     .iter()
                     .map(|&x| {
@@ -640,6 +642,9 @@ impl Vm {
                 let x = f64::from_bits(v);
                 x != 0. && !x.is_nan()
             }
+            _ if let Some(Cell::Aot(NativeCell::BigInt(words))) = self.cell(v) => {
+                !bigint::is_zero(words)
+            }
             _ => self.str_ref(v) != Some(""),
         }
     }
@@ -649,6 +654,11 @@ impl Vm {
         }
         if a == b {
             return true;
+        }
+        if let (Some(Cell::Aot(NativeCell::BigInt(x))), Some(Cell::Aot(NativeCell::BigInt(y)))) =
+            (self.cell(a), self.cell(b))
+        {
+            return bigint::equal(x, y);
         }
         let (Some(left), Some(right)) = (self.str_ref(a), self.str_ref(b)) else {
             return false;

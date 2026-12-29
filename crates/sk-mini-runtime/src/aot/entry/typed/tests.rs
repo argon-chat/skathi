@@ -66,6 +66,73 @@ fn typed_species_respects_constructor_getters_and_custom_views() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_slice_keeps_the_requested_length_across_species_resizes() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(4, {maxByteLength: 8});
+        const source = new Uint8Array(buffer);
+        source.set([2, 4, 6, 8]);
+        Object.defineProperty(source, "constructor", {
+            get() { buffer.resize(2); return undefined; }
+        });
+        const shrunk = source.slice(-3);
+        const tracking = new Uint8Array(buffer);
+        Object.defineProperty(tracking, "constructor", {
+            get() { buffer.resize(8); return { [Symbol.species]: Uint8Array }; }
+        });
+        const grown = tracking.slice(1);
+        return [shrunk.length, shrunk[0], shrunk[1] ?? -1, shrunk[2] ?? -1, grown.length, grown[0]];
+    }"#,
+        &[3., 4., 0., 0., 1., 4.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_slice_reads_overlapping_species_results_in_order() {
+    numbers(
+        r#"() {
+        const bytes = new Uint8Array([1, 2, 3, 4]);
+        Object.defineProperty(bytes, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new Uint8Array(bytes.buffer, 1, n); }
+        }});
+        const a = bytes.slice(0, 3);
+        const source = new Uint8Array([255, 2, 3, 4]);
+        Object.defineProperty(source, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new Int8Array(source.buffer, 1, n); }
+        }});
+        const b = source.slice(0, 3);
+        const words = new BigInt64Array([-1n, 2n, 3n]);
+        Object.defineProperty(words, "constructor", { value: {
+            [Symbol.species]: function(n: number) { return new BigUint64Array(words.buffer, 8, n); }
+        }});
+        const c = words.slice(0, 2);
+        return [a[0], a[1], a[2], b[0], b[1], b[2], c[1] === 18446744073709551615n ? 1 : 0];
+    }"#,
+        &[1., 1., 1., -1., -1., -1., 1.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_subarray_keeps_the_original_offset_across_species_resizes() {
+    numbers(
+        r#"() {
+        const buffer = new ArrayBuffer(12, {maxByteLength: 16});
+        const source = new Uint16Array(buffer, 4, 4);
+        Object.defineProperty(source, "constructor", {
+            get() { buffer.resize(8); return { [Symbol.species]: Uint8Array }; }
+        });
+        const first = source.subarray(1, 3);
+        const empty = source.subarray();
+        return [first.byteOffset, first.length, source.byteOffset, empty.byteOffset, empty.length];
+    }"#,
+        &[6., 2., 0., 4., 0.],
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn large_buffer_views_share_the_last_page() {
     numbers(
         r#"() {

@@ -790,7 +790,11 @@ mod tests {
     fn uncaught_custom_errors_use_only_data_properties() {
         fixture(
             r#"(getter: boolean) {
-                if (getter) throw { get message() { throw new Error("reentered"); } };
+                globalThis.messageReads = 0;
+                if (getter) throw { get message() {
+                    globalThis.messageReads++;
+                    throw new Error("reentered");
+                } };
                 function Failure(text: string) { this.message = text; }
                 throw new Failure("assertion failed");
             }"#,
@@ -801,6 +805,7 @@ mod tests {
                     // SAFETY: this synchronous entry receives only a boxed boolean.
                     let error = unsafe { m.call(f, &[Value::boolean(getter)]) }.unwrap_err();
                     assert!(error.contains(expected), "{error}");
+                    assert_eq!(m.global("messageReads").unwrap().as_number(), Some(0.));
                 }
             },
         );

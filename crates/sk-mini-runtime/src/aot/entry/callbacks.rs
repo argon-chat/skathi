@@ -57,6 +57,32 @@ pub(crate) fn coerce_string(vm: &mut Vm, bits: u64) -> Result<V, String> {
     })
 }
 
+pub(crate) fn coerce_bigint_word(vm: &mut Vm, value: V) -> Result<u64, String> {
+    if vm.native_cells.active.is_null() && vm.native_cells.owner.is_null() {
+        let bits = vm
+            .host_primitive(value)?
+            .ok_or("Expected a BigInt value.")?;
+        return super::bigint::primitive_word(vm, bits);
+    }
+    with_host_frame(vm, |c| {
+        let bits = c.bindings.wrap(c.vm, value)?;
+        super::bigint::to_u64(c, bits)
+    })
+}
+
+pub(crate) fn proxy_key_list(vm: &mut Vm, array: u64) -> Result<Vec<String>, String> {
+    with_host_frame(vm, |c| {
+        let len = super::arrays::access::length(c, array)?;
+        (0..len)
+            .map(|i| {
+                let bits = super::arrays::access::element(c, array, i, false)?;
+                let key = c.vm.host_value(bits)?;
+                Ok(c.vm.text(key))
+            })
+            .collect()
+    })
+}
+
 pub(crate) fn dispatch(vm: &mut Vm, callee: u64, this: V, args: &[V]) -> Result<V, String> {
     with_host_frame(vm, |c| c.redjs_call(callee, this, args))
 }

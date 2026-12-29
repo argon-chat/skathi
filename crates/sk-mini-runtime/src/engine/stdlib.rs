@@ -193,11 +193,11 @@ impl Vm {
                 "localStorage" | "WeakRef" | "Symbol" | "Reflect" | "RegExp" | "Date" | "Set"
                 | "TypeError" | "SyntaxError" | "RangeError" | "ReferenceError" | "EvalError"
                 | "URIError" | "AggregateError" | "ArrayBuffer" | "Uint8ClampedArray"
-                | "Uint32Array" | "Int8Array" | "Int16Array" | "DataView" | "TOML"
-                | "Frequency" | "Map" | "Float32Array" | "Uint8Array" | "Float64Array"
-                | "Int32Array" | "Uint16Array" | "Promise" | "queueMicrotask" | "Error"
-                | "JSON" | "Math" | "Array" | "Object" | "Number" | "String" | "Boolean"
-                | "console" => self.native(key),
+                | "Uint32Array" | "Int8Array" | "Int16Array" | "BigInt64Array"
+                | "BigUint64Array" | "DataView" | "TOML" | "Frequency" | "Map" | "Float32Array"
+                | "Uint8Array" | "Float64Array" | "Int32Array" | "Uint16Array" | "Promise"
+                | "queueMicrotask" | "Error" | "JSON" | "Math" | "Array" | "Object" | "Number"
+                | "String" | "Boolean" | "console" => self.native(key),
                 "undefined" | "PressureObserver" => U,
                 "NaN" => num(f64::NAN),
                 "Infinity" => num(f64::INFINITY),
@@ -212,7 +212,7 @@ impl Vm {
         }
         if matches!(self.cell(v), Some(Cell::Typed)) {
             if let Ok(i) = key.parse::<usize>() {
-                self.buffer_write(v, i, self.number(val));
+                self.typed_set(v, i, val);
             }
             return val;
         }

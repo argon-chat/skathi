@@ -30,7 +30,15 @@ fn allocate(vm: &mut Vm, n: BigInt) -> Result<Value, String> {
     vm.alloc_native(NativeCell::BigInt(words))
 }
 
-pub(super) fn read(words: &[u64]) -> BigInt {
+pub(crate) fn is_zero(words: &[u64]) -> bool {
+    words.len() == 2
+}
+
+pub(crate) fn equal(x: &[u64], y: &[u64]) -> bool {
+    x[0] & SIGN == y[0] & SIGN && x[2..] == y[2..]
+}
+
+pub(crate) fn read(words: &[u64]) -> BigInt {
     let sign = if words[0] & SIGN == 0 {
         Sign::Plus
     } else {
@@ -46,10 +54,25 @@ pub(super) fn read(words: &[u64]) -> BigInt {
 }
 
 pub(super) fn get(c: &Calls<'_>, value: u64) -> Option<BigInt> {
-    match c.vm.native_cell(value) {
+    get_value(c.vm, value)
+}
+
+fn get_value(vm: &Vm, value: u64) -> Option<BigInt> {
+    match vm.native_cell(value) {
         Some(NativeCell::BigInt(words)) => Some(read(words)),
         _ => None,
     }
+}
+
+pub(crate) fn from_word(vm: &mut Vm, kind: u32, word: u64) -> Result<Value, String> {
+    allocate(
+        vm,
+        if kind == 10 {
+            (word as i64).into()
+        } else {
+            word.into()
+        },
+    )
 }
 
 pub(super) fn from_i64(c: &mut Calls<'_>, n: i64) -> Result<u64, String> {
@@ -61,7 +84,12 @@ pub(super) fn from_u64(c: &mut Calls<'_>, n: u64) -> Result<u64, String> {
 }
 
 pub(super) fn to_u64(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
-    let n = convert(c, value, false)?;
+    let value = numbers::primitive(c, value, "number")?;
+    primitive_word(c.vm, value)
+}
+
+pub(super) fn primitive_word(vm: &Vm, value: u64) -> Result<u64, String> {
+    let n = convert_primitive(vm, value, false)?;
     let low = n.iter_u64_digits().next().unwrap_or(0);
     Ok(if n.sign() == Sign::Minus {
         low.wrapping_neg()
@@ -90,10 +118,14 @@ fn parse(s: &str) -> Option<BigInt> {
 
 fn convert(c: &mut Calls<'_>, value: u64, allow_number: bool) -> Result<BigInt, String> {
     let value = numbers::primitive(c, value, "number")?;
+    convert_primitive(c.vm, value, allow_number)
+}
+
+fn convert_primitive(vm: &Vm, value: u64, allow_number: bool) -> Result<BigInt, String> {
     match value {
         FALSE | TRUE => Ok(BigInt::from(value == TRUE)),
-        _ if let Some(n) = get(c, value) => Ok(n),
-        _ if let Some(NativeCell::String(s)) = c.vm.native_cell(value) => {
+        _ if let Some(n) = get_value(vm, value) => Ok(n),
+        _ if let Some(NativeCell::String(s)) = vm.native_cell(value) => {
             parse(&s.to_string_lossy()).ok_or_else(|| "Invalid integer text for BigInt.".into())
         }
         _ if allow_number

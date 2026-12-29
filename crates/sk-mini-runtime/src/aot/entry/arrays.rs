@@ -487,7 +487,7 @@ fn replace(
     count: usize,
     values: &[u64],
 ) -> Result<u64, String> {
-    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(a)) if a.len() == len) {
+    if read(c, base).is_ok_and(|a| a.len() == len && a.allows_bulk_writes()) {
         return mutate(c, base, |a| {
             a.replace(at, count, values)?;
             Ok(enc_i32(a.len() as i32))
@@ -972,6 +972,44 @@ mod tests {
             panic!("Expected an array result");
         };
         a.elements().collect()
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn sealed_array_length_preserves_index_getters() {
+        fixture(
+            r#"() {
+                const a = [1];
+                Object.defineProperty(a, "0", {get() { return 7; }, configurable: true});
+                Object.seal(a);
+                return !Reflect.set(a, "length", 0) && a.length === 1 && a[0] === 7;
+            }"#,
+            |m, f| {
+                // SAFETY: the sealed array and its getter belong to the image.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn splice_reads_and_deletes_index_getters() {
+        fixture(
+            r#"() {
+                const a = [1, 2];
+                Object.defineProperty(a, "1", {get() { return 9; }, configurable: true});
+                a.splice(0, 1);
+                const moved = a[0];
+                a.push(5);
+                return moved === 9 && a[1] === 5;
+            }"#,
+            |m, f| {
+                // SAFETY: all mutations target the entry's own array.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                assert_eq!(result.as_bool(), Some(true));
+            },
+        );
     }
 
     #[test]

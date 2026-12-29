@@ -419,6 +419,11 @@ pub(super) fn resolve(
             base = p.target;
             continue;
         }
+        if let Some(handle) = super::typed::view(c, base)
+            && let Some(index) = descriptors::typed_index(c, key)
+        {
+            return super::typed::read(c, handle, index);
+        }
         if let Some(value) = access::resolved_own(c, base, key)? {
             if read && let Some([get, _]) = descriptors::accessor(c, base, key) {
                 if get == UNDEF {
@@ -447,7 +452,6 @@ pub(super) fn resolve(
         if let Some(&NativeCell::Host(_, handle) | &NativeCell::Method(_, handle)) =
             c.vm.native_cell(base)
             && handle != crate::engine::U
-            && super::typed::view(c, base).is_none()
             && let Some(value) = c.host_get(handle, key)?
         {
             return Ok(Some(value));

@@ -140,6 +140,32 @@ fn native_host_deferred_registration_preserves_intrinsics_and_lazy_accessors() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn typed_views_keep_host_properties_and_native_indexing() {
+    use redjs::webapi::util::{define, enc_i32, make_u8};
+    fixture(
+        r#"(view: Uint8Array & {tag: number}) {
+            return [view.tag, "tag" in view, view[0], view[-1], view.length,
+                    view.byteLength, view.buffer.byteLength, view.join()].join("|");
+        }"#,
+        |m, f| {
+            // SAFETY: the host publishes the view in this instance before the image reads it.
+            unsafe {
+                let g = m.context();
+                let view = make_u8(g, &[7, 8]);
+                define(g, view, "tag", enc_i32(42), 0);
+                define(g, view, "-1", enc_i32(33), 0);
+                define(g, redjs::glue::rjs_global(g), "view", view, 0);
+                m.import_global("view").unwrap();
+                let view = m.global("view").unwrap();
+                let result = m.call(f, &[view]).unwrap();
+                assert_eq!(m.text(&result).unwrap(), "42|true|7||2|2|2|7,8");
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn host_constructs_and_transfers_buffers_through_image_intrinsics() {
     use redjs::webapi::util::{call, define, enc_i32, get, new_array, set_i, UNDEF};
     fixture(
