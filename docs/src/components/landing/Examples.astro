@@ -1,0 +1,340 @@
+---
+import { Image } from "astro:assets";
+import { Code } from "astro:components";
+import wolf from "../../../../logos/logo_single.svg?url";
+import drawPoster from "../../assets/media/draw-poster.webp";
+import fluidsimPoster from "../../assets/media/fluidsim-poster.webp";
+import playerPoster from "../../assets/media/player-poster.webp";
+import rv32Poster from "../../assets/media/rv32-poster.webp";
+import sequencerPoster from "../../assets/media/sequencer-poster.webp";
+import editorPoster from "../../assets/media/sk-editor-poster.webp";
+import editorCodePoster from "../../assets/media/sk-editor-code-poster.webp";
+import weatherPoster from "../../assets/media/weather-poster.webp";
+import CardRow from "../CardRow.astro";
+import Icon from "../Icon.astro";
+import MadeWith from "../MadeWith.astro";
+import SectionIntro from "../SectionIntro.astro";
+import RichText from "../RichText.astro";
+import type { LandingCopy } from "../../i18n";
+
+interface Props {
+  copy: LandingCopy["examples"];
+  copyLabel: string;
+  lang: string;
+}
+
+const { copy, copyLabel, lang } = Astro.props;
+const { demo, editor, counter } = copy;
+const templates = [
+  { id: "player", poster: playerPoster, ...copy.gallery.player },
+  { id: "draw", poster: drawPoster, ...copy.gallery.draw },
+  { id: "weather", poster: weatherPoster, ...copy.gallery.weather },
+  { id: "sequencer", poster: sequencerPoster, ...copy.gallery.sequencer },
+  { id: "rv32", poster: rv32Poster, ...copy.gallery.rv32 },
+  { id: "fluidsim", poster: fluidsimPoster, ...copy.gallery.fluidsim },
+];
+
+const greeting = demo.greeting;
+const clicks = (count: string) => counter.other.replace("{count}", count);
+const initial = counter[new Intl.PluralRules(lang).select(0)] ?? counter.other;
+const forms = Object.fromEntries(Object.entries(counter).map(([key, text]) => [`data-${key}`, text]));
+const component = `<script setup lang="ts">
+import { ref } from "vue";
+
+const count = ref(0);
+</script>
+
+<template>
+  <main class="window">
+    <h1>${greeting}</h1>
+    <button @click="count++">
+      ${clicks("{{ count }}")}
+    </button>
+  </main>
+</template>`;
+
+const componentSvelte = `<script lang="ts">
+  let count = $state(0);
+</script>
+
+<main class="window">
+  <h1>${greeting}</h1>
+  <button onclick={() => count++}>
+    ${clicks("{count}")}
+  </button>
+</main>`;
+
+const demoFiles = [
+  { name: "App.vue", lang: "vue", code: component, state: 4, hit: [10, 11] },
+  { name: "App.svelte", lang: "svelte", code: componentSvelte, state: 2, hit: [7, 8] },
+] as const;
+
+const editorCss = `.composer::decoration(typo) {
+  text-decoration: underline wavy #ff7a9c;
+}
+.code::gutter {
+  border-right: 1px solid var(--border);
+}
+.code::line-number {
+  color: #6f6a80;
+}
+.code::decoration(match) {
+  background: #f7a8d04d;
+  border-radius: 4px;
+}`;
+
+const { allLines } = editor;
+const visibleLines = { ...editor.visibleLines, visible: true };
+const editorTimes = [
+  {
+    title: editor.firstFrame,
+    max: 2868,
+    rows: [
+      { ...allLines, value: 2868, label: "2,868 ms" },
+      { ...visibleLines, value: 50, label: "50 ms" },
+    ],
+  },
+  {
+    title: editor.slowestScroll,
+    max: 1275,
+    rows: [
+      { ...allLines, value: 1275, label: "1,275 ms" },
+      { ...visibleLines, value: 1.9, label: "1.9 ms" },
+    ],
+  },
+] as const;
+---
+
+<section class="gallery" aria-labelledby="gallery-title" data-fan>
+  <div class="gallery-stage">
+    <SectionIntro variant="center" class="gallery-intro">
+      <h2 slot="head" id="gallery-title" class="gallery-title"><RichText text={copy.gallery.title} /></h2>
+    </SectionIntro>
+    <div class="fan-tabs" role="group" aria-label={copy.gallery.label}>
+      {
+        templates.map((template, index) => (
+          <button type="button" data-fan-tab aria-pressed={index === 2 ? "true" : "false"}>
+            {template.name}
+          </button>
+        ))
+      }
+    </div>
+    <div class="fan">
+      {
+        templates.map((template, index) => {
+          const command = `bun create skathi my-app --template ${template.id}`;
+          return (
+            <figure class:list={["fan-card", { "is-active": index === 2 }]} style={`--i: ${index}`} data-fan-card>
+              <div class="window">
+                <Image
+                  class="window-poster"
+                  src={template.poster}
+                  widths={[640, 960, 1280]}
+                  sizes="(max-width: 900px) calc(100vw - 48px), 277px"
+                  alt=""
+                />
+                <video
+                  muted
+                  loop
+                  playsinline
+                  preload="none"
+                  width="1280"
+                  height="820"
+                  aria-label={template.description}
+                >
+                  <source data-src={`/media/${template.id}.webm`} type='video/webm; codecs="av01.0.05M.08"' />
+                  <source data-src={`/media/${template.id}.mp4`} type="video/mp4" />
+                </video>
+              </div>
+              <figcaption>
+                <strong>{template.name}</strong>
+                <span>{template.summary}</span>
+                <button type="button" class="fan-command" data-copy={command}>
+                  <code>{command}</code>
+                  <span data-copy-label>{copyLabel}</span>
+                </button>
+              </figcaption>
+            </figure>
+          );
+        })
+      }
+    </div>
+  </div>
+</section>
+
+<MadeWith copy={copy.madeWith} />
+
+<section class="code-demo" aria-labelledby="code-title">
+  <SectionIntro variant="columns">
+    <h2 slot="head" id="code-title"><RichText text={demo.title} /></h2>
+    <p>
+      <RichText text={demo.intro} />
+    </p>
+    <p>
+      {demo.render}
+    </p>
+    <a slot="foot" class="text-link" href="/concepts/">{demo.guide}<Icon name="arrow" size={14} /></a>
+  </SectionIntro>
+  <CardRow columns="minmax(0, 1.08fr) minmax(0, 0.92fr)" class="demo-row">
+    <div class="code-panel demo-code" data-tabs data-demo-code>
+      <div class="code-tabs" role="tablist" aria-label={demo.label}>
+        {
+          demoFiles.map((file, index) => (
+            <button
+              type="button"
+              role="tab"
+              id={`demo-tab-${file.lang}`}
+              aria-controls={`demo-${file.lang}`}
+              aria-selected={index === 0 ? "true" : "false"}
+              tabindex={index === 0 ? 0 : -1}
+            >
+              {file.name}
+            </button>
+          ))
+        }
+      </div>
+      <div class="demo-files">
+        {
+          demoFiles.map((file, index) => (
+            <div
+              role="tabpanel"
+              id={`demo-${file.lang}`}
+              aria-labelledby={`demo-tab-${file.lang}`}
+              data-state-line={file.state}
+              data-hit-lines={file.hit.join(" ")}
+              hidden={index !== 0}
+            >
+              <Code
+                code={file.code}
+                lang={file.lang}
+                themes={{ light: "github-light", dark: "github-dark" }}
+                defaultColor={false}
+              />
+            </div>
+          ))
+        }
+      </div>
+    </div>
+    <div class="code-panel demo-stage">
+      <span class="code-file"><span class="demo-prompt" aria-hidden="true">$</span> bun run dev</span>
+      <div class="demo-desk">
+        <div class="mini-window" aria-label={demo.window}>
+          <div class="mini-titlebar">
+            <img src={wolf} width="16" height="16" alt="" /><span>my-app</span><span
+              class="mini-controls"
+              aria-hidden="true"><i></i><i></i><i></i></span
+            >
+          </div>
+          <div class="mini-body">
+            <strong>{greeting}</strong>
+            <button type="button" data-counter {...forms}>{initial.replace("{count}", "0")}</button>
+          </div>
+        </div>
+        <p class="demo-hint">
+          {demo.hint}
+        </p>
+      </div>
+    </div>
+  </CardRow>
+</section>
+
+<section class="editor" aria-labelledby="editor-title">
+  <SectionIntro variant="columns">
+    <Fragment slot="head">
+      <p class="eyebrow eyebrow-pink"><Icon name="braces" size={15} />{editor.label}</p>
+      <h2 id="editor-title"><RichText text={editor.title} /></h2>
+    </Fragment>
+    <p>
+      <RichText text={editor.intro} />
+    </p>
+    <p>
+      <RichText text={editor.styles} />
+    </p>
+    <a slot="foot" class="text-link" href="/elements/sk-editor/"
+      ><span><RichText text={editor.guide} /></span><Icon name="arrow" size={14} /></a
+    >
+  </SectionIntro>
+
+  <CardRow class="editor-row">
+    <figure class="editor-clip">
+      <div class="clip" style="--x: 272; --y: 262; --w: 736; --h: 384">
+        <div class="clip-canvas">
+          <Image
+            src={editorPoster}
+            widths={[960, 1280]}
+            sizes="(max-width: 900px) calc((100vw - 48px) * 1.74), 1100px"
+            alt=""
+          />
+          <video
+            muted
+            loop
+            playsinline
+            preload="none"
+            width="1280"
+            height="834"
+            data-demo
+            aria-label={editor.chatVideo}
+          >
+            <source data-src="/media/elements/sk-editor.webm" type='video/webm; codecs="av01.0.05M.08"' />
+            <source data-src="/media/elements/sk-editor.mp4" type="video/mp4" />
+          </video>
+        </div>
+      </div>
+      <figcaption>
+        {editor.chatCaption}
+      </figcaption>
+    </figure>
+    <div class="code-panel">
+      <span class="code-file">src/styles.css</span>
+      <Code code={editorCss} lang="css" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+    </div>
+  </CardRow>
+
+  <figure class="editor-clip editor-code-clip">
+    <div class="clip" style="--x: 100; --y: 160; --w: 1080; --h: 588">
+      <div class="clip-canvas">
+        <Image
+          src={editorCodePoster}
+          widths={[640, 960, 1280]}
+          sizes="(max-width: 900px) calc((100vw - 48px) * 1.19), 820px"
+          alt=""
+        />
+        <video muted loop playsinline preload="none" width="1280" height="834" data-demo aria-label={editor.codeVideo}>
+          <source data-src="/media/elements/sk-editor-code.webm" type='video/webm; codecs="av01.0.05M.08"' />
+          <source data-src="/media/elements/sk-editor-code.mp4" type="video/mp4" />
+        </video>
+      </div>
+    </div>
+    <figcaption>
+      <RichText text={editor.codeCaption} />
+    </figcaption>
+  </figure>
+
+  <figure class="editor-numbers">
+    <figcaption>
+      <h3>{editor.performance}</h3>
+      <p>
+        {editor.performanceDetail}
+      </p>
+    </figcaption>
+    {
+      editorTimes.map((group) => (
+        <dl class="call-group">
+          <dt class="call-title">{group.title}</dt>
+          {group.rows.map((row) => (
+            <dd class="call-row" data-ours={"visible" in row ? "" : undefined}>
+              <span class="call-name">{row.name}</span>
+              <span class="call-track" aria-hidden="true">
+                <span class="call-bar" style={`--share: ${(row.value / group.max) * 100}%`} />
+              </span>
+              <span class="call-value">
+                <strong>{row.label}</strong>
+                <small>{row.how}</small>
+              </span>
+            </dd>
+          ))}
+        </dl>
+      ))
+    }
+  </figure>
+</section>

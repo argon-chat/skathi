@@ -1,3 +1,5 @@
+import english from "../i18n/en/charts";
+
 export type Gain = "faster" | "smaller" | "less";
 
 /** How loud a gain is drawn: from `big` times better it runs hot, from `crit` it lands like a critical hit. */
@@ -36,6 +38,10 @@ export interface ChartGroup {
 }
 
 export interface ChartData {
+  labels?: Pick<
+    typeof english,
+    "lower" | "higher" | "separate" | "separateWidened" | "widened" | "group" | "item" | "value"
+  >;
   unit: string;
   groups: readonly ChartGroup[];
   better?: "lower" | "higher" | undefined;
@@ -156,6 +162,7 @@ function baseline(data: ChartData, group: ChartGroup, index: number): ChartBar |
 
 export function layoutChart(data: ChartData): ChartLayout {
   check(data);
+  const labels = data.labels ?? english;
   const better = data.better ?? "lower";
   const largest = (bars: readonly ChartBar[]): number => Math.max(...bars.map((bar) => bar.value));
   const shared = Math.max(...data.groups.map((group) => largest(group.bars)));
@@ -190,15 +197,12 @@ export function layoutChart(data: ChartData): ChartLayout {
   const units = [...new Set(groups.map((group) => group.unit))];
   const notes: string[] = [];
   const widened = smallest < 0.02;
-  if (data.scale === "group")
-    notes.push(
-      `Each group has its own linear scale${widened ? "; the shortest bars are widened to stay visible" : ""}.`,
-    );
-  else if (widened) notes.push("Linear scale; the shortest bars are widened to stay visible.");
+  if (data.scale === "group") notes.push(widened ? labels.separateWidened : labels.separate);
+  else if (widened) notes.push(labels.widened);
   return {
     groups,
     room: Math.max(...groups.flatMap((group) => group.rows.map((row) => row.value.length))),
-    key: [units.length === 1 ? units[0] : undefined, `${better} is better`].filter(Boolean).join(" · "),
+    key: [units.length === 1 ? units[0] : undefined, labels[better]].filter(Boolean).join(" · "),
     notes,
   };
 }
@@ -206,11 +210,12 @@ export function layoutChart(data: ChartData): ChartLayout {
 /** The chart as a Markdown table, for the pages' Markdown exports. */
 export function chartMarkdown(data: ChartData, title?: string): string {
   const layout = layoutChart(data);
+  const labels = data.labels ?? english;
   const cell = (text: string): string => text.replaceAll("|", "\\|");
   const lines = title ? [`**${cell(title)}** (${layout.key})`, ""] : [];
   const grouped = layout.groups.length > 1;
   lines.push(
-    grouped ? "| Group | Item | Value |" : "| Item | Value |",
+    `| ${grouped ? `${cell(labels.group)} | ` : ""}${cell(labels.item)} | ${cell(labels.value)} |`,
     grouped ? "| --- | --- | --- |" : "| --- | --- |",
   );
   for (const group of layout.groups) {

@@ -1,0 +1,416 @@
+---
+import { Image } from "astro:assets";
+import { Code } from "astro:components";
+import shadingGlass from "../../assets/shading-glass.png";
+import shadingNebula from "../../assets/shading-nebula.png";
+import type { LandingCopy } from "../../i18n";
+import type { benchmarks } from "../../lib/landing";
+import { currentMinor } from "../../lib/release";
+import slang from "../../lib/slang";
+import CardRow from "../CardRow.astro";
+import CardStack from "../CardStack.astro";
+import Icon from "../Icon.astro";
+import RichText from "../RichText.astro";
+import SectionIntro from "../SectionIntro.astro";
+
+interface Props {
+  copy: LandingCopy["toolchain"];
+  bench: ReturnType<typeof benchmarks>;
+  comparison: string;
+}
+
+const { copy, bench } = Astro.props;
+const { shading, aot, simd, embed } = copy;
+
+const sheenShader = `[SkEffect("sheen")]
+struct Sheen : IEffect
+{
+    [SkAnimated] [SkDefault("0.5")] [SkRange(0.0, 4.0)]
+    float speed;
+
+    [SkColor] [SkOptional] [SkDefault("#ffffff")]
+    float4 tint;
+
+    static override bool straightAlpha() { return true; }
+
+    float4 shade(EffectInput input)
+    {
+        float sweep = frac(input.time * speed) * 1.6 - 0.3;
+        float band = saturate(1.0 - abs((input.local.x + input.local.y) * 0.5 - sweep) * 8.0);
+        return float4(tint.rgb, tint.a * band * band * 0.6);
+    }
+};`;
+
+const sheenCss = `.card {
+  background: linear-gradient(135deg, #3b3f9e, #8b5cf6);
+  --shading: sheen(0.5, #ffffffcc);
+  transition: --shading 600ms ease;
+}
+.card:hover {
+  --shading: sheen(0.5, #ffd6f0);
+}`;
+
+const effects = [
+  "nebula",
+  "lens",
+  "glass",
+  "ripples",
+  "shatter",
+  "snow",
+  "fireflies",
+  "dissolve",
+  "orbit",
+  "halftone",
+  "pond",
+  "spotlight",
+  "grade",
+  "sheen",
+];
+
+const notesRust = `#[skathi::data]
+#[derive(Clone)]
+pub struct Note {
+    pub id: u64,
+    pub title: String,
+}
+
+#[derive(Default)]
+pub struct Notes(std::sync::Mutex<Vec<Note>>);
+
+#[skathi::module]
+impl Notes {
+    pub fn count(&self) -> u32 {
+        self.0.lock().unwrap().len() as u32
+    }
+
+    #[task]
+    pub fn search(&self, text: String) -> Vec<Note> {
+        let notes = self.0.lock().unwrap();
+        let found = notes.iter().filter(|n| n.title.contains(&text));
+        found.cloned().collect()
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ui = skathi::Builder::new()
+        .payload_file("app/dist/release/.sk/app.skpk")
+        .module("notes", Notes::default())
+        .spawn()?;
+    ui.wait();
+    Ok(())
+}`;
+
+const notesVue = `<script setup lang="ts">
+import { ref, watch } from "vue";
+import { count, search, type Note } from "native:notes";
+
+const total = count();
+const query = ref("");
+const found = ref<Note[]>([]);
+
+watch(query, async (text) => {
+  found.value = await search(text);
+});
+</script>
+
+<template>
+  <input v-model="query" placeholder="${embed.notes.search}" />
+  <p>${embed.notes.count.replace("{found}", "{{ found.length }}").replace("{total}", "{{ total }}")}</p>
+  <p v-for="note in found" :key="note.id">{{ note.title }}</p>
+</template>`;
+
+const notesTypes = `declare module "native:notes" {
+  export type Note = {
+    id: number;
+    title: string;
+  };
+  export const available: boolean;
+  export function count(): number;
+  export function search(text: string): Promise<Note[]>;
+}`;
+
+const calls = [
+  { ...bench[0], title: embed.calls.add },
+  { ...bench[1], title: embed.calls.bytes },
+];
+
+const builds = [
+  { ...embed.builds.defaults, size: 101.4 },
+  { label: "prod, types, storages, clipboard", size: 86.0, detail: embed.builds.minimal },
+  { ...embed.builds.reduced, size: 75.2 },
+] as const;
+
+const simdKernel = `import { Simd } from "skathi:intrinsics";
+
+// ${simd.comments.length}
+const length2D = Simd.kernelF32((x, y) =>
+  x.mul(x).add(y.mul(y)).sqrt());
+
+const x = new Float32Array(1_048_579);
+const y = new Float32Array(1_048_579);
+const lengths = new Float32Array(x.length);
+
+length2D.run(lengths, x, y);
+
+// ${simd.comments.distance}
+const distance = Simd.kernelF32((x, y) => x.sub(y).abs().sum());
+distance.run(x, y);`;
+
+const simdRows = [
+  { ...simd.loop, value: 949.6 },
+  { ...simd.calls, value: 319.7 },
+  { ...simd.kernel, value: 127.0, ours: true },
+] as const;
+
+const pipeline = [
+  { icon: "code", title: aot.pipeline.components, detail: ".vue, .svelte, .ts" },
+  { icon: "package", ...aot.pipeline.bundle },
+  { icon: "layers", ...aot.pipeline.ir },
+  { icon: "cpu", ...aot.pipeline.machineCode },
+] as const;
+---
+
+<section class="shading" aria-labelledby="shading-title">
+  <SectionIntro variant="aside">
+    <Fragment slot="head">
+      <p class="eyebrow eyebrow-pink"><Icon name="sparkle" size={15} />{shading.label}</p>
+      <h2 id="shading-title">
+        <RichText text={shading.title} />
+      </h2>
+    </Fragment>
+    <p>
+      <RichText text={shading.intro} />
+    </p>
+    <ul slot="aside" class="shading-list" data-grow>
+      {shading.features.map((feature) => <li>{feature}</li>)}
+    </ul>
+  </SectionIntro>
+  <CardRow columns="minmax(0, 1.05fr) minmax(0, 0.95fr)">
+    <div class="code-panel">
+      <span class="code-file">shaders/sheen.slang</span>
+      <Code
+        code={sheenShader}
+        lang={slang}
+        themes={{ light: "github-light", dark: "github-dark" }}
+        defaultColor={false}
+      />
+    </div>
+    <CardStack>
+      <div class="code-panel">
+        <span class="code-file">src/styles.css</span>
+        <Code code={sheenCss} lang="css" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+      </div>
+      <div class="effect-card">
+        <h3>{shading.showcase}</h3>
+        <p class="effect-chips">
+          {effects.map((name) => <code>{name}</code>)}
+        </p>
+      </div>
+    </CardStack>
+  </CardRow>
+  <CardRow class="shading-gallery">
+    <figure>
+      <Image
+        src={shadingGlass}
+        alt={shading.lens.alt}
+        widths={[480, 968]}
+        sizes="(max-width: 900px) 100vw, 520px"
+        format="webp"
+      />
+      <figcaption>
+        <RichText text={shading.lens.caption} />
+      </figcaption>
+    </figure>
+    <figure>
+      <Image
+        src={shadingNebula}
+        alt={shading.nebula.alt}
+        widths={[480, 968]}
+        sizes="(max-width: 900px) 100vw, 520px"
+        format="webp"
+      />
+      <figcaption>
+        <RichText text={shading.nebula.caption} />
+      </figcaption>
+    </figure>
+  </CardRow>
+</section>
+
+<section class="aot" aria-labelledby="aot-title">
+  <SectionIntro variant="aside">
+    <Fragment slot="head">
+      <p class="eyebrow"><Icon name="cpu" size={15} />{aot.label}</p>
+      <h2 id="aot-title">
+        <RichText text={aot.title} />
+      </h2>
+    </Fragment>
+    <p>
+      <RichText text={aot.intro} />
+    </p>
+    <p>
+      <RichText text={aot.check} />
+    </p>
+    <p slot="foot" class="aot-note">
+      <RichText text={aot.support} />
+    </p>
+    <ol slot="aside" class="pipeline" aria-label={aot.pipeline.label} data-grow>
+      {
+        pipeline.map((stage) => (
+          <li>
+            <span class="pipeline-icon">
+              <Icon name={stage.icon} size={18} />
+            </span>
+            <span>
+              <>
+                <strong>{stage.title}</strong>
+                <small>{stage.detail}</small>
+              </>
+            </span>
+          </li>
+        ))
+      }
+      <li class="pipeline-command"><code>$ bunx sk publish --aot</code></li>
+    </ol>
+  </SectionIntro>
+
+  <CardRow columns="minmax(0, 0.95fr) minmax(0, 1.05fr)" class="aot-simd">
+    <div class="code-panel">
+      <span class="code-file">src/lengths.ts</span>
+      <Code code={simdKernel} lang="ts" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+    </div>
+    <figure class="calls simd-calls">
+      <figcaption>
+        <h3>{simd.title}</h3>
+        <p>
+          <RichText text={simd.intro} />
+        </p>
+      </figcaption>
+      <dl class="call-group">
+        <dt class="call-title"><RichText text={simd.formula} /></dt>
+        {
+          simdRows.map((row) => (
+            <dd class="call-row" data-ours={"ours" in row ? "" : undefined}>
+              <span class="call-name">{row.name}</span>
+              <span class="call-track" aria-hidden="true">
+                <span class="call-bar" style={`--share: ${(row.value / simdRows[0].value) * 100}%`} />
+              </span>
+              <span class="call-value">
+                <strong>{row.value.toFixed(1)} µs</strong>
+                <small>{row.how}</small>
+              </span>
+            </dd>
+          ))
+        }
+      </dl>
+      <a class="text-link" href="/guides/simd/">{simd.guide}<Icon name="arrow" size={14} /></a>
+    </figure>
+  </CardRow>
+</section>
+
+<section class="embed" aria-labelledby="embed-title">
+  <SectionIntro variant="columns">
+    <h2 slot="head" id="embed-title">
+      <RichText text={embed.title} />
+    </h2>
+    <p>
+      <RichText text={embed.intro} />
+    </p>
+    <p>
+      <RichText text={embed.types} />
+    </p>
+    <Fragment slot="foot">
+      <a class="text-link" href="/embedding/overview/">{embed.guide}<Icon name="arrow" size={14} /></a>
+      <a class="text-link" href="/embedding/native-modules/">{embed.modules}<Icon name="arrow" size={14} /></a>
+      <a class="text-link" href="/embedding/dotnet/">{embed.dotnet}<Icon name="arrow" size={14} /></a>
+    </Fragment>
+  </SectionIntro>
+
+  <CardRow>
+    <div class="code-panel embed-rust">
+      <span class="code-file">src/main.rs</span>
+      <Code code={notesRust} lang="rust" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+    </div>
+    <CardStack>
+      <div class="code-panel">
+        <span class="code-file">app/src/NoteSearch.vue</span>
+        <Code code={notesVue} lang="vue" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+      </div>
+      <div class="code-panel embed-types">
+        <span class="code-file"
+          >app/src/native-modules.d.ts<span class="code-file-note">{embed.notes.generated}</span></span
+        >
+        <Code
+          code={notesTypes}
+          lang="ts"
+          themes={{ light: "github-light", dark: "github-dark" }}
+          defaultColor={false}
+        />
+      </div>
+    </CardStack>
+  </CardRow>
+
+  <CardRow columns="minmax(0, 1.12fr) minmax(0, 0.88fr)" class="embed-numbers">
+    <figure class="calls">
+      <figcaption>
+        <h3>{embed.calls.title}</h3>
+        <p>
+          {embed.calls.intro}
+        </p>
+      </figcaption>
+      {
+        calls.map((group) => (
+          <dl class="call-group">
+            <dt class="call-title">
+              <code>{group.title}</code>
+            </dt>
+            {group.rows.map((row) => (
+              <dd class="call-row" data-ours={row.name === "Skathi" ? "" : undefined}>
+                <span class="call-name">{row.name}</span>
+                <span class="call-track" aria-hidden="true">
+                  <span class="call-bar" style={`--share: ${(row.value / group.max) * 100}%`} />
+                </span>
+                <span class="call-value">
+                  <strong>{row.label}</strong>
+                  <small>{row.how}</small>
+                </span>
+              </dd>
+            ))}
+          </dl>
+        ))
+      }
+      <a class="text-link" href={Astro.props.comparison}>{embed.calls.comparison}<Icon name="arrow" size={14} /></a>
+    </figure>
+
+    <figure class="builds">
+      <figcaption>
+        <h3>{embed.builds.title}</h3>
+        <p>
+          <RichText text={embed.builds.intro} />
+        </p>
+      </figcaption>
+      <code class="builds-toml"
+        >skathi = &#123; version = "{currentMinor}", default-features = false, features = ["prod", "types", "storages",
+        "clipboard"] &#125;</code
+      >
+      <ul class="build-list">
+        {
+          builds.map((build) => (
+            <li>
+              <span class="build-label">{build.label}</span>
+              <span class="call-track" aria-hidden="true">
+                <span class="call-bar" style={`--share: ${(build.size / builds[0].size) * 100}%`} />
+              </span>
+              <span class="call-value">
+                <strong>{build.size.toFixed(1)} MB</strong>
+                <small>{build.detail}</small>
+              </span>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="section-note">
+        {embed.builds.note}
+      </p>
+    </figure>
+  </CardRow>
+</section>

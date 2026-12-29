@@ -14,6 +14,7 @@ import ThemeSwitch from "../components/ThemeSwitch.astro";
 import { pageEditions } from "../data/editions";
 import { blogHome } from "../lib/blog";
 import { organizationId, websiteId } from "../lib/schema";
+import { defaultLocale, localeForPage } from "../i18n";
 import NavLink from "../components/NavLink.astro";
 import {
   docsHome,
@@ -22,6 +23,7 @@ import {
   markdownUrl,
   newLabel,
   pageUrl,
+  pageLanguages,
   repository,
   statusLabels,
   sectionGroup,
@@ -60,7 +62,9 @@ const {
   title = page?.data.title ?? "Page not found",
   description = page?.data.description ?? "Find your way back to the Skathi documentation.",
 } = Astro.props;
-const pages = await getDocs();
+const all = await getDocs();
+const pages = all.filter((entry) => localeForPage(entry.id) === defaultLocale);
+const languages = page ? pageLanguages(page, all) : [];
 const parent = sub ? pages.find((entry) => entry.id === sub.parent) : undefined;
 const navId = page?.id ?? parent?.id;
 const current = pages.findIndex((entry) => entry.id === page?.id);
@@ -148,6 +152,7 @@ const structuredData = [
       canonical={canonical}
       type="article"
       structuredData={structuredData}
+      languages={languages}
       markdownUrl={markdownHref}
       noindex={!indexable}
     />
@@ -279,6 +284,15 @@ const structuredData = [
                 </>
               ),
             )
+          }
+          {
+            languages
+              .filter(({ lang }) => lang !== defaultLocale.lang)
+              .map(({ path, lang, name }) => (
+                <a href={path} lang={lang} hreflang={lang}>
+                  {name}
+                </a>
+              ))
           }
         </nav>
         {

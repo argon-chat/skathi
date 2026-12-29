@@ -1,4 +1,7 @@
 @layer site {
+  body:lang(zh) {
+    --font-heading: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
   .candy-text {
     background: linear-gradient(100deg, var(--candy-pink), var(--candy-lilac) 50%, var(--candy-blue));
     -webkit-background-clip: text;
@@ -8,6 +11,7 @@
 
   .site-nav {
     position: sticky;
+    white-space: nowrap;
     z-index: 20;
     top: 0;
     border-bottom: 1px solid transparent;
@@ -319,6 +323,31 @@
     color: var(--accent);
   }
 
+  @media (max-width: 960px) {
+    [data-localized] .site-links .wide-only {
+      display: none;
+    }
+    [data-localized] .site-nav-inner {
+      gap: 12px;
+    }
+  }
+  @media (max-width: 540px) {
+    [data-localized] .site-github-stars {
+      display: none;
+    }
+    [data-localized] .site-links > a {
+      padding-inline: 5px;
+    }
+  }
+  @media (max-width: 420px) {
+    [data-localized] .site-nav-inner {
+      width: calc(100% - 24px);
+      gap: 8px;
+    }
+    [data-localized] .site-github {
+      display: none;
+    }
+  }
   @media (max-width: 900px) {
     .page-footer-top {
       grid-template-columns: repeat(3, minmax(0, 1fr));

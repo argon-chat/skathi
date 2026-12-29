@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import timings from "../../benches/intrinsics/results/skathi-0-13.json";
 import { entries } from "../src/data/css/entries";
+import { locales } from "../src/i18n";
 import type { SearchData } from "../src/lib/search";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -66,6 +67,77 @@ describe("built documentation (run bun run build first)", () => {
     expect(read("llms.txt")).toContain(`${origin}/introduction.md`);
     expect(existsSync(join(dist, "social.png"))).toBe(true);
     expect(read("404.html")).toContain('name="robots" content="noindex"');
+  });
+
+  test("publishes every landing locale with reciprocal links and an independent canonical URL", () => {
+    const en = read("index.html");
+    const base = /<link rel="canonical" href="([^"]+)"/.exec(en)?.[1];
+    expect(base).toBeDefined();
+    const sitemap = read("sitemap-0.xml");
+    expect(new Set(locales.map(({ lang }) => lang)).size).toBe(locales.length);
+    expect(new Set(locales.map(({ path }) => path)).size).toBe(locales.length);
+    for (const { lang, path, ogLocale } of locales) {
+      const html = read(`${path.slice(1)}index.html`);
+      const url = new URL(path, base).href;
+      expect(sitemap).toContain(`<loc>${url}</loc>`);
+      expect(html).toContain(`<html lang="${lang}"`);
+      expect(html).toContain(`<link rel="canonical" href="${url}"`);
+      expect(html).toContain(`<link rel="alternate" hreflang="x-default" href="${base}"`);
+      expect(html).toContain(`property="og:locale" content="${ogLocale}"`);
+      expect(html).toContain(`property="og:url" content="${url}"`);
+      expect(html).toContain(`"inLanguage":"${lang}"`);
+      expect(html.match(/<h1\b/g)).toHaveLength(1);
+      expect(html.match(/<section class="[^"]+"/g)).toEqual(en.match(/<section class="[^"]+"/g));
+      for (const other of locales) {
+        expect(html).toContain(`<link rel="alternate" hreflang="${other.lang}" href="${new URL(other.path, base)}"`);
+        expect(html).toContain(`href="${other.path}" lang="${other.lang}" hreflang="${other.lang}"`);
+        if (lang !== other.lang) expect(html).toContain(`property="og:locale:alternate" content="${other.ogLocale}"`);
+      }
+    }
+    expect(read("concepts/index.html")).not.toContain('rel="alternate" hreflang=');
+  });
+
+  test("renders the Chinese landing copy and quick start without client JavaScript", () => {
+    const zh = read("zh-cn/index.html");
+    expect(read("index.html")).toContain("<h1>Desktop apps from Vue");
+    expect(zh).toMatch(/<h1>[^<]*桌面应用/);
+    expect(zh).toMatch(/<meta name="description" content="[^"]*桌面应用开发框架/);
+    expect(zh).toContain("已点击 0 次");
+    expect(zh).toContain('data-copy="bun create skathi my-app"');
+    expect(zh).toContain('data-copy="cd my-app\nbun install\nbun run dev"');
+  });
+
+  test("links translated articles only to equivalent pages and exports the examples and measurements", () => {
+    const home = read("zh-cn/index.html");
+    const tutorial = "zh-cn/guides/vue-desktop-without-electron";
+    const sitemap = read("sitemap-0.xml");
+    for (const id of ["zh-cn/quick-start", "zh-cn/comparison", tutorial]) {
+      const html = read(pagePath(id));
+      expect(home).toContain(`href="/${id}/"`);
+      expect(html).toContain('<html lang="zh-CN"');
+      expect(html).toContain('"inLanguage":"zh-CN"');
+      expect(html).toContain(`href="/${id}.md"`);
+      expect(sitemap).toContain(`/${id}/</loc>`);
+      if (id === tutorial) {
+        expect(html).not.toContain('rel="alternate" hreflang=');
+        continue;
+      }
+      const english = id.slice("zh-cn/".length);
+      for (const version of [html, read(pagePath(english))]) {
+        expect(version).toMatch(new RegExp(`hreflang="en" href="https?://[^/]+/${english}/"`));
+        expect(version).toMatch(new RegExp(`hreflang="zh-CN" href="https?://[^/]+/${id}/"`));
+      }
+    }
+    expect(home).toContain('href="/zh-cn/comparison/#how-it-was-measured"');
+    const article = read(`${tutorial}.md`);
+    expect(article).toContain("appWindow.alwaysOnTop");
+    expect(article).toContain("localStorage.setItem");
+    expect(article).not.toContain("<Sample");
+    expect(article).toMatch(/!\[.+\]\(https?:\/\/[^/]+\/media\/pinned-note.png\)/);
+    expect(article).not.toContain("](/");
+    expect(read("zh-cn/comparison.md")).not.toContain("<BarChart");
+    expect(read("zh-cn/comparison.md")).toContain("| 磁盘占用 | Skathi, 单个 exe 文件 | 73.8 MiB |");
+    expect(read("zh-cn/quick-start.md")).toContain("appWindow.toggleMaximize()");
   });
 
   test("distinguishes CSS properties from media queries in search and in the Markdown reference", () => {

@@ -1,0 +1,175 @@
+import type en from "../en";
+import charts from "./charts";
+import examples from "./examples";
+import native from "./native";
+import toolchain from "./toolchain";
+
+export default {
+  article: {
+    source: "原文链接",
+    tutorial: "实战",
+    contents: "本页目录",
+    overview: "概览",
+    related: "相关阅读",
+    download: "下载 Markdown",
+    controls: {
+      copy: "复制",
+      copied: "已复制",
+      select: "选中代码",
+      snippet: "复制代码",
+      success: "代码已复制。",
+      failure: "代码已选中，请按 Ctrl+C 或 Command+C 复制。",
+      framework: "框架",
+      os: "操作系统",
+      table: "可滚动的对照表",
+      link: "跳转到“{title}”",
+    },
+  },
+  common: {
+    home: "Skathi 首页",
+    github: "Skathi 的 GitHub 仓库",
+    skip: "跳到正文",
+    getStarted: "快速开始",
+    star: "在 GitHub 上加星",
+    copyCommand: "复制命令",
+    copy: "复制",
+    copied: "已复制",
+    copyFailed: "请按 Ctrl+C",
+    language: "选择语言",
+    theme: {
+      label: "配色主题",
+      light: "浅色主题",
+      dark: "深色主题",
+      system: "跟随系统",
+    },
+  },
+  nav: {
+    site: "网站导航",
+    docs: "文档",
+    blog: "博客",
+    compare: "框架对比",
+  },
+  footer: {
+    learn: "学习",
+    introduction: "简介",
+    quickStart: "快速开始",
+    bestPractices: "最佳实践",
+    editions: "版本选择",
+    comparison: "框架对比",
+    reference: "参考文档",
+    app: "应用 API",
+    elements: "界面元素",
+    embedding: "嵌入指南",
+    devtools: "开发者工具",
+    project: "项目",
+    releases: "版本发布",
+    issues: "问题反馈",
+    tagline: "为桌面而生。",
+    about: "用 Vue 或 Svelte 开发桌面应用，原生渲染，无需浏览器。",
+    rss: "订阅博客 RSS",
+  },
+  meta: {
+    title: "Skathi · 用 Vue 3 或 Svelte 5 开发跨平台桌面应用",
+    description:
+      "Skathi 是一个开源的原生桌面应用开发框架。用 TypeScript 编写 Vue 3 或 Svelte 5 组件，直接在 GPU 上渲染，无需 Electron 或 WebView。支持 Windows、macOS 和 Linux。",
+    category: "桌面应用开发框架",
+    requirements: "Bun 1.5 或更高版本",
+    keywords: "Electron 替代方案, Tauri 替代方案, Vue 桌面应用, Svelte 桌面应用, 跨平台桌面开发",
+  },
+  hero: {
+    release: "查看更新日志（英文）",
+    heading: "用 Vue 写桌面应用**无需浏览器**",
+    lead: "用 TypeScript 编写 Vue 3 或 Svelte 5 组件。Skathi 采用 [GPU 渲染](/architecture/)，无需 Electron 或 WebView。脚本可以在 JavaScriptCore 中运行，也可以[提前编译](/guides/aot/)成机器码。一套代码，分别打包成 Windows、macOS 和 Linux 原生应用。",
+  },
+  bench: {
+    label: "Skathi、Electron 和 Tauri 性能实测",
+    call: {
+      gain: "速度最高达 18,000 倍",
+      tab: "原生调用",
+      title: "从应用调用 Rust",
+      unit: "单次调用 add(a, b) 的耗时（微秒）· 越低越好",
+      skathi: "同一进程内调用",
+      electron: "通过 IPC 调用主进程",
+      tauri: "通过 IPC 调用应用进程",
+    },
+    bytes: {
+      gain: "零拷贝",
+      tab: "1 MiB 缓冲区",
+      title: "向原生代码传递 1 MiB 数据",
+      unit: "耗时（毫秒）· 越低越好",
+      skathi: "用 &[u8] 原地读取",
+      electron: "结构化克隆",
+      tauri: "直接发送 ArrayBuffer",
+    },
+    memory: {
+      gain: "最低约为对方的 1/3",
+      tab: "内存占用",
+      title: "应用运行时的工作集",
+      unit: "所有进程合计（MiB）· 越低越好",
+      skathi: "1 个进程",
+      electron: "4 个进程",
+      tauri: "7 个进程",
+    },
+    setup: "三个框架运行同一款 Vue 应用 · Windows 11 x64，Ryzen 9 9950X · 取 5 次测试的中位数 · 2026 年 11 月 22 日",
+    method: "测试方法",
+    reproduce: "复现测试",
+  },
+  features: {
+    heading: "桌面应用功能齐全，无需打包浏览器",
+    coverage:
+      "想迁移现有应用？先看看 Skathi 支持哪些 [CSS 特性](/css/)和 [Web 平台 API](/web-platform/)，了解哪些地方需要调整。",
+    gpu: {
+      title: "GPU 渲染",
+      text: "Taffy 负责布局，gpui 通过 Direct3D、Metal 或 Vulkan 绘制界面。无需 WebView，安装包里也没有 Chromium。",
+    },
+    frameworks: {
+      title: "Vue 3 和 Svelte 5",
+      text: "支持 Vue 单文件组件、组合式 API、Pinia、Vue Router 和 Tailwind。也可以从 Svelte 5 模板起步。",
+    },
+    web: {
+      title: "用 Rust 实现的 Web API",
+      text: "脚本在 JavaScriptCore 中运行。fetch、IndexedDB、Web 动画、指针锁定和视图过渡都由原生代码实现。",
+    },
+    devtools: {
+      title: "热重载与开发者工具",
+      text: "保存 .vue、.ts 或 .css 文件，窗口就会实时更新。按 F12 打开开发者工具，查看元素、分析性能、调试特效。",
+    },
+    effects: {
+      title: "GPU 特效",
+      text: "用 Slang 编写着色器，为任意元素添加液态玻璃、水波、飘雪或破碎效果，还能在不同效果之间平滑过渡。",
+    },
+    packaging: {
+      title: "打包后即可分发",
+      text: "在 Windows 上生成单个 .exe 文件，在 macOS 上生成 .app，在 Linux 上生成 AppImage。用户无需额外安装依赖。",
+    },
+  },
+  steps: {
+    heading: "三步开发你的第一个桌面应用",
+    prerequisite: "请先安装 Bun 1.5 或更高版本。",
+    guide: "系统要求与安装说明",
+    create: {
+      label: "创建项目",
+      text: "按提示选择模板。选 minimal 可以用 Vue 或 Svelte 创建一个最小应用。",
+    },
+    develop: {
+      label: "本地开发",
+      text: "进入项目目录，安装依赖并启动应用。保存文件后，原生窗口会实时更新。",
+      tags: ["热重载", "F12 开发者工具", "特效面板"],
+    },
+    ship: {
+      label: "打包发布",
+      text: "为当前操作系统构建发布版本，完成后即可分发。",
+    },
+  },
+  cta: {
+    heading: "下一个桌面应用，**从这里开始**",
+    guide: "入门指南",
+    license: "MIT 或 Apache-2.0",
+    platforms: "Windows、macOS 和 Linux",
+    installs: "次 npm 安装",
+  },
+  charts,
+  examples,
+  toolchain,
+  native,
+} satisfies typeof en;

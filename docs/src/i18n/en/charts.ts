@@ -1,0 +1,26 @@
+export default {
+  lower: "lower is better",
+  higher: "higher is better",
+  separate: "Each group has its own linear scale.",
+  separateWidened: "Each group has its own linear scale; the shortest bars are widened to stay visible.",
+  widened: "Linear scale; the shortest bars are widened to stay visible.",
+  group: "Group",
+  item: "Item",
+  value: "Value",
+  size: {
+    title: "Size on Windows",
+    disk: "On disk",
+    download: "Download on a machine without the runtime",
+    skathi: "One exe",
+    electron: "A folder with 73 files",
+    tauri: "One exe and WebView2",
+  },
+  calls: {
+    title: "Native call, median of 5",
+    add: "`add(a, b)`, per call",
+    bytes: "1 MiB to native code",
+    skathi: "In the same process",
+    electron: "In the main process over IPC",
+    tauri: "In the app process over IPC",
+  },
+};

@@ -1,0 +1,221 @@
+---
+title: Skathi、Electron 和 Tauri 2 对比
+description: 在同一台 Windows 电脑上运行同一个 Vue 应用，实测 Skathi、Electron 和 Tauri 2 的应用体积、内存占用、进程数、启动时间和原生调用开销。
+label: 框架对比
+source: comparison
+section: Getting started
+---
+
+import BarChart from "../../src/components/blog/BarChart.astro";
+import { measurements } from "../../src/i18n/zh-cn/charts";
+
+Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系统提供的 WebView 显示网页界面，Rust 后端在另一个进程中运行。Skathi 用 JavaScriptCore 运行 Vue 或 Svelte，通过自己的渲染器绘制界面，和你的 Rust 代码共用一个进程。
+
+我们在同一台 Windows 电脑上用同一个 Vue 应用做了测试。三个框架的对比表中，每行最低的数值都用粗体标出，并列最低的也会标出。条形图中高亮显示的是 Skathi。平台支持和工具链信息来自各项目的文档，详见[参考资料](#sources)。
+
+## 如何选择
+
+- **Skathi** 适合用 Vue 或 Svelte 开发桌面应用，尤其是希望应用在 Windows、macOS 和 Linux 上外观和行为一致的场景。各平台使用相同的渲染器和 JavaScript 引擎。一个应用只需一个进程，所有窗口共享状态，可在进程内调用 Rust，也能把原生 GPU 渲染的画面合成到界面中。已有的 Rust 程序可以嵌入整套界面。Skathi 只面向桌面平台，支持的 Web 功能范围已在文档中列明。
+- **Electron** 适合需要完整 Chromium 和 Node.js 功能的应用。每份安装包都自带浏览器，每个窗口都有一个渲染进程。
+- **Tauri** 适合还要支持 iOS 和 Android 的应用。如果最在意下载体积，而且用户已经装有 WebView2，也可以优先考虑 Tauri。应用使用各系统提供的 WebView，调用 Rust 时需要跨进程通信。
+
+## 实测结果
+
+2026 年 11 月 22 日，我们让三个框架分别打开一个 760 × 520 的窗口，里面有一个标题、一个计数按钮和一个包含 1,000 行的列表。各应用发出首帧信号 20 秒后，定时器触发列表滚动，直至末尾。主对比表中，Skathi 使用发布版 JIT 宿主，构建时只启用了这个应用需要的功能。其他构建方式和运行时设置的结果见下文。
+
+<div class="wide">
+
+<BarChart {...measurements.comparisonSize} />
+
+</div>
+
+体积按发布文件及其 ZIP 压缩包计算。Tauri 应用本身占 4.1 MiB，压缩成 ZIP 后为 1.7 MiB，打包为 NSIS 安装程序后为 1.32 MiB。这台电脑上的 Evergreen WebView2 157.0.4341.60 另占 878.0 MiB，所有使用它的应用共享这份运行时。对于尚未安装运行时的设备，下载量还要计入微软提供的 280.5 MiB 独立 x64 安装程序，测试时使用的是 11 月 22 日下载的版本。如果随应用分发固定版本的运行时，按运行时解压后的文件和 CAB 包计算，Tauri 应用共占磁盘空间 682.2 MiB，下载量为 298.2 MiB。详见 [WebView2 分发方式](https://v2.tauri.app/distribute/windows-installer/)。
+
+<div class="wide leaders">
+
+| 运行指标（5 次测试的中位数） | Skathi        | Electron  | Tauri 2      |
+| ---------------------------- | ------------- | --------- | ------------ |
+| 进程数                       | **1**         | 4         | 7            |
+| 首次显示内容的耗时           | **312 ms**    | 388 ms    | 522 ms       |
+| 空闲时的专用工作集           | **57.0 MiB**  | 88.8 MiB  | 95.2 MiB     |
+| 滚动后的专用工作集           | **57.1 MiB**  | 89.9 MiB  | 98.2 MiB     |
+| 空闲时的专用提交量           | **163.9 MiB** | 167.8 MiB | 180.8 MiB    |
+| 所有进程的工作集总和         | **116.4 MiB** | 311.6 MiB | 363.8 MiB    |
+| 空闲时的专用显存             | 23.0 MiB      | 22.7 MiB  | **19.9 MiB** |
+| 滚动前的空闲 CPU 占用率      | 0.31%         | **0.16%** | 0.62%        |
+| 滚动后的空闲 CPU 占用率      | **0.16%**     | 0.31%     | 0.31%        |
+
+</div>
+
+各项指标均包含应用及其子进程。CPU 占用率以一个逻辑核心为基准。在本次采样时长下，Windows 每多记一个计时单位，读数就会增加约 0.16 个百分点。
+
+### Skathi 的内存配置与空闲模式
+
+<div class="wide">
+
+| 空闲时的配置（3 次测试的中位数）                | 磁盘占用 | 首帧耗时 | 专用工作集 | 专用提交量 | CPU   |
+| ----------------------------------------------- | -------- | -------- | ---------- | ---------- | ----- |
+| JIT，默认内存模式                               | 73.8 MiB | 312 ms   | 56.7 MiB   | 163.5 MiB  | 0.16% |
+| JIT，请求低内存模式                             | 73.8 MiB | 328 ms   | 57.1 MiB   | 164.0 MiB  | 0.00% |
+| JIT，关闭空闲帧率调节                           | 73.8 MiB | 358 ms   | 57.4 MiB   | 163.9 MiB  | 3.75% |
+| AOT，引擎默认容量                               | 77.5 MiB | 359 ms   | 51.2 MiB   | 536.1 MiB  | 0.16% |
+| AOT，紧凑容量                                   | 77.5 MiB | 308 ms   | 51.1 MiB   | 203.4 MiB  | 0.31% |
+| AOT，紧凑容量并请求低内存模式                   | 77.5 MiB | 338 ms   | 51.2 MiB   | 204.2 MiB  | 0.47% |
+| AOT，紧凑容量并请求低内存模式，移除 JIT 和 Wasm | 63.7 MiB | 343 ms   | 50.9 MiB   | 203.8 MiB  | 0.00% |
+| JIT，启用 SDK 全部默认功能                      | 99.9 MiB | 481 ms   | 88.8 MiB   | 216.8 MiB  | 0.31% |
+
+</div>
+
+未设置 `SK_AOT_MEMORY_PROFILE` 时，Skathi 选用 `compact`。在常规 AOT 宿主上，与引擎默认容量相比，紧凑配置的专用提交量减少了 332.7 MiB。两种配置的常驻专用工作集中位数分别为 51.2 MiB（引擎默认容量）和 51.1 MiB（紧凑容量），运行的是同一份可执行文件和原生映像。精简版的引擎单独链接，连同映像 DLL 一起压缩成 ZIP 后为 25.3 MiB。详见 [AOT 构建](/embedding/shipping/#leave-out-the-jit-and-webassembly)。
+
+**在本次测试的版本中，低内存模式是否生效取决于启动入口。** 上表中的嵌入式宿主通过 `skathi::Builder::spawn()` 启动，跳过了 `SK_MEMORY=low` 对应的内存分配器配置。作为对照，我们让 SDK 独立可执行文件 `sk-app` 在启用相同最小功能集的情况下加载同一份生产包。它通过 `run_exe()` 启动，在加载渲染器前就应用了内存设置。详见[内存设置](/guides/memory/)。
+
+<div class="wide">
+
+| 独立 JIT 宿主（3 次测试的中位数） | 专用工作集 | 专用提交量 |
+| --------------------------------- | ---------- | ---------- |
+| 默认内存模式                      | 57.4 MiB   | 163.8 MiB  |
+| 低内存模式                        | 56.8 MiB   | 132.2 MiB  |
+
+</div>
+
+### 节能模式下的自适应特效
+
+列表滚动结束后，完整的 JIT 宿主在列表上方绘制了一种动态 `noise` 特效。我们用开发者工具模拟电源方案和 CPU 压力，并在实际绘制的帧中核对画质档位。每档测量 10 秒，统计宿主帧数和进程 CPU 时间，共测 3 轮，每轮轮换测试顺序。Windows 全程使用“卓越性能”电源计划。
+
+<div class="wide">
+
+| 模拟电源方案 | CPU 压力 | 实际画质档位 | 宿主帧率（帧/秒） | CPU 占用率（单核） |
+| ------------ | -------- | ------------ | ----------------- | ------------------ |
+| 平衡         | 正常     | 完整         | 78.7              | 100.30%            |
+| 节能         | 正常     | 降低         | 31.0              | 37.42%             |
+| 节能         | 临界     | 最低         | 18.8              | 21.25%             |
+
+</div>
+
+静态列表没有使用动态着色器。开启空闲帧率调节时，CPU 占用率为单核的 0.16%，关闭后为 3.75%。详见[自适应特效](/guides/adaptive-effects/)。
+
+### <span id="native-calls">原生调用</span>
+
+每次采样先串行调用 `add(a, b)` 10,000 次，再向测量字节长度的函数传递 1 MiB 缓冲区 50 次。Skathi 直接调用 Rust。Electron 和 Tauri 每次都等收到 IPC 响应后再发起下一次调用。
+
+<div class="wide">
+
+<BarChart {...measurements.comparisonCalls} />
+
+</div>
+
+图中 Skathi 的数据来自一个原生模块，参数采用借用的字节切片 `&[u8]`。如果把数据复制到 `Vec<u8>`，则耗时 0.015 ms。改用更底层的原生 API 后，加法耗时 0.036 µs，读取字节长度耗时 0.002 ms。Electron 通过结构化克隆传递 `Uint8Array`，Tauri 则直接发送原始二进制请求体。详见[原生模块](/embedding/native-modules/)和[原生 API](/embedding/native-api/)。
+
+### <span id="how-it-was-measured">测试方法</span>
+
+- **测试环境。** Windows 11 Pro Insider 内部版本 29683，Ryzen 9 9950X（16 核 32 线程），96 GB 内存，GeForce RTX 5070 和 RTX 3070 Ti（驱动版本 32.0.16.1692），主显示器分辨率 2560×1440。Windows 全程使用“卓越性能”电源计划。
+- **构建版本。** Skathi 0.7 开发版，提交 `2a884cbe`。Electron 45.3.3，使用 `@electron/packager` 20.3.0 打包。Tauri 2.12.6，搭配 wry 0.57.2 和 Evergreen WebView2 157.0.4341.60。三套测试界面都锁定 Vue 3.5.45，Web 前端使用 Vite 8.3.8。
+- **Skathi 配置。** Vue 生产包使用不随区域设置变化的语言环境数据。Rust 可执行文件嵌入该包，关闭 Cargo 默认功能，启用 `prod`、`icu-root` 和 `no-devtools`。构建采用 SDK 以体积为优先的发布配置和 `rust-lld`。完整宿主启用 SDK 的默认功能，界面包保持不变。AOT 构建同时分发可执行文件和映像 DLL。详见[嵌入功能选项](/embedding/features/)和[打包分发](/embedding/shipping/)。
+- **测试轮次。** 每轮各应用依次运行。测量窗口前，测试程序先将每个应用打开再关闭一次，预热缓存。随后三个框架对比测 5 轮，Skathi 的各项配置和独立宿主分配器对照组各测 3 轮。原生调用测 5 轮。测试程序先核对每次加法和每批字节传输的结果，再采纳该次计时。
+- **首帧耗时。** 计时从启动进程前一刻开始。各应用在挂载后的第二次动画帧回调中设置窗口标题。测试程序按 1 ms 的目标间隔轮询所启动进程 PID 对应的可见窗口。
+- **内存。** 启动 5 秒后，测试程序统计整棵进程树的专用工作集（常驻内存的专用页面）、专用提交量（专用字节数）和工作集总和。计算工作集总和时，共享页面在每个进程中各计一次。专用显存数据取自 Windows 按 PID 统计的 GPU 计数器。在框架对比测试中，应用发出滚动结束信号 3 秒后再采样一次。
+- **CPU。** 每次内存采样结束后，测试程序统计随后 10 秒内整棵进程树的内核态和用户态 CPU 时间。一个 15.6 ms 的计时单位约占一个逻辑核心的 0.16%。读数为零表示该区间内没有累积到一个 CPU 计时单位。窗口和原生调用测试都在全系统 CPU 占用率低于 10% 时启动。若系统平均 CPU 占用率达到 20%，测试程序会重试。框架对比最终采纳了 15 次启动结果，系统平均 CPU 占用率介于 6.7% 和 15.2% 之间。启动 5 秒时采样，15 个窗口均在后台。
+- **复现。** 仓库包含测试应用、依赖锁文件、构建命令、Windows 测试程序、体积计算工具和每次运行的 JSONL 数据。先前 0.4 版对比使用的 11 月 17 日样本也和本次数据一起归档。参见[基准测试说明](https://github.com/argon-chat/skathi/tree/master/benches/comparison)和 [11 月 22 日原始样本](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-11-22)。
+
+## 渲染与平台支持
+
+<div class="wide leaders">
+
+|                                    | Skathi                                                                       | Electron                                                             | Tauri 2                                             |
+| ---------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
+| 界面渲染                           | Skathi 渲染器<sup>1</sup>                                                    | 每个应用自带一份 Chromium                                            | 系统 WebView<sup>2</sup>                            |
+| JavaScript 引擎                    | 各系统使用同一版本的 JavaScriptCore                                          | 每个应用自带 V8                                                      | Windows 使用 V8，macOS 和 Linux 使用 JavaScriptCore |
+| 引擎版本由谁决定                   | ✓ 应用                                                                       | ✓ 应用，Chromium 每 8 周发布一个大版本<sup>3</sup>                   | ✗ 操作系统<sup>4</sup>                              |
+| Windows、macOS 和 Linux 上的一致性 | ✓ 渲染一致，系统服务有差异<sup>5</sup>                                       | ✓ 每个应用自带一份 Chromium 运行时                                   | ✗ 需测试三种引擎<sup>6</sup>                        |
+| Web 平台支持                       | 部分支持<sup>7</sup>                                                         | **✓ Chromium 的全部功能及 Node.js**                                  | 取决于操作系统<sup>8</sup>                          |
+| 界面开发                           | Vue 3 或 Svelte 5，搭配 TypeScript                                           | **任意 Web 框架**                                                    | 任意 Web 框架，在三种引擎上运行                     |
+| 在界面中嵌入原生 GPU 画面          | ✓ [`<sk-surface>`](/embedding/native-frames/)，Linux 使用 CPU 帧<sup>9</sup> | 部分支持，实验性功能<sup>10</sup>                                    | ✗ 只能放在透明 WebView 后面或旁边                   |
+| 多窗口                             | **✓ [弹出窗口](/guides/pop-out-windows/)共享同一 JavaScript Realm 及其状态** | 每个窗口一个渲染进程，通过 IPC 传递状态                              | 每个窗口一个 WebView，通过 Rust 传递事件            |
+| 桌面操作系统                       | Windows 10 1809 及以上版本（x64）、搭载 Apple 芯片的 Mac、Linux x64          | Windows 10 及以上版本、macOS 13 及以上版本、Linux，支持 x64 和 arm64 | Windows、macOS、Linux                               |
+
+</div>
+
+<div class="table-notes">
+
+1. 用 Rust 实现元素树、CSS 引擎和布局，底层使用 DirectX、Metal 或 wgpu（Vulkan）。
+2. Windows 使用 WebView2（Chromium），macOS 使用 WKWebView（WebKit），Linux 使用 WebKitGTK。
+3. 只有最近三个大版本会收到修复。
+4. WebView2 自动更新，WebKit 随 macOS 提供，WebKitGTK 随 Linux 发行版提供。
+5. 各系统采用相同的渲染器、CSS 引擎、JavaScriptCore 版本和 sRGB 色彩处理流程。系统服务因平台而异，各项功能的[参考文档](/web-platform/)列出了支持的平台。
+6. 各引擎对 CSS 和 API 的支持、GPU 渲染路径、色彩处理和渲染缺陷各不相同。WebKitGTK 在 Linux 上还有文档中列出的 GPU 问题。
+7. 支持 Flexbox、网格布局、Canvas 2D、WebGPU、`fetch`、WebSocket、IndexedDB 和 [Web Workers](/guides/workers/)。CSS 可根据系统电源方案或 CPU 压力切换到开销更小的特效。详见 [Web 平台](/web-platform/)、[CSS](/css/) 和[自适应特效](/guides/adaptive-effects/)。不支持 WebGL、WebRTC 或 Shadow DOM。
+8. 各 WebView 的支持范围不同。例如，Safari 只支持部分 WebGPU 功能。
+9. Windows 支持 D3D11、D3D12 和共享 Vulkan 纹理，macOS 支持 Metal，Linux 支持 CPU 帧。画面像普通元素一样参与合成，界面可叠加在上方。
+10. 实验性的 `sharedTexture` 模块（Electron 40 及以上版本）能将共享纹理转换成 `VideoFrame`，供 Canvas 或 WebGPU 使用。
+
+</div>
+
+## JavaScript 与原生代码
+
+界面代码能否在同一进程内调用原生代码，还是必须把消息发往另一个进程？具体开销见[原生调用实测](#native-calls)。
+
+<div class="wide leaders">
+
+|                  | Skathi                                            | Electron                                       | Tauri 2                                                   |
+| ---------------- | ------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- |
+| 原生开发语言     | Rust，可选<sup>1</sup>                            | Node.js 中的 JavaScript，Node-API 扩展中的 C++ | Rust                                                      |
+| 界面调用原生代码 | **✓ 进程内调用**<sup>2</sup>                      | IPC，结构化克隆<sup>3</sup>                    | IPC，JSON 或原始字节<sup>4</sup>                          |
+| 跨语言类型声明   | **✓ `sk types`** 根据 Rust 签名生成应用的 `.d.ts` | 手写预加载脚本 API 的类型声明                  | tauri-specta，独立于 Tauri 的第三方项目，目前为候选发布版 |
+| 嵌入现有程序     | **✓ Rust crate**<sup>5</sup>                      | ✗ Electron 本身就是主程序                      | 部分支持<sup>6</sup>                                      |
+
+</div>
+
+<div class="table-notes">
+
+1. Rust 程序可以嵌入 Skathi。应用也可以选择启用受权限控制的 `skathi:ffi` 模块，调用随应用分发的 C 库。详见[嵌入指南](/embedding/overview/)和[标准库](/std/)。
+2. [原生模块](/embedding/native-modules/)的函数在 JavaScript 调用过程中执行，直接读取和构造引擎中的值，无需经过 JSON 序列化，字节数据可原地读取。标有 `#[task]` 的方法在工作线程上运行并返回 Promise。[原生 API](/embedding/native-api/) 则直接传递引擎中的值。
+3. `ipcRenderer.invoke` 通过结构化克隆向主进程发送数据。要在进程内调用，必须在关闭沙箱的渲染进程中使用 Node-API 扩展。Electron 的安全指南不建议关闭沙箱。
+4. `invoke` 从 WebView 进程向应用进程发送 JSON 或原始字节，并返回 Promise。
+5. `skathi` crate 在 Rust 程序中用独立线程运行界面，`main` 仍由你控制。
+6. Tauri 接管主线程的事件循环。单独使用 wry 可以把 WebView 放进已有窗口。
+
+</div>
+
+## 工具链与许可
+
+<div class="wide leaders">
+
+|                | Skathi                                                  | Electron                                                                  | Tauri 2                                                |
+| -------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 依赖库         | 部分支持<sup>1</sup>                                    | **✓ npm、Web 和 Node.js 生态**                                            | 各 WebView 支持范围内的 npm 和 Web 库，以及 Rust crate |
+| 热重载         | ✓ 更新 Vue 模板时保留状态，Svelte 组件支持热更新        | ✓ 渲染进程支持热重载，主进程代码改动后需重启应用                          | ✓ 前端支持热重载，Rust 代码改动后需重新构建并重启应用  |
+| 开发者工具     | [检查器](/devtools/overview/)<sup>2</sup>               | **✓ Chrome DevTools**                                                     | 各操作系统自带的 WebView 检查器                        |
+| 构建依赖       | **Bun**<sup>3</sup>                                     | **Node.js**                                                               | Rust、Node.js，Windows 还需 MSVC                       |
+| 安装程序与更新 | 自行负责。`sk publish` 生成 exe，在 macOS 上生成 `.app` | ✓ Electron Forge 或 electron-builder，macOS 和 Windows 支持 `autoUpdater` | ✓ MSI、NSIS、DMG、AppImage、deb 和 rpm，另有更新插件   |
+| 许可证         | MIT 或 Apache-2.0                                       | MIT                                                                       | MIT 或 Apache-2.0                                      |
+| 版本发布       | 0.x，各次版本之间 API 仍可能变化                        | 每 8 周发布一个大版本，支持最近三个大版本                                 | 2024 年 10 月起进入 2.x                                |
+
+</div>
+
+<div class="table-notes">
+
+1. 支持 npm、Vue 和 Svelte 生态的库以及 Tailwind CSS，前提是它们不依赖引擎尚未实现的浏览器功能。`sk check` 会指出应用及其依赖包中不受支持的 CSS 和框架特性。
+2. 可查看元素、样式、控制台、网络和存储，支持逐帧性能分析。在 Windows 和 macOS 上还提供支持断点的[调试器](/devtools/debugger/)。
+3. `sk publish` 将应用写入预构建的宿主，打包应用无需安装编译器。
+
+</div>
+
+## <span id="sources">参考资料</span>
+
+资料核对时间为 2026 年 11 月。Skathi 的信息来自本站参考文档和项目源码。
+
+**Electron**
+
+- 各版本对应的 Chromium 和 Node.js 版本，见 [releases.electronjs.org](https://releases.electronjs.org/) 和[发布周期](https://www.electronjs.org/docs/latest/tutorial/electron-timelines)
+- 进程管理见[进程模型](https://www.electronjs.org/docs/latest/tutorial/process-model)
+- IPC 和沙箱见 [ipcRenderer](https://www.electronjs.org/docs/latest/api/ipc-renderer)、[contextBridge](https://www.electronjs.org/docs/latest/api/context-bridge)、[进程沙箱](https://www.electronjs.org/docs/latest/tutorial/sandbox)和[安全指南](https://www.electronjs.org/docs/latest/tutorial/security)
+- GPU 纹理见 [sharedTexture](https://www.electronjs.org/docs/latest/api/shared-texture) 和[离屏渲染](https://www.electronjs.org/docs/latest/tutorial/offscreen-rendering)
+- 平台支持和更新见 [README](https://github.com/electron/electron/blob/main/README.md) 和 [autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)
+
+**Tauri**
+
+- WebView 及版本信息见 [WebView 版本](https://v2.tauri.app/reference/webview-versions/)、[Windows 安装程序与 WebView2](https://v2.tauri.app/distribute/windows-installer/)、[Linux 图形支持](https://v2.tauri.app/develop/debug/linux-graphics/)和 [WebGPU 支持情况](https://caniuse.com/webgpu)
+- IPC 见[进程间通信](https://v2.tauri.app/concept/inter-process-communication/)、[调用 Rust](https://v2.tauri.app/develop/calling-rust/) 和 [tauri-specta](https://github.com/specta-rs/tauri-specta)
+- 原生内容见 [wry 的 wgpu 示例](https://docs.rs/crate/wry/0.55.1/source/examples/wgpu.rs) 和 [WebviewBuilder](https://docs.rs/tauri/latest/tauri/webview/struct.WebviewBuilder.html)
+- 移动端、打包和更新见 [Tauri 2.0](https://v2.tauri.app/blog/tauri-20/)、[分发指南](https://v2.tauri.app/distribute/)和[更新插件](https://v2.tauri.app/plugin/updater/)

@@ -1,0 +1,91 @@
+---
+title: 不用 Electron，如何用 Vue 3 开发原生桌面应用？
+label: Vue 置顶便签实战
+description: 用 Vue 3、TypeScript 和 Skathi 写一个能置顶、自动保存的桌面便签，打包后再看看它和 Electron、Tauri 的区别。
+section: Guides
+featured: true
+order: 1
+---
+
+import Sample from "../../../src/components/Sample.astro";
+
+查文档时，我想把一段命令放在浏览器旁边。切到终端，便签还在最上面。关掉便签再打开，上次输入的内容也还在。
+
+写过 Vue 的人多半知道怎么做后半部分，给文本框绑一个 `ref`，再把内容存到 `localStorage`。前半部分容易踩坑。哪怕把 `z-index` 调到一百万，便签也盖不住另一个应用的窗口。窗口的层级归操作系统管。
+
+这次用 [Skathi](/zh-cn/) 来做。它让 Vue 把组件渲染成原生元素树，由 GPU 绘制界面。默认情况下，脚本跑在 JavaScriptCore 里，应用无需打包 Chromium，也不依赖系统 WebView。我们只改一个 Vue 文件，就能试试这套渲染方式和窗口 API。
+
+![Windows 上实际运行的便签，右上角的“取消置顶”表示窗口已置顶。](/media/pinned-note.png)
+
+## 先把窗口跑起来
+
+准备好 Bun 1.5 或更高版本。示例在 Windows 上使用 Skathi 0.15.0 和 Vue 3.5.48 验证过。下方命令会使用当前版本，第一次使用 Skathi 可以先看[系统要求和安装步骤](/zh-cn/quick-start/)。
+
+```bash
+bun create skathi pinned-note --template minimal --framework vue --yes
+cd pinned-note
+bun install
+bun run dev
+```
+
+看到计数器窗口就说明环境准备好了。让开发进程继续运行，打开 `src/main.ts`，注意最后一行。
+
+```ts
+import { createApp } from "vue";
+import App from "./App.vue";
+
+createApp(App).mount();
+```
+
+这里没有 `#app`。Skathi 把根组件直接挂到窗口的文档根节点上。保留这个入口，接下来只替换 `src/App.vue`。
+
+## 用一个组件写完便签
+
+<Sample src="pinned-note/App.vue" title="src/App.vue" />
+
+保存后，窗口里应该出现浅黄色的便签。现在分别试两件事。
+
+1. 输入“周五前把演示发给同事”，关闭窗口，在同一个项目里重新运行 `bun run dev`。这句话应该还在。再清空文本并重启，确认旧内容不会回来。
+2. 点击“置顶”，切换到另一个普通窗口。便签应该仍然可见，按钮变成“取消置顶”。再点一次，窗口就恢复正常层级。
+
+在 Linux 的 Wayland 会话中，应用无法自行置顶。此时 [`appWindow.alwaysOnTop`](/window-api/always-on-top/) 读到的仍是 `false`，按钮会继续显示“置顶”。这也是示例直接读取窗口属性的原因。如果另建一个 `isPinned` 变量，每次点击都把它取反，按钮就可能显示一个系统并未接受的状态。
+
+## 哪些状态应该自己保存？
+
+便签正文属于用户。组件创建时读取一次 [`localStorage`](/web-platform/local-storage/)，之后 `watch` 在正文变化时保存新值。即使用户删掉最后一个字，空字符串也会被写回。这种做法适合一张短便签，长文档可以把连续输入合并后再写入，并在关闭前保存最后一次修改。
+
+置顶状态属于当前窗口。Skathi 会把窗口属性的变化反映到 Vue 模板中，所以按钮可以直接读它。这个例子只保存正文，重新启动时会按窗口的默认配置决定是否置顶。如果希望每次都置顶，可以在 `sk.config.json` 的 `window` 配置中设置 `"alwaysOnTop": true`。
+
+## 检查并打包
+
+在项目目录里打开另一个终端，依次执行下面的命令。
+
+```bash
+bun run typecheck
+bun run check
+bun run publish
+```
+
+第一条命令检查 TypeScript 类型，第二条检查 Skathi 对应用代码和依赖的支持情况，最后一条为当前系统生成发布版本。打开 `dist/release`，把生成的应用和配套资源一起分发。如果目录里有 `.skpk` 文件，别只拷走可执行文件。具体布局见[打包指南](/guides/packaging/)。
+
+这张便签打包后有多大？在 Windows x64 上，用 Skathi 0.15.0 的标准发布配置关闭开发者工具，执行 `bun run publish --no-sign`，生成的 `.exe` 为 110.2 MiB，旁边的 `icu.skpk` 为 11.6 MiB。两个文件合计约 121.8 MiB，未压缩。没有内置浏览器，应用仍然需要携带渲染器、JavaScript 引擎和国际化数据。
+
+如果你打算迁移现有项目，建议先拿依赖最多的那个组件跑一遍。比如富文本编辑器依赖 `contenteditable`，就需要先验证编辑、选区和输入法，再考虑换成 [`<sk-editor>`](/elements/sk-editor/)。普通表单能运行，并不能说明整个 Web 应用都能原样迁移。
+
+## 跟 Electron、Tauri 比，差距在哪？
+
+为了把框架开销和便签本身的逻辑分开看，下面引用 Skathi 项目在 2026 年 11 月 22 日做的[对照测试](/zh-cn/comparison/#how-it-was-measured)。测试用的是同一个 Vue 3.5.45 界面，窗口为 760 × 520，里面有计数器和 1,000 行列表。三套应用在同一台 Windows 11 电脑上轮流运行，预热后各测五次，取中位数。
+
+| 指标               |   Skathi | Electron |  Tauri 2 |
+| ------------------ | -------: | -------: | -------: |
+| 首帧就绪信号       |   312 ms |   388 ms |   522 ms |
+| 空闲时的私有工作集 | 57.0 MiB | 88.8 MiB | 95.2 MiB |
+| 进程数             |        1 |        4 |        7 |
+
+这里的“首帧”用应用挂载后第二次 `requestAnimationFrame` 回调修改窗口标题来估算。内存一行统计的是启动五秒后整个进程树的私有驻留内存，和任务管理器里其他内存列的口径可能不同。
+
+还有两个容易忽略的条件。测试用的是裁剪过功能的 Skathi 0.7 开发版（`2a884cbe`，JIT），对照版本为 Electron 45.3.3 和 Tauri 2.12.6。这些数字不能直接当作今天用默认模板打包这张便签的结果。下载体积也要看用户机器上有什么。测试机已安装 WebView2 时，Tauri 应用本身的 ZIP 只有 1.7 MiB，Skathi 的 ZIP 为 29.8 MiB。
+
+如果应用依赖 Chromium 的完整网页行为或大量 Node.js 模块，我会优先考虑 Electron。如果用户已经有 WebView2，下载体积又很关键，我会先试 Tauri。像这张便签这样，主要是 Vue 组件、少量本地状态和窗口操作，Skathi 值得直接拿来做个原型。
+
+想复现实验，可以查看[测试程序和运行脚本](https://github.com/argon-chat/skathi/tree/master/benches/comparison)以及[逐次测量记录](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-11-22)。下一步可以给便签加上[窗口位置记忆](/guides/windows/)，让它每次都出现在你习惯的位置。

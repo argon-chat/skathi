@@ -5,8 +5,8 @@ import { glob } from "astro/loaders";
 const docs = defineCollection({
   loader: glob({
     base: ".",
-    pattern: ["*.md", "!README.md", "pages/**/*.{md,mdx}"],
-    generateId: ({ entry }) => entry.replace(/^pages\//, "").replace(/\.(md|mdx)$/, ""),
+    pattern: ["*.md", "!README.md", "pages/**/*.{md,mdx}", "translations/**/*.mdx"],
+    generateId: ({ entry }) => entry.replace(/^(pages|translations)\//, "").replace(/\.(md|mdx)$/, ""),
   }),
   schema: z.object({
     title: z.string(),
@@ -16,6 +16,10 @@ const docs = defineCollection({
     /** A subheading of the section, from `sectionGroups` in src/lib/docs.ts. */
     group: z.string().optional(),
     label: z.string().optional(),
+    /** The corresponding English page, when this article is a translation. */
+    source: z.string().optional(),
+    /** Link this tutorial from the landing page for its language. */
+    featured: z.boolean().optional(),
     /** The <title> for search results when the heading alone says little, without the " · Skathi" suffix. */
     metaTitle: z.string().optional(),
     status: z.enum(["experimental"]).optional(),

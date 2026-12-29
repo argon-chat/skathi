@@ -1,4 +1,6 @@
+import { defaultLocale, locales } from "../i18n";
 import { chartMarkdown, type ChartData } from "../lib/charts";
+import { comparisonCharts } from "./comparison";
 
 export interface Measurement extends ChartData {
   title: string;
@@ -7,52 +9,7 @@ export interface Measurement extends ChartData {
 
 /** Charts on docs pages, kept here so the pages' Markdown exports can print them as tables. */
 export const measurements = {
-  comparisonSize: {
-    title: "Size on Windows",
-    unit: "MiB",
-    groups: [
-      {
-        label: "On disk",
-        bars: [
-          { label: "Skathi", note: "One exe", value: 73.8, highlight: true },
-          { label: "Electron", note: "A folder with 73 files", value: 357, text: "357.0" },
-          { label: "Tauri 2", note: "One exe and WebView2", value: 882.1 },
-        ],
-      },
-      {
-        label: "Download on a machine without the runtime",
-        bars: [
-          { label: "Skathi", value: 29.8, highlight: true },
-          { label: "Electron", value: 155, text: "155.0" },
-          { label: "Tauri 2", value: 282.2 },
-        ],
-      },
-    ],
-  },
-  comparisonCalls: {
-    title: "Native call, median of 5",
-    unit: "µs",
-    scale: "group",
-    groups: [
-      {
-        label: "`add(a, b)`, per call",
-        bars: [
-          { label: "Skathi", note: "In the same process", value: 0.054, highlight: true },
-          { label: "Electron", note: "In the main process over IPC", value: 117.8 },
-          { label: "Tauri 2", note: "In the app process over IPC", value: 995.9 },
-        ],
-      },
-      {
-        label: "1 MiB to native code",
-        unit: "ms",
-        bars: [
-          { label: "Skathi", value: 0.001, text: "<0.001", highlight: true },
-          { label: "Electron", value: 1.18 },
-          { label: "Tauri 2", value: 9.46 },
-        ],
-      },
-    ],
-  },
+  ...comparisonCharts(defaultLocale.copy.charts),
   memoryLow: {
     title: 'The same app, `"default"` and `"low"`',
     unit: "MB",
@@ -112,10 +69,13 @@ function isMeasurement(name: string): name is MeasurementName {
 }
 
 /** Replaces `<BarChart {...measurements.name} />` with the chart as a Markdown table. */
-export function expandCharts(body: string): string {
+export function expandCharts(body: string, lang = defaultLocale.lang): string {
+  const locale = locales.find((item) => item.lang === lang);
+  const charts =
+    locale && locale !== defaultLocale ? { ...measurements, ...comparisonCharts(locale.copy.charts) } : measurements;
   return body.replace(/<BarChart\s+\{\.\.\.measurements\.(\w+)\}\s*\/>/g, (tag, name: string) => {
     if (!isMeasurement(name)) throw new Error(`${tag} names no chart in src/data/measurements.ts.`);
-    const chart: Measurement = measurements[name];
+    const chart: Measurement = charts[name];
     return [chartMarkdown(chart, chart.title), chart.caption].filter(Boolean).join("\n\n");
   });
 }

@@ -1,4 +1,5 @@
 import logo from "../../../logos/logo_single.png?url";
+import { locales } from "../i18n";
 
 export type Thing = Record<string, unknown>;
 
@@ -21,7 +22,7 @@ export function siteGraph(site: URL): Thing[] {
       "@id": websiteId(site),
       name: "Skathi",
       url: site.href,
-      inLanguage: "en",
+      inLanguage: locales.map(({ lang }) => lang),
       publisher: { "@id": organizationId(site) },
     },
   ];

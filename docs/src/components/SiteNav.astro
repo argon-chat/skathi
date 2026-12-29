@@ -2,50 +2,62 @@
 import "../styles/site.css";
 import wolf from "../../../logos/logo_single.svg?url";
 import Icon from "./Icon.astro";
+import LanguageMenu from "./LanguageMenu.astro";
 import ThemeSwitch from "./ThemeSwitch.astro";
-import { docsHome, iotLanding, repository } from "../lib/docs";
+import { docsHome, guideLinks, iotLanding, repository } from "../lib/docs";
 import { blogHome } from "../lib/blog";
+import { defaultLocale, type LanguageLink, type Locale } from "../i18n";
 
 interface Props {
   /** The blog page this is: the index is the current page, a post is inside the blog. */
-  blog?: "index" | "post";
+  blog?: "index" | "post" | undefined;
   /** The repository's star count, shown beside the GitHub mark when known. */
   stars?: number | undefined;
   /** The IoT landing is the current page. */
   iot?: boolean;
+  locale?: Locale;
+  languages?: readonly LanguageLink[];
 }
 
-const { blog, stars, iot } = Astro.props;
-const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const { blog, stars, iot, locale = defaultLocale, languages = [] } = Astro.props;
+const guides = await guideLinks(locale);
+const { common, nav } = locale.copy;
+const compact = new Intl.NumberFormat(locale.lang, { notation: "compact", maximumFractionDigits: 1 });
 ---
 
-<header class="site-nav" data-site-nav>
+<header class="site-nav" data-site-nav data-localized={languages.length > 0 ? "" : undefined}>
   <div class="site-nav-inner">
-    <a class="site-mark" href="/" aria-label="Skathi home">
+    <a class="site-mark" href={locale.path} aria-label={common.home}>
       <img src={wolf} width="34" height="34" alt="" /><span>Skathi</span>
     </a>
-    <nav class="site-links" aria-label="Site">
-      <a href={docsHome}>Docs</a>
-      <a href={blogHome} aria-current={blog === "index" ? "page" : blog === "post" ? "true" : undefined}>Blog</a>
+    <nav class="site-links" aria-label={nav.site}>
+      <a href={locale.lang === defaultLocale.lang ? docsHome : guides.quickStart}>{nav.docs}</a>
+      {guides.example && <a href={guides.example.href}>{locale.copy.article.tutorial}</a>}
+      <a
+        class:list={{ "wide-only": !!guides.example }}
+        href={blogHome}
+        aria-current={blog === "index" ? "page" : blog === "post" ? "true" : undefined}>{nav.blog}</a
+      >
       {
         iotLanding && (
-          <a href="/iot/" aria-current={iot ? "page" : undefined}>
+          <a href="/iot/" class:list={{ "wide-only": languages.length > 1 }} aria-current={iot ? "page" : undefined}>
             IoT
           </a>
         )
       }
-      <a href="/comparison/" class="wide-only">Compare</a>
+      <a href={guides.comparison} class="wide-only">{nav.compare}</a>
       <a href="/css/" class="wide-only">CSS</a>
     </nav>
     <div class="site-tools">
-      <a class="site-github" href={repository} target="_blank" rel="noreferrer" aria-label="Skathi on GitHub">
+      {languages.length > 1 && <LanguageMenu current={locale} languages={languages} />}
+      <a class="site-github" href={repository} target="_blank" rel="noreferrer" aria-label={common.github}>
         <Icon name="github" size={18} />
         <span class="site-github-stars" data-stat-text="stars" hidden={stars === undefined}
           >{stars !== undefined && compact.format(stars)}</span
         >
       </a>
-      <ThemeSwitch />
-      <a class="button button-primary site-cta wide-only" href="/quick-start/">Get started</a>
+      <ThemeSwitch labels={common.theme} />
+      <a class="button button-primary site-cta wide-only" href={guides.quickStart}>{common.getStarted}</a>
     </div>
   </div>
 </header>

@@ -1,6 +1,8 @@
-const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-
 async function refreshStats(signal: AbortSignal): Promise<void> {
+  const compact = new Intl.NumberFormat(document.documentElement.lang, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  });
   try {
     const response = await fetch("/api/stats", { signal });
     const body: unknown = response.ok ? await response.json() : undefined;
@@ -168,6 +170,8 @@ function initializeLanding(): void {
   for (const group of document.querySelectorAll<HTMLElement>("[data-tabs]")) startTabs(group, signal);
 
   const counter = document.querySelector<HTMLButtonElement>("[data-counter]");
+  if (!counter) return;
+  const plural = new Intl.PluralRules(document.documentElement.lang);
   const files = [...document.querySelectorAll<HTMLElement>("[data-demo-code] [role='tabpanel']")];
   const line = (file: HTMLElement, number: number): HTMLElement | undefined =>
     file.querySelectorAll<HTMLElement>(".line")[number - 1];
@@ -179,11 +183,12 @@ function initializeLanding(): void {
     }
   };
   showCount();
-  counter?.addEventListener(
+  counter.addEventListener(
     "click",
     () => {
       count += 1;
-      counter.textContent = `Clicked ${count} ${count === 1 ? "time" : "times"}`;
+      const message = counter.dataset[plural.select(count)] ?? counter.dataset["other"];
+      if (message) counter.textContent = message.replace("{count}", String(count));
       showCount();
       for (const file of files) {
         for (const number of (file.dataset["hitLines"] ?? "").split(" ")) {

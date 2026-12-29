@@ -1,0 +1,258 @@
+---
+title: 开发你的第一个原生桌面应用
+label: 快速开始
+description: 使用 Bun 和 Skathi CLI 创建 Vue 3 或 Svelte 5 项目，在原生窗口中调试界面，并将应用打包发布。
+section: Getting started
+source: quick-start
+---
+
+import Sample from "../../src/components/Sample.astro";
+
+从空目录开始，用 Bun 和 Skathi CLI 创建项目，打开第一个原生窗口。你可以选用 Vue 3 或 Svelte 5。两者共用同一个宿主程序，支持相同的 CSS、Web API 和窗口 API。示例提供 Vue 和 Svelte 两个选项卡，切换框架后，其他文档页面也会沿用你的选择。
+
+## 准备开发环境
+
+请确认开发环境满足以下条件之一。
+
+- Windows 10 1809 或更高版本。
+- 搭载 Apple 芯片的 Mac，运行 macOS 13 或更高版本。
+- Linux，已安装 glibc 2.35 或更高版本和 Vulkan 驱动程序。
+
+在 Windows 和 Linux 的 x64 平台上，预编译的宿主程序要求 CPU 支持 **x86-64-v3**，例如第四代 Intel Core i5 或 AMD Ryzen。在 Linux arm64 平台上，支持 NEON 的 ARMv8.0-A 即可，无需更新的指令集扩展。详见[系统要求](/guides/system-requirements/)。
+
+运行 CLI 需要安装 [Bun](https://bun.sh/) 1.5 或更高版本。
+
+```powershell title="Windows" os="windows"
+powershell -c "irm bun.sh/install.ps1 | iex"
+```
+
+```bash title="macOS 和 Linux" os="unix"
+curl -fsSL https://bun.sh/install | bash
+```
+
+安装完成后，重新打开终端，让更新后的 `PATH` 生效，这样就能直接运行 `bun`。如果已经安装了 Bun，可以用 `bun upgrade` 更新到最新版，用 `bun --version` 查看版本号。
+
+## 创建应用
+
+```bash
+bun create skathi my-app
+```
+
+按照提示填写应用名称，选择项目模板、打包目标平台、是否在发布版中保留开发者工具、要为 AI 编程助手生成的文件，以及包管理器。选择 `minimal` 后还可以指定 Vue 或 Svelte，其他模板各自使用固定的框架。
+
+| 模板        | 框架            | 用途                                                             |
+| ----------- | --------------- | ---------------------------------------------------------------- |
+| `showcase`  | Vue             | 每页演示一项 SDK 功能，使用 `vue-router` 和 `pinia`              |
+| `minimal`   | Vue 或 Svelte 5 | 只有一个窗口和一个组件的最小应用                                 |
+| `player`    | Svelte 5        | 用着色器实现视觉效果的音乐播放器                                 |
+| `weather`   | Vue             | 用着色器绘制天空和雨景的天气应用                                 |
+| `draw`      | Vue             | 用 WebGPU 渲染、支持手写笔的无限画布                             |
+| `chip8`     | Vue             | 屏幕旁带有调试器的 CHIP-8 模拟器                                 |
+| `sequencer` | Svelte 5        | 用着色器绘制旋钮、按键和电平表的鼓机                             |
+| `rv32`      | Vue             | 带调试器的 RISC-V 模拟器，在模拟器中运行 Doom 引擎               |
+| `git`       | Vue             | Git 客户端，支持按块或按行暂存、提交修改，以及查看各分支的时间线 |
+| `fluidsim`  | Vue             | 在 GPU 上模拟水、黏液和熔岩的三维流体沙盒                        |
+
+`player`、`weather`、`draw`、`chip8`、`sequencer`、`rv32`、`git` 和 `fluidsim` 模板从 [skathi-templates](https://github.com/argon-chat/skathi-templates) 下载。想跳过交互式提问，可以直接传入命令行选项。以下两条命令任选一条，第一条使用 Vue，第二条使用 Svelte。
+
+```bash
+bun create skathi my-app --template minimal --yes
+bun create skathi my-app --template minimal --framework svelte --yes
+```
+
+进入项目目录并安装依赖。
+
+```bash
+cd my-app
+bun install
+```
+
+项目依赖 `@skathi-native/cli`，因此 `bun run` 执行的脚本和 `bunx sk` 都使用项目指定版本的 `sk`。Svelte 应用还依赖 `svelte`，组件由项目中的 `svelte/compiler` 编译，所以请使用 Svelte 5。
+
+每个项目只安装自己选用的框架。Vue 应用依赖 `vue` 3.5，通过其中的 `vue/compiler-sfc` 编译 `.vue` 文件。`showcase` 模板还依赖 `vue-router` 和 `pinia`。Svelte 应用不会安装任何 Vue 包。只有用到 Tailwind 的项目才需要安装 `tailwindcss`。
+
+在 0.4.0 之前创建的项目中，`@vue/runtime-core`、`vue-router` 和 `pinia` 由运行时提供，`tailwindcss` 由 CLI 提供。升级这类项目时，按需补装依赖。
+
+```bash
+bun add vue@^3.5           # a Vue app
+bun add vue-router pinia   # if it imports them
+bun add -d tailwindcss@3   # if it has a tailwind.config.*
+```
+
+Svelte 项目的 `tsconfig.json` 现在继承 `@skathi-native/runtime/tsconfig.svelte.json`，无需安装 Vue 就能获得运行时的类型声明。如果 Vue 项目缺少 `vue`，或 Tailwind 项目缺少编译器，`sk dev`、`sk build`、`sk publish` 和 `sk check` 都会停止执行，并提示你运行相应的安装命令。
+
+## Tailwind CSS 4
+
+在项目中安装 Tailwind 及其编译器。
+
+```bash
+bun add -d tailwindcss @tailwindcss/postcss
+```
+
+如果用 Vite 构建，请改用 `@tailwindcss/vite` 集成，并将 `tailwindcss()` 添加到 Vite 插件列表中。无论选择 PostCSS 还是 Vite 集成，`sk dev` 都会使用相应集成自带的编译器。
+
+在入口模块加载的样式表中加入以下内容。
+
+```css
+@import "tailwindcss";
+
+@theme {
+  --color-trail: #17684d;
+}
+```
+
+给元素设置 `class="grid gap-4 bg-trail p-4 text-white sm:grid-cols-2 dark:bg-slate-900"`。把窗口拉宽到 640 像素以上，就能看到第二列。使用 Tailwind 3 的项目可以保留现有配置。
+
+原生元素的滤镜支持模糊、投影、灰度和亮度调整。目前不支持浮动与清除浮动、多栏布局、表格布局、拖动调整大小的手柄、混合模式、`rtl:` 和三维变换。运行 `sk check` 可以找出项目中使用了这些功能的工具类。
+
+在 Tailwind 4.3.0 测试用例中，有 36 个 CSS 属性各自至少有一个取值无法在 Skathi 中生效。检查结果按属性归类，所以同一属性下整套色阶只计一次。
+
+## 项目结构
+
+| 文件                            | 用途                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------- |
+| `src/main.ts`                   | 入口模块，负责挂载根组件                                                  |
+| `src/App.vue`、`src/App.svelte` | 根组件                                                                    |
+| `assets/`                       | 随应用打包的资源，可用相对路径读取，例如 `fetch("assets/hello.txt")`      |
+| `sk.config.json`                | 应用名称、目标平台、[`window` 配置](/window-api/config-window/)和打包选项 |
+| `vite.config.ts`                | Vite+ 配置，包含模板使用的 Vue 或 Svelte 插件                             |
+| `tsconfig.json`                 | 根据运行时类型声明检查项目代码                                            |
+| `AGENTS.md`、`CLAUDE.md`        | 为 AI 编程助手说明 Skathi 与浏览器的差异，以及需要运行的命令              |
+| `.agents/skills/`               | AI 编程助手针对不同任务的操作步骤，涵盖组件编写、应用发布等工作           |
+
+### AI 编程助手的配置文件
+
+如果项目没有提供说明，AI 编程助手通常会沿用 Web 开发的做法。`AGENTS.md` 列出了 Skathi 不支持的浏览器功能、对应的替代方案，以及修改代码后要运行的脚本。`CLAUDE.md` 引用这份说明，供 Claude Code 使用。
+
+`.agents/skills/` 目录为不同任务提供了分步操作指引，编程助手会根据当前任务加载相应的技能。`.claude/skills/` 中的文件分别指向这些技能。
+
+| 技能                   | 适用任务                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `skathi-basics`        | 编写应用代码时，查找浏览器、Electron 或 Node API 的替代方案，然后运行 `sk check` |
+| `skathi-verify`        | 用 [`sk ctl`](/devtools/scripting/) 在运行中的应用里验证修改                     |
+| `skathi-windows`       | 开发主窗口、自定义标题栏、[独立弹出窗口](/guides/pop-out-windows/)和菜单         |
+| `skathi-effects`       | 用 Slang 编写 [`--shading` 特效](/guides/shader-library/)                        |
+| `skathi-gpu`           | 使用 WebGPU 和[从 TypeScript 导入的着色器](/guides/gpu-shaders/)                 |
+| `skathi-native-module` | 编写可供应用从 [`native:<name>`](/embedding/native-modules/) 导入的 Rust 函数    |
+| `skathi-porting`       | 迁移已有的 [Electron 或 Tauri 应用](/guides/porting/)                            |
+| `skathi-ship`          | 构建、[打包](/guides/packaging/)和签名                                           |
+
+可以在命令行用 `--agents` 指定生成哪些文件。`skills` 生成全部文件，`instructions` 只生成 `AGENTS.md` 和 `CLAUDE.md`，`none` 跳过所有这些文件。这些文件属于你的项目，可以直接编辑，也可以把项目约定补充到 `AGENTS.md`。
+
+入口模块负责挂载根组件。Vue 应用调用 `createApp(App).mount()`，无需传入选择器。Svelte 应用调用 `mount(App)`。两种写法都会将组件挂载到窗口文档的根节点。
+
+```ts title="src/main.ts (Vue)"
+import { createApp } from "vue";
+import App from "./App.vue";
+
+createApp(App).mount();
+```
+
+```ts title="src/main.ts (Svelte)"
+import { mount } from "@skathi-native/runtime/svelte";
+import App from "./App.svelte";
+
+mount(App);
+```
+
+## 应用模块
+
+请使用 ECMAScript 模块（ESM）编写应用代码。`sk dev` 和打包后的应用都支持静态导入和顶层 `await`。导入模块时，调用方会等待依赖完成初始化。
+
+```js
+// settings.js
+export const settings = await fetch("/settings.json").then((response) => response.json());
+```
+
+将 `settings.json` 加入应用资源。在需要这些配置的地方，用 `import { settings } from "./settings.js"` 导入。构建时，Skathi 会报告应用源码中的 CommonJS 用法。已有的 npm 依赖可以使用 CommonJS，前提是打包工具能把它们打包进 ES 模块。如果在 Vite 构建中显式指定输出格式，请选择 `es`。
+
+## 打开原生窗口
+
+启动开发宿主程序。
+
+```bash
+bun run dev
+```
+
+修改根组件并保存，窗口会保持打开，界面随即更新。在 Vue 中修改模板时，组件会原地重新渲染，并保留当前状态。在 Svelte 中，修改过的组件会原地热更新。
+
+组件通过 `appWindow` 读取窗口状态。在 Vue 模板和 `computed` 中，以及 Svelte 模板、`$derived` 和 `$effect` 中，读取的值都是响应式的。试着双击标题栏切换窗口的最大化状态，下面示例中的按钮文字会随之在 “Maximize” 和 “Restore” 之间切换。
+
+<Sample src="quick-start/App" focus="state" />
+
+在应用运行时按 **F12** 即可打开检查器。详细用法见[开发者工具](/devtools/overview/)。
+
+## 从 Vue 转到 Svelte 有哪些不同
+
+默认模板使用 Svelte 的 DOM 渲染器。使用 Svelte 5.59 或更高版本时，可以在 `sk.config.json` 中设置 `"svelte": { "renderer": "native" }` 来启用实验性的原生渲染器。表单绑定、过渡和全局事件组件需要使用 DOM 渲染器。详见[渲染器对比](/guides/svelte-support/#choose-a-renderer)。
+
+在 Skathi 中，两种框架生成的元素树都交给同一个渲染器绘制，因此样式、布局、Web API 和窗口 API 都相同。主要区别在于框架与 Skathi 的接入方式。
+
+- **`app*` 对象通用。** 两种框架都从 `skathi:app` 导入 `appWindow`、`appTray`、`appHotkeys` 和 `appStorage` 等对象。在 Svelte 模板、`$derived` 和 `$effect` 中，读取 `appWindow` 的值会建立响应式依赖。
+- **使用 `mount(App)` 挂载。** `props` 的传法与 Svelte 自带的 `mount` 相同，挂载目标默认为文档根节点。之后通过 `mount(Component, { target })` 挂载的组件，例如弹出窗口中的组件，会在开发宿主重新加载应用时随应用一起卸载。
+- **`<SkWindow>` 使用回调属性和绑定。** 可用的事件回调包括 `onopen`、`onclose`、`onerror`、`onfocus`、`onblur`、`onresize`、`onshow` 和 `onhide`。通过 `bind:el`、`bind:windowId`、`bind:width`、`bind:height` 和 `bind:scale` 可以读取对应的值，通过 `bind:this` 可以调用 `mapFromMain()`。[弹出窗口指南](/guides/pop-out-windows/)中的每个示例都有 Vue 和 Svelte 两种写法。
+- **Svelte 没有 `<Teleport>`。** 可以把弹出窗口的内容作为 `<SkWindow>` 的子元素，也可以用 `mount` 将组件挂载到 `bind:el` 返回的元素上。
+- **使用 Svelte 自带的过渡。** Svelte 通过宿主支持的 `element.animate()` 执行 `transition:`、`in:` 和 `out:` 过渡。Vue 的 `<Transition>` 和 `<TransitionGroup>` 只在 Vue 入口中提供。
+- **类型检查使用 `svelte-check`。** 运行 `bun run typecheck` 时，Svelte 项目会调用 `svelte-check`，Vue 项目则调用 `vue-tsc`。
+
+要了解各框架的功能支持情况，可以查阅 [Svelte 支持情况](/guides/svelte-support/)和 [Vue 支持情况](/guides/vue-support/)。
+
+以下内容仅适用于 Vue。
+
+- 只有安装了 `vue` 的应用才能使用 `createApp`、`<Teleport>`、`<Transition>`、`useCssModule()`、`useCssVars()` 等 Vue API。
+- `showcase`、`weather`、`draw`、`chip8`、`rv32`、`git` 和 `fluidsim` 模板使用 Vue。`showcase` 还使用 `vue-router` 和 `pinia` 两个 Vue 库。
+- [性能提示](/guides/performance-advisories/)中，关于无效重渲染和长列表的提示依赖对 Vue 组件更新的监测。Svelte 应用只会收到宿主写入次数的提示，显示总数，不按组件名列出。
+
+## 检查兼容性
+
+添加依赖或迁移面向浏览器编写的代码时，运行 CLI 检查工具。
+
+```bash
+bun run check
+```
+
+检查工具会分析应用代码和 `node_modules` 中的依赖，报告哪些代码在提前编译（AOT）时可能报错或影响性能，并列出类型覆盖情况。`.vue`、`.svelte` 和 `.ts` 文件均可检查。运行 `bun run typecheck` 还可以调用 `vue-tsc` 或 `svelte-check` 进行类型检查。
+
+请在 [CSS 参考](/css/)和 [Web 平台参考](/web-platform/)中核对具体功能。即使 API 名称与浏览器中相同，支持的行为也可能有所不同。
+
+## 构建与打包
+
+运行以下命令，在 `dist/debug` 中生成包含开发者工具的调试版本。
+
+```bash
+bun run build
+```
+
+运行以下命令，在 `dist/release` 中生成发布版本。
+
+```bash
+bun run publish
+```
+
+分发时，请完整保留发布目录或 macOS 的 `.app` 应用包，其中包含应用运行所需的 `.skpk` 文件。如果需要在发布版中保留开发者工具，请在 `sk.config.json` 中设置 `"publishDevtools": true`。文件布局和单文件构建方式见[应用载荷与资源包](/guides/packaging/#application-payloads-and-asset-packs)。
+
+### Vite+ 与插件
+
+从 0.7 版起，`sk create` 创建的项目包含 Vite+ 和 `vite.config.ts`。Skathi 使用应用声明的 Vite+ 版本。已有项目也可以使用常规 Vite 配置，配合 CLI 内置的 Vite 引擎。将配置文件放在 `sk.config.json` 旁边即可启用 Vite 构建。Skathi 支持标准的 JS 和 TS 配置文件扩展名。没有配置文件的项目会继续使用原有的构建工具。
+
+`sk build`、`sk run`、`sk publish` 和 `sk check` 都从应用根目录加载这份配置。可以在其中添加模块转换、路径别名和 CSS 插件。Skathi 负责配置原生渲染器，并使用应用中的 Vue 或 Svelte 插件构建入口模块。Web 构建仍使用独立的输出目录。
+
+如果需要自行集成 Vite，请从 `@skathi-native/cli/vite` 导入 `nativeVitePlugins`。调用 `await nativeVitePlugins({ appRoot }, plugins)`，传入应用根目录和现有插件列表。返回的插件负责解析原生运行时、编译组件和处理 `native:` 导入。`sk` 命令已自动配置这些插件。
+
+构建配置函数会收到 `command: "build"` 和 `mode: "production"`。如果只想在 Web 构建时启用某个插件，可在配置中判断 `process.env.SKATHI_BUILD !== "1"`。应用代码可以使用 `import.meta.env.SK`。
+
+在 `buildStart`、`generateBundle` 或 `writeBundle` 中通过 `this.emitFile` 输出的资源会保留原来的输出路径。在 `closeBundle` 中写入文件的插件应使用解析后的 `build.outDir`。每次构建时，Skathi 都会创建新目录，收集其中的文件后再删除该目录。例如，可以通过 `fetch("meta/info.json")` 或 `new URL("./meta/info.json", import.meta.url)` 访问名为 `meta/info.json` 的资源。`public/` 中的文件仍使用相对于该目录的路径。
+
+`sk dev` 使用原生热重载。如果插件能输出资源，Skathi 会在启动时执行 Vite 构建，等文件修改告一段落后再在后台刷新资源。因此，代码改动可能先于新资源生效。如果刷新失败，Skathi 会保留上次成功生成的文件，并输出提示。开发时可能多次执行构建钩子，请将上传等部署操作与这些钩子分开。`sk check` 在内存中构建，跳过 `writeBundle`。
+
+对于 `fetch()` 和 `new URL()` 中直接写出的路径，如果找不到对应的构建产物，Skathi 还可以保存 `configureServer` 中间件返回的静态 GET 响应。这个过程使用开发模式下的服务器配置。之后每次请求该路径时，Skathi 都会读取已保存的数据。动态路径、依赖特定请求头的响应、实时接口和 WebSocket 仍需要独立的服务器。运行 `sk check` 可以找出依赖未受支持的浏览器钩子的插件。
+
+### 包子路径
+
+对于已安装的包和工作区中通过链接引入的包，`sk dev`、`sk build` 和 `sk check` 都能解析包的 `exports` 和以 `#` 开头的私有导入。如果 `tsconfig.json` 中匹配的路径映射能解析到本地文件，它会优先于已安装包的子路径。`./config` 这样的精确匹配优先于 `./*`。多个模式同时匹配时，先选前缀更长的模式，前缀长度相同则选后缀更长的模式。请按期望的尝试顺序排列条件，用 `null` 排除路径。
+
+## 继续探索
+
+想用 Vue 3 做个小工具？跟着[桌面便签教程](/zh-cn/guides/vue-desktop-without-electron/)实现窗口置顶和自动保存。如果还在选择框架，可以先看 [Skathi、Electron 和 Tauri 2 对比](/zh-cn/comparison/)。
+
+迁移已有的 Web 应用之前，建议先了解[运行时模型](/concepts/)，熟悉渲染器、宿主服务，以及原生 CSS 和浏览器在支持范围上的差异。[窗口指南](/guides/windows/)介绍了主窗口从启动到退出的完整生命周期。

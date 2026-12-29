@@ -7,6 +7,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium, type Browser } from "playwright-core";
+import { locales } from "../src/i18n";
 
 const widths = [1440, 1100, 390] as const;
 const themes = ["dark", "light"] as const;
@@ -83,7 +84,7 @@ function serveDist(): { url: string; stop: () => void } {
 }
 
 interface Finding {
-  kind: "ragged" | "hand-rolled" | "intro";
+  kind: "ragged" | "hand-rolled" | "intro" | "overflow";
   where: string;
   detail: string;
 }
@@ -132,6 +133,12 @@ function audit(tolerance: number): Finding[] {
   const findings: Finding[] = [];
   const main = document.querySelector("main");
   if (!main) return [{ kind: "hand-rolled", where: "page", detail: "no <main>" }];
+
+  for (const el of document.querySelectorAll(".site-nav-inner, .hero h1, .intro-body p, .step-command code")) {
+    const overflow = el.scrollWidth - el.clientWidth;
+    if (overflow > tolerance)
+      findings.push({ kind: "overflow", where: describe(el), detail: `${overflow}px too wide` });
+  }
 
   for (const row of main.querySelectorAll("[data-card-row]")) {
     if (columns(row) < 2) continue;
@@ -224,7 +231,7 @@ function audit(tolerance: number): Finding[] {
 }
 
 const server = given ? undefined : serveDist();
-const base = given ?? server?.url ?? "";
+const urls = given ? [given] : locales.map(({ path }) => new URL(path, server?.url).href);
 const browser = await launch();
 let failures = 0;
 try {
@@ -241,15 +248,17 @@ try {
         } catch {}
       }, theme);
       const page = await context.newPage();
-      await page.goto(base, { waitUntil: "load" });
-      await page.addStyleTag({
-        content: "*, *::before, *::after { animation: none !important; transition: none !important; }",
-      });
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      const findings = await page.evaluate(audit, tolerance);
-      for (const finding of findings) {
-        failures += 1;
-        console.error(`${theme} ${width}px ${finding.kind}: ${finding.where}: ${finding.detail}`);
+      for (const url of urls) {
+        await page.goto(url, { waitUntil: "load" });
+        await page.addStyleTag({
+          content: "*, *::before, *::after { animation: none !important; transition: none !important; }",
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const findings = await page.evaluate(audit, tolerance);
+        for (const finding of findings) {
+          failures += 1;
+          console.error(`${url} ${theme} ${width}px ${finding.kind}: ${finding.where}: ${finding.detail}`);
+        }
       }
       await context.close();
     }
@@ -264,4 +273,4 @@ if (failures > 0) {
   );
   process.exit(1);
 }
-console.log(`Card rows end flush at ${widths.join(", ")}px in both themes.`);
+console.log(`Checked ${urls.length} landing page(s) at ${widths.join(", ")}px in both themes.`);

@@ -1,0 +1,11 @@
+---
+import { inline } from "../lib/reference";
+
+interface Props {
+  text: string;
+}
+
+const html = inline(Astro.props.text).replace(/\*\*([^*]+)\*\*/g, '<span class="candy-text">$1</span>');
+---
+
+<Fragment set:html={html} />

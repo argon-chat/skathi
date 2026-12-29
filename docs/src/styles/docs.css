@@ -1303,7 +1303,7 @@
   .prose .leaders td > strong {
     color: var(--accent);
   }
-  .prose .leaders td > strong:first-of-type::after {
+  .prose:lang(en) .leaders td > strong:first-of-type::after {
     content: " (best)";
     position: absolute;
     width: 1px;

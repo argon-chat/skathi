@@ -1,6 +1,7 @@
 import { getCollection, type CollectionEntry } from "astro:content";
 import type { MarkdownHeading } from "astro";
 import { expandCharts } from "../data/measurements";
+import { defaultLocale, localeForPage, type LanguageLink, type Locale } from "../i18n";
 import { checkMarkdown, checkPage } from "./check";
 import type { IconName } from "./icons";
 import { configMarkdown, configPage } from "./config";
@@ -110,6 +111,30 @@ export function markdownUrl(id: string): string {
   return `/${id}.md`;
 }
 
+type Doc = CollectionEntry<"docs">;
+
+export function pageLanguages(page: Doc, pages: Doc[]): LanguageLink[] {
+  const source = page.data.source ?? page.id;
+  return pages
+    .filter((entry) => (entry.data.source ?? entry.id) === source)
+    .map(({ id }) => {
+      const { name, lang, ogLocale } = localeForPage(id);
+      return { name, lang, ogLocale, path: pageUrl(id) };
+    })
+    .sort((a, b) => Number(b.lang === defaultLocale.lang) - Number(a.lang === defaultLocale.lang));
+}
+
+export async function guideLinks(locale: Locale) {
+  const pages = await getCollection("docs", ({ id }) => localeForPage(id).lang === locale.lang);
+  const translated = (source: string) => pages.find((page) => page.data.source === source)?.id ?? source;
+  const example = pages.find((page) => page.data.featured);
+  return {
+    quickStart: pageUrl(translated("quick-start")),
+    comparison: pageUrl(translated("comparison")),
+    example: example && { href: pageUrl(example.id), label: example.data.label ?? example.data.title },
+  };
+}
+
 export async function getDocs(): Promise<CollectionEntry<"docs">[]> {
   return (await getCollection("docs")).sort(
     (a, b) =>
@@ -121,7 +146,9 @@ export async function getDocs(): Promise<CollectionEntry<"docs">[]> {
 }
 
 export function pageMarkdown(page: CollectionEntry<"docs">, site: URL): string {
-  let body = expandCharts(expandSamples((page.body ?? "").replace(/^#\s+[^\n]*(?:\r?\n|$)/, "").trim()));
+  const locale = localeForPage(page.id);
+  const text = (page.body ?? "").replace(/^#\s+[^\n]*(?:\r?\n|$)/, "").trim();
+  let body = expandCharts(expandSamples(text, locale === defaultLocale ? undefined : site), locale.lang).trim();
   if (page.id === "std") {
     body = body.replace("<StdModules />", () =>
       [
@@ -145,5 +172,5 @@ export function pageMarkdown(page: CollectionEntry<"docs">, site: URL): string {
         : "";
   const status = page.data.status ? `\n\nStatus: ${statusLabels[page.data.status]}` : "";
   const fresh = isNew(page.data.since) ? `\n\n${newLabel}` : "";
-  return `# ${page.data.title}\n\n> ${page.data.description}\n\nSource: ${new URL(pageUrl(page.id), site).href}${status}${fresh}\n\n${body}${catalog}\n`;
+  return `# ${page.data.title}\n\n> ${page.data.description}\n\n${locale.copy.article.source} ${new URL(pageUrl(page.id), site).href}${status}${fresh}\n\n${body}${catalog}\n`;
 }

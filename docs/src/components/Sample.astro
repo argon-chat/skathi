@@ -1,6 +1,7 @@
 ---
 import { codeToHtml, type ShikiTransformer } from "shiki";
 import { lineTransformers } from "../lib/code";
+import { localeForPage } from "../i18n";
 import { frameworks, sampleVariants, type SampleProps } from "../lib/samples";
 
 type Props = SampleProps;
@@ -23,6 +24,7 @@ const variants = await Promise.all(
   })),
 );
 const tabbed = variants.length > 1;
+const { controls } = localeForPage(Astro.url.pathname.slice(1)).copy.article;
 ---
 
 <div class="code-block" data-code-block>
@@ -33,7 +35,7 @@ const tabbed = variants.length > 1;
     <div class="code-actions">
       {
         tabbed && (
-          <div class="code-tabs" role="group" aria-label="Framework">
+          <div class="code-tabs" role="group" aria-label={controls.framework}>
             {variants.map((v) => (
               <button type="button" data-framework-choice={v.framework} aria-pressed="false">
                 {v.framework ? frameworks[v.framework] : v.title}
@@ -42,7 +44,7 @@ const tabbed = variants.length > 1;
           </div>
         )
       }
-      <button type="button" class="code-copy" aria-label="Copy code">
+      <button type="button" class="code-copy" aria-label={controls.snippet}>
         <svg
           class="code-copy-icon"
           width="14"
@@ -56,7 +58,7 @@ const tabbed = variants.length > 1;
           aria-hidden="true"
           ><path class="icon-copy" d="M9 9h11v11H9V9Zm-4 6H4V4h11v1"></path><path class="icon-check" d="m5 12 5 5L20 7"
           ></path></svg
-        ><span class="code-copy-label">Copy</span>
+        ><span class="code-copy-label">{controls.copy}</span>
       </button>
     </div>
   </div>

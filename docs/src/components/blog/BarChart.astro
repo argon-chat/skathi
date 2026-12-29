@@ -15,7 +15,7 @@ const layout = layoutChart(data);
 const titleId = title
   ? `chart-${title
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/[^\p{L}\p{N}]+/gu, "-")
       .replace(/^-|-$/g, "")}`
   : undefined;
 const footnote = [caption, ...layout.notes].filter(Boolean);

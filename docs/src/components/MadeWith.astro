@@ -5,17 +5,25 @@ import Icon from "./Icon.astro";
 import SectionIntro from "./SectionIntro.astro";
 import { campaignUrl, madeWith } from "../data/made-with";
 import { repository } from "../lib/docs";
+import RichText from "./RichText.astro";
+import type { LandingCopy } from "../i18n";
 
+interface Props {
+  copy: LandingCopy["examples"]["madeWith"];
+}
+
+const { copy } = Astro.props;
+const apps = madeWith.map((app) => ({ ...app, ...copy.apps[app.name] }));
 const addYours = `${repository}/edit/master/docs/src/data/made-with.ts`;
 ---
 
 <section class="made-with" aria-labelledby="made-with-title">
   <SectionIntro variant="center">
-    <h2 slot="head" id="made-with-title">Made with Skathi. <span class="candy-text">Out in the world.</span></h2>
+    <h2 slot="head" id="made-with-title"><RichText text={copy.title} /></h2>
   </SectionIntro>
   <CardRow>
     {
-      madeWith.map((app) => (
+      apps.map((app) => (
         <article class="made-card">
           <a class="made-shot" href={campaignUrl(app.url)} target="_blank" rel="noopener" tabindex="-1">
             <Image
@@ -44,10 +52,10 @@ const addYours = `${repository}/edit/master/docs/src/data/made-with.ts`;
                   href={app.source}
                   target="_blank"
                   rel="noopener"
-                  aria-label={`${app.name} on GitHub`}
+                  aria-label={copy.github.replace("{app}", app.name)}
                 >
                   <Icon name="github" size={14} />
-                  Source
+                  {copy.source}
                 </a>
               )}
             </p>
@@ -57,7 +65,7 @@ const addYours = `${repository}/edit/master/docs/src/data/made-with.ts`;
     }
   </CardRow>
   <p class="made-yours">
-    <span>Made something with Skathi? We would love to show it here.</span>
-    <a class="button" href={addYours} target="_blank" rel="noopener"><Icon name="github" size={16} />Add your app</a>
+    <span>{copy.invite}</span>
+    <a class="button" href={addYours} target="_blank" rel="noopener"><Icon name="github" size={16} />{copy.submit}</a>
   </p>
 </section>

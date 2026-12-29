@@ -73,10 +73,16 @@ export function sampleVariants({ src, region, focus, highlight, title }: SampleP
 }
 
 /** Replaces each `<Sample … />` in an MDX body with its code as fenced blocks, for the Markdown copies of a page. */
-export function expandSamples(body: string): string {
+export function expandSamples(body: string, site?: URL): string {
   return body
     .split(/(^```[\s\S]*?^```)/m)
-    .map((part) => (part.startsWith("```") ? part : expandTags(part)))
+    .map((part) => {
+      if (part.startsWith("```")) return part;
+      const prose = site
+        ? part.replace(/\]\((\/(?!\/)[^\s)]*)\)/g, (_, path: string) => `](${new URL(path, site)})`)
+        : part;
+      return expandTags(prose);
+    })
     .join("");
 }
 

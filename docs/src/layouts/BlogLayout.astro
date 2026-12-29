@@ -6,6 +6,7 @@ import Head from "../components/Head.astro";
 import Parallax from "../components/Parallax.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import SiteNav from "../components/SiteNav.astro";
+import { defaultLocale, type LanguageLink, type Locale } from "../i18n";
 
 interface Props {
   title: string;
@@ -13,16 +14,20 @@ interface Props {
   path: string;
   type: "website" | "article";
   structuredData: Record<string, unknown>;
-  blog: "index" | "post";
+  blog?: "index" | "post";
+  locale?: Locale;
+  languages?: readonly LanguageLink[];
+  markdownUrl?: string;
   noindex?: boolean;
   image?: string | undefined;
 }
 
 const { title, description, path, type, structuredData, blog, noindex = false, image } = Astro.props;
+const { locale = defaultLocale, languages = [], markdownUrl } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang={locale.lang} data-theme="dark">
   <head>
     <Head
       title={title}
@@ -32,14 +37,17 @@ const { title, description, path, type, structuredData, blog, noindex = false, i
       structuredData={structuredData}
       noindex={noindex}
       image={image}
+      locale={locale}
+      languages={languages}
+      markdownUrl={markdownUrl}
     />
   </head>
   <body class="blog" transition:animate="none">
-    <a href="#main-content" class="skip-link">Skip to content</a>
+    <a href="#main-content" class="skip-link">{locale.copy.common.skip}</a>
     <Parallax docs />
-    <SiteNav blog={blog} />
+    <SiteNav blog={blog} locale={locale} languages={languages} />
     <slot />
-    <SiteFooter class="blog-footer" />
+    <SiteFooter class="blog-footer" locale={locale} />
     <script>
       import "../scripts/docs";
       import "../scripts/parallax";

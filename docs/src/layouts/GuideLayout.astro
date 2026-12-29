@@ -1,0 +1,79 @@
+---
+import type { CollectionEntry } from "astro:content";
+import Icon from "../components/Icon.astro";
+import { localeForPage } from "../i18n";
+import { getDocs, markdownUrl, pageLanguages, pageUrl, type TocHeading } from "../lib/docs";
+import { organizationId, websiteId } from "../lib/schema";
+import BlogLayout from "./BlogLayout.astro";
+
+interface Props {
+  page: CollectionEntry<"docs">;
+  headings: TocHeading[];
+}
+
+const { page, headings } = Astro.props;
+const { title, description } = page.data;
+const locale = localeForPage(page.id);
+const { article, common } = locale.copy;
+const controls = Object.fromEntries(Object.entries(article.controls).map(([key, text]) => [`data-${key}`, text]));
+const pages = await getDocs();
+const related = pages.filter((entry) => entry.id !== page.id && localeForPage(entry.id) === locale);
+const path = pageUrl(page.id);
+const url = new URL(path, Astro.site);
+const structuredData = {
+  "@type": "TechArticle",
+  headline: title,
+  description,
+  url: url.href,
+  mainEntityOfPage: url.href,
+  inLanguage: locale.lang,
+  isPartOf: { "@id": websiteId(url) },
+  author: { "@id": organizationId(url) },
+  publisher: { "@id": organizationId(url) },
+};
+---
+
+<BlogLayout
+  title={`${page.data.metaTitle ?? title} · Skathi`}
+  description={description}
+  path={path}
+  type="article"
+  structuredData={structuredData}
+  locale={locale}
+  languages={pageLanguages(page, pages)}
+  markdownUrl={markdownUrl(page.id)}
+>
+  <div class="post-shell">
+    <main id="main-content" class="main-content post" tabindex="-1">
+      <a class="post-back" href={locale.path}><Icon name="chevron" size={13} />{common.home}</a>
+      <header class="post-header">
+        <h1>{title}</h1>
+        <p class="post-deck">{description}</p>
+      </header>
+      <article class="prose post-prose" {...controls}>
+        <slot />
+      </article>
+      <footer class="post-footer">
+        <nav class="post-footer-links" aria-label={article.related}>
+          {related.map((entry) => <a href={pageUrl(entry.id)}>{entry.data.label ?? entry.data.title}</a>)}
+          <a href={markdownUrl(page.id)} download>{article.download}</a>
+        </nav>
+      </footer>
+    </main>
+    <aside class="right-sidebar post-aside" aria-label={article.contents}>
+      <nav class="toc">
+        <p class="toc-title">{article.contents}</p>
+        <a href="#main-content" class="toc-link is-active" data-toc-overview>{article.overview}</a>
+        {
+          headings
+            .filter(({ depth }) => depth === 2)
+            .map((heading) => (
+              <a href={`#${heading.slug}`} class="toc-link" data-toc-id={heading.slug}>
+                {heading.text}
+              </a>
+            ))
+        }
+      </nav>
+    </aside>
+  </div>
+</BlogLayout>

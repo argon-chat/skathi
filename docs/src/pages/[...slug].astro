@@ -6,6 +6,8 @@ import CheckCatalog from "../components/reference/CheckCatalog.astro";
 import ConfigReference from "../components/reference/ConfigReference.astro";
 import RefCatalog from "../components/reference/RefCatalog.vue";
 import DocsLayout from "../layouts/DocsLayout.astro";
+import GuideLayout from "../layouts/GuideLayout.astro";
+import { defaultLocale, localeForPage } from "../i18n";
 import { checkGroups, checkPage } from "../lib/check";
 import { configHeadings, configPage } from "../lib/config";
 import { getDocs, type TocHeading } from "../lib/docs";
@@ -24,6 +26,7 @@ interface Props {
 }
 
 const { page } = Astro.props;
+const Layout = localeForPage(page.id) === defaultLocale ? DocsLayout : GuideLayout;
 const { Content, headings: rendered, remarkPluginFrontmatter } = await render(page);
 const sectionSince = (remarkPluginFrontmatter["sectionSince"] ?? {}) as Record<string, string>;
 const headings: TocHeading[] = rendered.map((heading) => ({ ...heading, fresh: isNew(sectionSince[heading.text]) }));
@@ -51,7 +54,7 @@ const toc: TocHeading[] = reference
       : headings;
 ---
 
-<DocsLayout page={page} headings={toc}>
+<Layout page={page} headings={toc}>
   <Content />
   {page.id === configPage.id && <ConfigReference />}
   {page.id === checkPage.id && <CheckCatalog />}
@@ -69,4 +72,4 @@ const toc: TocHeading[] = reference
       />
     )
   }
-</DocsLayout>
+</Layout>

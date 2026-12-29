@@ -4,6 +4,7 @@ import { ClientRouter } from "astro:transitions";
 import favicon from "../../../logos/logo_single.svg?url";
 import { blogFeed, blogTitle } from "../lib/blog";
 import { isPreview } from "../lib/docs";
+import { defaultLocale, type LanguageLink, type Locale } from "../i18n";
 import { siteGraph, type Thing } from "../lib/schema";
 
 interface Props {
@@ -15,11 +16,23 @@ interface Props {
   structuredData: Thing | Thing[];
   markdownUrl?: string | undefined;
   noindex?: boolean;
+  locale?: Locale;
+  languages?: readonly LanguageLink[];
   /** The 1200×630 link-preview image, a path on the site; the site's own card by default. */
   image?: string | undefined;
 }
 
-const { title, description, canonical, type, structuredData, markdownUrl, noindex = false } = Astro.props;
+const {
+  title,
+  description,
+  canonical,
+  type,
+  structuredData,
+  markdownUrl,
+  noindex = false,
+  locale = defaultLocale,
+  languages = [],
+} = Astro.props;
 const site = Astro.site ?? new URL("https://skathi.land/");
 const image = new URL(Astro.props.image ?? "/social.png", site);
 const graph = {
@@ -43,13 +56,28 @@ const graph = {
 <Font cssVariable="--font-code" preload />
 <ClientRouter fallback="swap" />
 <link rel="canonical" href={canonical} />
+{
+  languages.length > 1 && (
+    <>
+      {languages.map(({ lang, path }) => (
+        <link rel="alternate" hreflang={lang} href={new URL(path, site)} />
+      ))}
+      {languages[0] && <link rel="alternate" hreflang="x-default" href={new URL(languages[0].path, site)} />}
+    </>
+  )
+}
 <link rel="sitemap" href="/sitemap-index.xml" />
 <link rel="alternate" type="text/plain" title="Skathi documentation for agents" href="/llms.txt" />
 <link rel="alternate" type="application/rss+xml" title={blogTitle} href={blogFeed} />
-{markdownUrl && <link rel="alternate" type="text/markdown" title={`${title} as Markdown`} href={markdownUrl} />}
+{markdownUrl && <link rel="alternate" type="text/markdown" title={`${title} · Markdown`} href={markdownUrl} />}
 <meta property="og:type" content={type} />
 <meta property="og:site_name" content="Skathi" />
-<meta property="og:locale" content="en_US" />
+<meta property="og:locale" content={locale.ogLocale} />
+{
+  languages
+    .filter(({ lang }) => lang !== locale.lang)
+    .map(({ ogLocale }) => <meta property="og:locale:alternate" content={ogLocale} />)
+}
 <meta property="og:title" content={title} />
 <meta property="og:description" content={description} />
 <meta property="og:url" content={canonical} />
@@ -58,7 +86,9 @@ const graph = {
 <meta property="og:image:height" content="630" />
 <meta
   property="og:image:alt"
-  content={Astro.props.image ? title : "Skathi: desktop apps from Vue and Svelte, without a browser"}
+  content={Astro.props.image || locale !== defaultLocale
+    ? title
+    : "Skathi: desktop apps from Vue and Svelte, without a browser"}
 />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content={title} />

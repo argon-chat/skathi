@@ -1,11 +1,25 @@
 ---
 import Icon from "./Icon.astro";
+import { defaultLocale, type LandingCopy } from "../i18n";
+
+interface Props {
+  labels?: LandingCopy["common"]["theme"];
+}
+
+const { labels = defaultLocale.copy.common.theme } = Astro.props;
+const choices = [
+  { value: "light", label: labels.light, icon: "sun" },
+  { value: "dark", label: labels.dark, icon: "moon" },
+  { value: "system", label: labels.system, icon: "monitor" },
+] as const;
 ---
 
-<div class="theme-switch" role="group" aria-label="Color theme">
-  <button data-theme-choice="light" aria-label="Light theme" title="Light theme"><Icon name="sun" size={15} /></button
-  ><button data-theme-choice="dark" aria-label="Dark theme" title="Dark theme"><Icon name="moon" size={15} /></button
-  ><button data-theme-choice="system" aria-label="System theme" title="System theme"
-    ><Icon name="monitor" size={15} /></button
-  >
+<div class="theme-switch" role="group" aria-label={labels.label}>
+  {
+    choices.map(({ value, label, icon }) => (
+      <button data-theme-choice={value} aria-label={label} title={label}>
+        <Icon name={icon} size={15} />
+      </button>
+    ))
+  }
 </div>

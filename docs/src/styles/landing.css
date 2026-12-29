@@ -43,6 +43,35 @@
   }
   .landing .site-nav {
     zoom: var(--hero-zoom);
+    white-space: nowrap;
+  }
+  .landing:lang(zh) h2 {
+    line-height: 1.35;
+    letter-spacing: normal;
+  }
+  .landing:lang(zh) .hero h1 {
+    font-size: clamp(28px, 9.5vw, 56px);
+    line-height: 1.24;
+    letter-spacing: normal;
+  }
+  .landing:lang(zh) .hero h1 span {
+    display: block;
+  }
+  .landing:lang(zh) .hero-lead a {
+    white-space: nowrap;
+  }
+  .landing .command-line code {
+    white-space: normal;
+  }
+  .intro-body code {
+    display: inline-block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 420px) {
+    .landing .hero-actions .button {
+      padding-inline: 12px;
+    }
   }
   @media (min-width: 1200px) {
     .landing {
@@ -1074,7 +1103,7 @@
   .step-command {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 7px;
     width: 100%;
     margin-top: 20px;
     padding: 11px 10px 11px 14px;
@@ -1083,7 +1112,7 @@
     background: var(--code-bg);
     color: var(--code-text);
     font: inherit;
-    font-size: 13.5px;
+    font-size: 13px;
     line-height: 1.5;
     text-align: left;
     cursor: pointer;
@@ -1095,9 +1124,7 @@
   .step-command code {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: pre-line;
   }
   .step-prompt {
     color: var(--tone);

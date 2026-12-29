@@ -1,19 +1,21 @@
 ---
 import "../styles/site.css";
 import Icon from "./Icon.astro";
+import { defaultLocale, type LandingCopy } from "../i18n";
 
 interface Props {
   command: string;
   class?: string;
+  labels?: LandingCopy["common"];
 }
 
-const { command, class: className } = Astro.props;
+const { command, class: className, labels = defaultLocale.copy.common } = Astro.props;
 ---
 
 <div class:list={["command-line", className]}>
   <span class="command-line-prompt" aria-hidden="true">$</span>
   <code>{command}</code>
-  <button type="button" class="command-line-copy" data-copy={command} aria-label="Copy the command">
-    <Icon name="copy" size={15} /><span data-copy-label>Copy</span>
+  <button type="button" class="command-line-copy" data-copy={command} aria-label={labels.copyCommand}>
+    <Icon name="copy" size={15} /><span data-copy-label>{labels.copy}</span>
   </button>
 </div>

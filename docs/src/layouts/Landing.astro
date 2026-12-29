@@ -1,0 +1,330 @@
+---
+import "../styles/docs.css";
+import "../styles/landing.css";
+import wordmark from "../../../logos/full_side_text_logo.svg?url";
+import wolf from "../../../logos/logo_single.svg?url";
+import CardRow from "../components/CardRow.astro";
+import Command from "../components/Command.astro";
+import Head from "../components/Head.astro";
+import Icon from "../components/Icon.astro";
+import Parallax from "../components/Parallax.astro";
+import RichText from "../components/RichText.astro";
+import SectionIntro from "../components/SectionIntro.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import SiteNav from "../components/SiteNav.astro";
+import Examples from "../components/landing/Examples.astro";
+import Native from "../components/landing/Native.astro";
+import Toolchain from "../components/landing/Toolchain.astro";
+import { getPosts, postUrl } from "../lib/blog";
+import { guideLinks, repository, version } from "../lib/docs";
+import { defaultLocale, locales, type Locale } from "../i18n";
+import { benchmarks, landingStats } from "../lib/landing";
+import { organizationId, websiteId } from "../lib/schema";
+
+interface Props {
+  locale?: Locale;
+}
+
+const { locale = defaultLocale } = Astro.props;
+const { lang, copy } = locale;
+const guides = await guideLinks(locale);
+const { common } = copy;
+const { title, description: metaDescription } = copy.meta;
+const canonical = new URL(locale.path, Astro.site);
+const stats = await landingStats;
+const compact = new Intl.NumberFormat(lang, { notation: "compact", maximumFractionDigits: 1 });
+const release = (await getPosts()).find((post) => post.data.release);
+const releaseHeadline =
+  (lang === defaultLocale.lang && release?.data.description.split(/[,.]/)[0]) || copy.hero.release;
+const bench = benchmarks(copy.bench);
+
+const features = [
+  { icon: "cpu", tone: "pink", ...copy.features.gpu },
+  { icon: "layers", tone: "lilac", ...copy.features.frameworks },
+  { icon: "braces", tone: "blue", ...copy.features.web },
+  { icon: "refresh", tone: "yellow", ...copy.features.devtools },
+  { icon: "sparkle", tone: "pink", ...copy.features.effects },
+  { icon: "package", tone: "lilac", ...copy.features.packaging },
+] as const;
+
+const command = "bun create skathi my-app";
+const steps = [
+  { ...copy.steps.create, command, tags: ["Vue 3", "Svelte 5", "TypeScript"] },
+  { ...copy.steps.develop, command: "cd my-app\nbun install\nbun run dev" },
+  { ...copy.steps.ship, command: "bun run publish", tags: [".exe", ".app", "AppImage"] },
+] as const;
+
+const site = Astro.site ?? canonical;
+const software = {
+  "@type": "SoftwareApplication",
+  "@id": new URL("/#software", site).href,
+  name: "Skathi",
+  applicationCategory: "DeveloperApplication",
+  applicationSubCategory: copy.meta.category,
+  operatingSystem: "Windows, macOS, Linux",
+  softwareVersion: version,
+  softwareRequirements: copy.meta.requirements,
+  description: metaDescription,
+  url: canonical.href,
+  image: new URL("/social.png", site).href,
+  installUrl: new URL(guides.quickStart, site).href,
+  downloadUrl: `${repository}/releases`,
+  releaseNotes: new URL("/blog/", site).href,
+  license: `${repository}/blob/master/LICENSE-MIT`,
+  isAccessibleForFree: true,
+  keywords: copy.meta.keywords,
+  sameAs: [repository, "https://www.npmjs.com/package/@skathi-native/cli", "https://crates.io/crates/skathi"],
+  author: { "@id": organizationId(site) },
+  publisher: { "@id": organizationId(site) },
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+};
+const page = {
+  "@type": "WebPage",
+  "@id": canonical.href,
+  name: title,
+  description: metaDescription,
+  inLanguage: lang,
+  isPartOf: { "@id": websiteId(site) },
+  mainEntity: { "@id": software["@id"] },
+};
+---
+
+<!doctype html>
+<html lang={lang} data-theme="dark">
+  <head>
+    <Head
+      title={title}
+      description={metaDescription}
+      canonical={canonical}
+      type="website"
+      structuredData={[page, software]}
+      locale={locale}
+      languages={locales}
+    />
+  </head>
+  <body
+    class="landing"
+    data-copy-success={common.copied}
+    data-copy-failure={common.copyFailed}
+    transition:animate="none"
+  >
+    <a href="#main-content" class="skip-link">{common.skip}</a>
+    <Parallax />
+    <SiteNav stars={stats.stars} locale={locale} languages={locales} />
+
+    <main id="main-content" tabindex="-1">
+      <section class="hero">
+        <div class="hero-art" aria-hidden="true">
+          <span class="glow glow-pink"></span>
+          <span class="glow glow-blue"></span>
+        </div>
+        <div class="hero-copy">
+          {
+            release ? (
+              <a class="hero-meta" href={postUrl(release.id)}>
+                <span class="status-dot" />
+                <strong>Skathi v{version}</strong>
+                <span class="hero-meta-text">{releaseHeadline}</span>
+                <Icon name="arrow" size={13} />
+              </a>
+            ) : (
+              <p class="hero-meta">
+                <span class="status-dot" />
+                <strong>Skathi v{version}</strong>
+              </p>
+            )
+          }
+          <h1><RichText text={copy.hero.heading} /></h1>
+          <p class="hero-lead"><RichText text={copy.hero.lead} /></p>
+          <Command command={command} labels={common} />
+          <div class="hero-actions">
+            <a class="button button-primary" href={guides.quickStart}
+              >{common.getStarted}<Icon name="arrow" size={15} /></a
+            >
+            <a class="button" href={repository} target="_blank" rel="noreferrer"
+              ><Icon name="github" size={16} />{common.star}<span
+                class="button-count"
+                data-stat-text="stars"
+                hidden={stats.stars === undefined}>{stats.stars !== undefined && compact.format(stats.stars)}</span
+              ></a
+            >
+          </div>
+        </div>
+
+        <div class="hero-side">
+          <img class="hero-logo" src={wordmark} width="1902" height="827" alt="Skathi" fetchpriority="high" />
+          <figure class="bench" data-tabs>
+            <div class="bench-tabs" role="tablist" aria-label={copy.bench.label}>
+              {
+                bench.map((group, index) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`bench-tab-${group.id}`}
+                    aria-controls={`bench-${group.id}`}
+                    aria-selected={index === 0 ? "true" : "false"}
+                    tabindex={index === 0 ? 0 : -1}
+                  >
+                    {group.tab}
+                  </button>
+                ))
+              }
+            </div>
+            <div class="bench-panels">
+              {
+                bench.map((group, index) => (
+                  <div
+                    class="bench-panel"
+                    role="tabpanel"
+                    id={`bench-${group.id}`}
+                    aria-labelledby={`bench-tab-${group.id}`}
+                    hidden={index !== 0}
+                  >
+                    <p class="bench-head">
+                      <span class="bench-title">{group.title}</span>
+                      <span class="bench-gain">{group.gain}</span>
+                    </p>
+                    <p class="bench-unit">{group.unit}</p>
+                    <dl class="call-group">
+                      {group.rows.map((row) => (
+                        <div class="call-row" data-ours={row.name === "Skathi" ? "" : undefined}>
+                          <dt class="call-name">{row.name}</dt>
+                          <dd class="call-track" aria-hidden="true">
+                            <span class="call-bar" style={`--share: ${(row.value / group.max) * 100}%`} />
+                          </dd>
+                          <dd class="call-value">
+                            <strong class:list={{ "candy-text": row.name === "Skathi" }}>{row.label}</strong>
+                            <small>{row.how}</small>
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                ))
+              }
+            </div>
+            <figcaption class="bench-foot">
+              <span>
+                {copy.bench.setup}
+              </span>
+              <span class="bench-links">
+                <a href={`${guides.comparison}#how-it-was-measured`}>{copy.bench.method}</a>
+                <a href={`${repository}/tree/master/benches/comparison`} target="_blank" rel="noreferrer"
+                  >{copy.bench.reproduce}</a
+                >
+              </span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <Examples copy={copy.examples} copyLabel={common.copy} lang={lang} />
+      <Toolchain copy={copy.toolchain} bench={bench} comparison={guides.comparison} />
+      <Native copy={copy.native} />
+
+      <section class="features" aria-labelledby="features-title">
+        <SectionIntro variant="aside" columns="minmax(0, 1fr) minmax(0, 1fr)">
+          <h2 slot="head" id="features-title">
+            {copy.features.heading}
+          </h2>
+          <p slot="aside" class="coverage" data-grow>
+            <span><RichText text={copy.features.coverage} /></span>
+          </p>
+        </SectionIntro>
+        <CardRow columns="repeat(3, minmax(0, 1fr))" medium="repeat(2, minmax(0, 1fr))">
+          {
+            features.map((feature) => (
+              <article class="feature" data-tone={feature.tone}>
+                <span class="feature-icon">
+                  <Icon name={feature.icon} size={20} />
+                </span>
+                <h3>{feature.title}</h3>
+                <p>{feature.text}</p>
+              </article>
+            ))
+          }
+        </CardRow>
+      </section>
+
+      <section class="steps" aria-labelledby="steps-title">
+        <SectionIntro variant="center">
+          <h2 slot="head" id="steps-title">{copy.steps.heading}</h2>
+          <p>
+            {copy.steps.prerequisite}
+            <a class="text-link" href={guides.quickStart}>
+              {copy.steps.guide}
+              <Icon name="arrow" size={14} />
+            </a>
+          </p>
+          {
+            guides.example && (
+              <a class="text-link" slot="foot" href={guides.example.href}>
+                {guides.example.label}
+                <Icon name="arrow" size={14} />
+              </a>
+            )
+          }
+        </SectionIntro>
+        <CardRow as="ol" columns="repeat(3, minmax(0, 1fr))" medium="minmax(0, 1fr)" class="steps-row">
+          {
+            steps.map((step, index) => (
+              <li class="step">
+                <div class="step-head">
+                  <span class="step-number" aria-hidden="true">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <h3>{step.label}</h3>
+                </div>
+                <button type="button" class="step-command" data-copy={step.command} aria-label={common.copyCommand}>
+                  <span class="step-prompt" aria-hidden="true">
+                    $
+                  </span>
+                  <code>{step.command}</code>
+                  <span class="step-copy" data-copy-label>
+                    {common.copy}
+                  </span>
+                </button>
+                <p>{step.text}</p>
+                <ul class="step-tags">
+                  {step.tags.map((tag) => (
+                    <li>{tag}</li>
+                  ))}
+                </ul>
+              </li>
+            ))
+          }
+        </CardRow>
+      </section>
+
+      <section class="cta">
+        <img src={wolf} width="128" height="128" alt="" class="cta-wolf" />
+        <SectionIntro variant="center">
+          <h2 slot="head"><RichText text={copy.cta.heading} /></h2>
+        </SectionIntro>
+        <Command command={command} labels={common} />
+        <div class="cta-actions">
+          <a class="button button-primary" href={guides.quickStart}>{copy.cta.guide}<Icon name="arrow" size={15} /></a>
+          <a class="button" href={repository} target="_blank" rel="noreferrer"
+            ><Icon name="github" size={16} />{common.star}</a
+          >
+        </div>
+        <p class="cta-facts">
+          <span>v{version}</span><span>{copy.cta.license}</span><span>{copy.cta.platforms}</span><span
+            data-stat-cell
+            hidden={stats.npm === undefined}
+            ><b data-stat-text="npm">{stats.npm !== undefined && compact.format(stats.npm)}</b>
+            {copy.cta.installs}</span
+          >
+        </p>
+      </section>
+    </main>
+
+    <SiteFooter locale={locale} />
+    <script>
+      import "../scripts/docs";
+      import "../scripts/landing";
+      import "../scripts/parallax";
+      import "../scripts/pup";
+    </script>
+  </body>
+</html>

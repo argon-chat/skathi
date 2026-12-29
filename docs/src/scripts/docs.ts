@@ -1,4 +1,5 @@
 import { navigate, type TransitionBeforeSwapEvent } from "astro:transitions/client";
+import defaultControls from "../i18n/en/controls";
 
 let initializedBody: HTMLElement | undefined;
 let pageEvents: AbortController | undefined;
@@ -192,18 +193,19 @@ function initializePage(): void {
       .map((link) => document.getElementById(link.dataset["tocId"] ?? ""))
       .filter((heading): heading is HTMLElement => heading !== null && heading.getClientRects().length > 0);
 
+  const prose = document.querySelector<HTMLElement>(".prose");
+  const controls = { ...defaultControls, ...prose?.dataset };
   document.querySelectorAll<HTMLHeadingElement>(".prose h2[id], .prose h3[id]").forEach((heading) => {
     if (heading.querySelector(".heading-anchor")) return;
     const anchor = document.createElement("a");
     anchor.className = "heading-anchor";
     anchor.href = `#${heading.id}`;
-    anchor.setAttribute("aria-label", `Link to ${heading.textContent ?? "this section"}`);
+    anchor.setAttribute("aria-label", controls.link.replace("{title}", heading.textContent ?? ""));
     anchor.innerHTML =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>';
     heading.append(anchor);
   });
 
-  const prose = document.querySelector<HTMLElement>(".prose");
   prose
     ?.querySelectorAll<HTMLElement>(".wide, :scope > blockquote, :scope > .callout, :scope > .migration")
     .forEach((block) => (block.dataset["railBend"] = ""));
@@ -377,20 +379,20 @@ function initializePage(): void {
         try {
           await navigator.clipboard.writeText(target.textContent ?? "");
           button.dataset["state"] = "copied";
-          if (label) label.textContent = "Copied";
-          status.textContent = "Code copied.";
+          if (label) label.textContent = controls.copied;
+          status.textContent = controls.success;
         } catch {
-          if (label) label.textContent = "Select code";
+          if (label) label.textContent = controls.select;
           const range = document.createRange();
           range.selectNodeContents(target);
           const selection = window.getSelection();
           selection?.removeAllRanges();
           selection?.addRange(range);
-          status.textContent = "Code selected. Press Control C or Command C to copy.";
+          status.textContent = controls.failure;
         }
         reset = window.setTimeout(() => {
           delete button.dataset["state"];
-          if (label) label.textContent = "Copy";
+          if (label) label.textContent = controls.copy;
           status.textContent = "";
         }, 2200);
       },
@@ -401,8 +403,8 @@ function initializePage(): void {
   // Fences marked os="…" or framework="…" are variants: consecutive ones of one kind share a block with
   // a tab each, and the choice is the site-wide one (data-os / data-framework on the root).
   const tabKinds = {
-    os: { label: "Operating system", names: { windows: "Windows", unix: "macOS / Linux" } },
-    framework: { label: "Framework", names: { vue: "Vue", svelte: "Svelte" } },
+    os: { label: controls.os, names: { windows: "Windows", unix: "macOS / Linux" } },
+    framework: { label: controls.framework, names: { vue: "Vue", svelte: "Svelte" } },
   } as const;
   type TabKind = keyof typeof tabKinds;
   document.querySelectorAll<HTMLPreElement>(".prose pre").forEach((pre) => {
@@ -430,9 +432,12 @@ function initializePage(): void {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "code-copy";
-    button.setAttribute("aria-label", "Copy code");
+    button.setAttribute("aria-label", controls.snippet);
     button.innerHTML =
-      '<svg class="code-copy-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="icon-copy" d="M9 9h11v11H9V9Zm-4 6H4V4h11v1"/><path class="icon-check" d="m5 12 5 5L20 7"/></svg><span class="code-copy-label">Copy</span>';
+      '<svg class="code-copy-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="icon-copy" d="M9 9h11v11H9V9Zm-4 6H4V4h11v1"/><path class="icon-check" d="m5 12 5 5L20 7"/></svg>';
+    button.append(
+      Object.assign(document.createElement("span"), { className: "code-copy-label", textContent: controls.copy }),
+    );
     if (kind && variant) {
       wrapper.dataset["tabGroup"] = kind;
       const label = document.createElement("span");
@@ -521,19 +526,21 @@ function initializePage(): void {
     ),
   );
 
-  document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((button) => {
+  const { copySuccess = "Copied!", copyFailure = "Press Ctrl C" } = document.body.dataset;
+  document.querySelectorAll<HTMLButtonElement>("button[data-copy]").forEach((button) => {
     const label = button.querySelector<HTMLElement>("[data-copy-label]");
+    const original = label?.textContent ?? "";
     button.addEventListener(
       "click",
       async () => {
         try {
           await navigator.clipboard.writeText(button.dataset["copy"] ?? "");
-          if (label) label.textContent = "Copied!";
+          if (label) label.textContent = copySuccess;
         } catch {
-          if (label) label.textContent = "Press Ctrl C";
+          if (label) label.textContent = copyFailure;
         }
         window.setTimeout(() => {
-          if (label) label.textContent = "Copy";
+          if (label) label.textContent = original;
         }, 2000);
       },
       { signal },
@@ -554,7 +561,7 @@ function initializePage(): void {
     wrapper.className = "table-scroll";
     wrapper.tabIndex = 0;
     wrapper.setAttribute("role", "region");
-    wrapper.setAttribute("aria-label", "Scrollable reference table");
+    wrapper.setAttribute("aria-label", controls.table);
     table.before(wrapper);
     wrapper.append(table);
   });
