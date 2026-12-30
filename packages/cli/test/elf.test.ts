@@ -11,12 +11,16 @@ import { loadAppConfig } from "../cli/config";
 import {
   appendedPayload,
   appendedPayloadOf,
+  elfApplication,
+  elfKernels,
   elfMachine,
   elfMachineOf,
   stampElf,
   trailer,
   TRAILER_SIZE,
 } from "../cli/elf";
+import { scriptContainerName } from "../cli/image-sections";
+import { elfScriptLibrary } from "../cli/image-elf";
 import { cachedHost, crossHostInfo, isStamped, resolveHost } from "../cli/host";
 import { currentPlatform, hostsFor, parsePlatform, repoHostExe } from "../cli/platform";
 import { readPayload } from "../cli/payload";
@@ -84,7 +88,85 @@ describe("the trailer", () => {
   });
 });
 
+describe("Mini script libraries", () => {
+  test("each script has a separate .so with a name specific to its kind", () => {
+    expect(scriptContainerName("worker", "_vn/fs/abcdef01/task.worker.js", "linux")).toBe("task.worker.image.so");
+    expect(scriptContainerName("worklet", "_vn/fs/abcdef01/tone.js", "linux")).toBe("tone.worklet.image.so");
+  });
+
+  test.each([0, PAGE])("ELF64 ET_DYN with %i bytes after the executable segment", (tail) => {
+    const image = new Uint8Array(2 * PAGE + tail);
+    const header = new DataView(image.buffer);
+    header.setUint32(32, image.length, true);
+    header.setUint32(40, PAGE, true);
+    header.setUint32(64, PAGE, true);
+    const file = Buffer.from(elfScriptLibrary(image));
+    expect(elfMachine(file)).toBe("x86_64");
+    expect(file.readUInt16LE(16)).toBe(3);
+    expect(file.readBigUInt64LE(24)).toBe(0n);
+    const segments = Array.from({ length: file.readUInt16LE(56) }, (_, index) => {
+      const start = Number(file.readBigUInt64LE(32)) + index * file.readUInt16LE(54);
+      const word = (at: number) => Number(file.readBigUInt64LE(start + at));
+      expect(word(8)).toBe(word(16));
+      expect(word(32)).toBe(word(40));
+      return [file.readUInt32LE(start), file.readUInt32LE(start + 4), word(8), word(32), word(48)];
+    });
+    expect(segments).toEqual([
+      [1, 4, 0, 2 * PAGE, PAGE],
+      [1, 5, 2 * PAGE, PAGE, PAGE],
+      ...(tail ? [[1, 4, 3 * PAGE, tail, PAGE]] : []),
+      [2, 4, 384, 96, 8],
+      [0x6474e551, 6, 0, 0, 16],
+    ]);
+    expect(Array.from({ length: 6 }, (_, index) => file.readBigUInt64LE(384 + index * 16))).toEqual([
+      4n,
+      5n,
+      6n,
+      10n,
+      11n,
+      0n,
+    ]);
+    expect(file.subarray(PAGE).equals(image)).toBe(true);
+    expect(() => elfScriptLibrary(image.subarray(1))).toThrow();
+  });
+});
+
 describe("stamping", () => {
+  test.each([1, 3])("ELF payload v%i isolates native code and SIMD pages from other entries", (format) => {
+    const d = fresh("mini");
+    const image = new Uint8Array(4 * PAGE);
+    const header = new DataView(image.buffer);
+    header.setBigUint64(32, BigInt(image.length), true);
+    header.setBigUint64(40, BigInt(PAGE), true);
+    header.setBigUint64(64, BigInt(PAGE), true);
+    const kernels = new Uint8Array(PAGE - 2).fill(42);
+    const files = [
+      ...inputs("mini").filter((entry) => entry.kind !== KIND.SCRIPT),
+      elfApplication(image),
+      elfApplication(image, "sk/scripts/0000.image"),
+      elfApplication(image, "sk/scripts/0001.image"),
+      elfKernels(kernels),
+    ];
+    const elf = stampElf({
+      host: fakeElf(join(d, "sk-app")),
+      out: join(d, "app"),
+      payload: (skew, baseOffset) => (format === 3 ? writeSkBank(files, { baseOffset }) : writeSkpk(files, { skew })),
+    });
+    const payload = readPayload(elf.payload);
+    for (const name of [NAMES.NATIVE_IMAGE, "sk/scripts/0000.image", "sk/scripts/0001.image", "sk/kernels.image"]) {
+      const entry = payload.find(KIND.NATIVE_IMAGE, name)!;
+      expect((elf.payloadOffset + entry.start) % PAGE).toBe(0);
+      expect(entry.len % PAGE).toBe(0);
+      const bytes = Buffer.from(payload.bytes(entry));
+      if (name === "sk/kernels.image") {
+        expect(bytes.readUInt32LE(bytes.length - 4)).toBe(kernels.length);
+        expect(bytes.subarray(0, kernels.length).equals(kernels)).toBe(true);
+        expect(bytes.subarray(kernels.length, -4).every((b) => b === 0)).toBe(true);
+      } else expect(bytes.equals(image)).toBe(true);
+    }
+    expect(() => elfApplication(image.subarray(1))).toThrow();
+  });
+
   test("host verbatim, zero pad to a page, the payload with its data page-aligned, the trailer; executable", () => {
     const d = fresh("stamp");
     const host = fakeElf(join(d, "sk-app"));

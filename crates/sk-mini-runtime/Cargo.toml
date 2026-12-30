@@ -15,7 +15,7 @@ required-features = ["mini"]
 # Enable the native ABI only for a host built without JavaScriptCore.
 mini = [
     "dep:inventory", "dep:skathi-macros", "dep:sk-windows", "dep:libc", "dep:fastrand", "dep:half", "dep:num-bigint", "dep:num-traits",
-    "dep:regex-lite", "dep:regress", "dep:redjs", "dep:redjs-webgpu", "dep:serde", "dep:serde_json", "dep:toml",
+    "dep:pkg-config", "dep:regex-lite", "dep:regress", "dep:redjs", "dep:redjs-webgpu", "dep:serde", "dep:serde_json", "dep:toml",
 ]
 
 [dependencies]
@@ -36,8 +36,11 @@ toml = { version = "1.1", optional = true }
 [target.'cfg(windows)'.dependencies]
 sk-windows = { workspace = true, optional = true, features = ["raw"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }
 
 [lints]
 workspace = true

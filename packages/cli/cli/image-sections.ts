@@ -1,4 +1,4 @@
-// On Windows, Mini runs the main image from the executable and worker and worklet images from copies of skimage.dll.
+// On Windows, Mini runs images from the executable or copies of skimage.dll.
 // Each image stays contiguous and page-aligned on disk and in memory.
 //
 // Three sections per image, so the loader protects each part as the engine would: the header and tables read-only,
@@ -18,6 +18,10 @@ export interface ImageSectionNames {
 }
 /** The host finds an image by its first section's name. */
 export const APP_SECTIONS: ImageSectionNames = { header: ".skapp", code: ".skappx", data: ".skappd" };
+export function scriptSections(id: string): ImageSectionNames {
+  const header = `.sk${id}`;
+  return { header, code: `${header}x`, data: `${header}d` };
+}
 const KERNEL_SECTION = ".skf32";
 
 /** The empty container a workload carries beside its host. */
@@ -191,11 +195,13 @@ function makeRoom(pe: Pe, more: number): Pe {
   const sections = pe.sections();
   const firstRaw = Math.min(...sections.filter((s) => s.rawSize).map((s) => s.rawOffset), pe.bytes.length);
   const firstAddress = Math.min(...sections.map((s) => s.virtualAddress));
-  if (needed <= firstRaw && needed <= pe.sizeOfHeaders) return pe;
   const sizeOfHeaders = alignUp(needed, pe.fileAlignment);
-  if (sizeOfHeaders > firstAddress) {
-    throw new Error("the PE headers have no room for more sections below the first section's address");
+  if (pe.count + more > 96 || sizeOfHeaders > firstAddress) {
+    throw new Error(
+      'The executable has no room for more PE sections. Reduce the number of workers or worklets, or disable "publishSingleFile".',
+    );
   }
+  if (needed <= firstRaw && needed <= pe.sizeOfHeaders) return pe;
   // Whole pages once a section lies on one, so that images already in the file stay page-aligned in it.
   const pages = sections.some((s) => s.rawSize && s.rawOffset % PAGE === 0);
   const delta = Math.max(0, alignUp(needed - firstRaw, pages ? PAGE : pe.fileAlignment));
@@ -296,16 +302,14 @@ function checkAlignment(pe: Pe) {
   }
 }
 
-/** A copy of the PE file with the image and any application-wide SIMD leaf functions appended. */
-export function appendImageSections(
-  bytes: Uint8Array,
-  image: Uint8Array,
-  names: ImageSectionNames,
-  kernels?: Uint8Array,
-): Uint8Array {
+export interface PeImage {
+  image: Uint8Array;
+  names: ImageSectionNames;
+  kernels?: Uint8Array | undefined;
+}
+
+function imageParts({ image, names, kernels }: PeImage): Part[] {
   const layout = imageLayout(image);
-  const pe = withoutCertificate(new Pe(bytes.slice()));
-  checkAlignment(pe);
   const end = layout.codeOffset + layout.executableSize;
   const rx = SCN_CODE | SCN_EXECUTE | SCN_READ;
   const ro = SCN_INITIALIZED_DATA | SCN_READ;
@@ -315,9 +319,29 @@ export function appendImageSections(
   ];
   if (end < layout.size) parts.push({ name: names.data, data: image.subarray(end), flags: ro });
   if (kernels?.length) parts.push({ name: KERNEL_SECTION, data: kernels, flags: rx });
-  const duplicate = pe.sections().find((s) => parts.some((p) => p.name === s.name));
-  if (duplicate) throw new Error(`the PE file already has a ${duplicate.name} section`);
+  return parts;
+}
+
+/** Grow headers and copy the executable once for all images. */
+export function appendImages(bytes: Uint8Array, images: readonly PeImage[]): Uint8Array {
+  const pe = withoutCertificate(new Pe(bytes.slice()));
+  checkAlignment(pe);
+  const parts = images.flatMap(imageParts);
+  const names = new Set(pe.sections().map((s) => s.name));
+  for (const { name } of parts) {
+    if (names.has(name)) throw new Error(`the PE file already has a ${name} section`);
+    names.add(name);
+  }
   return withChecksum(appendSections(pe, parts));
+}
+
+export function appendImageSections(
+  bytes: Uint8Array,
+  image: Uint8Array,
+  names: ImageSectionNames,
+  kernels?: Uint8Array,
+): Uint8Array {
+  return appendImages(bytes, [{ image, names, kernels }]);
 }
 
 /** The file's exception directory: its RUNTIME_FUNCTION entries, sorted by address. */

@@ -29,7 +29,7 @@ export default {
       "发布应用时，可以跳过 JavaScript 引擎的预热阶段。`sk publish --aot` 先通过 Bun 的编译器前端将生产包转换为中间表示，再编译为机器码，将生成的原生映像嵌入应用。宿主启动时直接运行这份映像，省去了解析和解释执行脚本的步骤。",
     check: "运行 `sk check` 可以查看项目及其依赖的类型覆盖率，找出在 AOT 模式下可能报错或变慢的代码。",
     support:
-      "[Mini AOT](/guides/aot/) 可以运行原生映像，无需随应用分发 JavaScriptCore。请在 Windows x64 或搭载 Apple 芯片的 Mac 上构建。macOS arm64 目前需要本地工具链。",
+      "[Mini AOT](/guides/aot/) 可以运行原生映像，无需随应用分发 JavaScriptCore。请在 Windows x64、Linux x64 或搭载 Apple 芯片的 Mac 上构建。Linux 和 macOS 目前需要本地工具链。",
     pipeline: {
       label: "AOT 构建流程",
       components: "组件和 TypeScript",
@@ -50,7 +50,7 @@ export default {
   simd: {
     title: "在 JavaScript 中使用 SIMD",
     intro:
-      "`skathi:intrinsics` 把整个类型化数组交给原生循环处理。一个 SIMD 内核可以合并多步运算，只需遍历一次数组。AOT 构建可以把你写的公式编译成 Windows x64 上的 AVX2 循环或 macOS arm64 上的 NEON 循环。",
+      "`skathi:intrinsics` 把整个类型化数组交给原生循环处理。一个 SIMD 内核可以合并多步运算，只需遍历一次数组。AOT 构建可以把你写的公式编译成 Windows x64 和 Linux x64 上的 AVX2 循环或 macOS arm64 上的 NEON 循环。",
     formula: "`√(x² + y²)`（超过 100 万对数据）",
     loop: {
       name: "JavaScript 循环",

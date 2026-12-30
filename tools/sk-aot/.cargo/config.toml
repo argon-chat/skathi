@@ -11,9 +11,11 @@ rustflags = [
   "--cfg=bun_sema_mimalloc",
 ]
 
-[target.aarch64-apple-darwin]
+[target.'cfg(unix)']
 rustflags = ["-C", "force-frame-pointers=yes", "--cfg=bun_sema_mimalloc"]
 
 [env]
+# On ELF the Bun frontend owns these symbols. Give redjs's untrimmed C++ fallbacks private names.
+CXXFLAGS_x86_64_unknown_linux_gnu = "-DBun__removableFeatureName=redjs_removableFeatureName -DBun__removableFeatureState=redjs_removableFeatureState"
 BUN_CODEGEN_DIR = { value = ".cache/bun/build/release-codegen/codegen", relative = true }
 REDJS_AOT_BUILTIN_TABLE_DIR = { value = ".cache/table", relative = true }

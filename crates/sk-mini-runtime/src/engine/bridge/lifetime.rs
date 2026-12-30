@@ -331,6 +331,16 @@ fn physical_memory() -> u64 {
     bytes
 }
 
+#[cfg(target_os = "linux")]
+fn physical_memory() -> u64 {
+    // SAFETY: both sysconf keys return scalar limits without touching user memory.
+    unsafe {
+        let pages = libc::sysconf(libc::_SC_PHYS_PAGES).max(0) as u64;
+        let size = libc::sysconf(libc::_SC_PAGESIZE).max(0) as u64;
+        pages.saturating_mul(size)
+    }
+}
+
 #[cfg(windows)]
 fn physical_memory() -> u64 {
     #[link(name = "kernel32")]

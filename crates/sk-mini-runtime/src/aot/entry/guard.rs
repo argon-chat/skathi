@@ -3,6 +3,41 @@ use crate::aot::abi::op;
 use std::arch::naked_asm;
 use std::mem::offset_of;
 
+// On Unix x64 the image keeps these six registers live across preserve_most leaves.
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn leaf<const SLOT: usize>() {
+    naked_asm!(
+        "push rcx",
+        "push rdi",
+        "push rsi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "mov r11d, {slot}",
+        "call {check}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rsi",
+        "pop rdi",
+        "pop rcx",
+        "ret",
+        slot = const SLOT,
+        check = sym checked,
+    );
+}
+
+const fn guard<const SLOT: usize>() -> *const () {
+    #[cfg(all(unix, target_arch = "x86_64"))]
+    if crate::aot::abi::preserve_most(SLOT) {
+        return leaf::<SLOT> as *const ();
+    }
+    dispatch::<SLOT> as *const ()
+}
+
 // Preserve all argument registers, including the floating-point arguments.
 #[skathi_macros::aot_fn]
 #[unsafe(naked)]
@@ -132,7 +167,7 @@ pub(super) fn install(table: &mut RuntimeTable) {
     // All implemented callbacks use register arguments. The non-callable entries
     // are class info and other data pointers, and must never contain a trampoline.
     macro_rules! guards {
-        ($($id:literal => $name:literal,)*) => { [$(dispatch::<$id> as *const ()),*] };
+        ($($id:literal => $name:literal,)*) => { [$(const { guard::<$id>() }),*] };
     }
     table.slots = crate::aot::abi::runtime_operations!(guards);
     let pointers = op::HANDLE_EXCEPTION..op::RAW_TO_STRING;

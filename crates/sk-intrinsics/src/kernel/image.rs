@@ -146,6 +146,10 @@ impl Image {
     }
 }
 
+// The x64 emitter puts both arguments in RCX and RDX on every host.
+#[cfg(target_arch = "x86_64")]
+type Function = unsafe extern "win64" fn(*const Args, *mut u8);
+#[cfg(target_arch = "aarch64")]
 type Function = unsafe extern "C" fn(*const Args, *mut u8);
 
 impl Kernel {

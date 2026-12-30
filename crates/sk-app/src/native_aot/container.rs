@@ -118,14 +118,24 @@ pub(super) fn kernels(_image: &'static [u8]) -> Option<&'static [u8]> {
 }
 
 #[cfg(not(test))]
-pub(super) fn application(_dir: &std::path::Path) -> Result<&'static [u8], String> {
+fn executable_image(name: &[u8]) -> Result<&'static [u8], String> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     // SAFETY: a null name selects the main executable.
     let base = unsafe { GetModuleHandleW(None) }
         .map_err(|e| e.to_string())?
         .0 as *const u8;
     // SAFETY: the main module stays mapped for the life of the process.
-    unsafe { mapped(base, APP_SECTION) }.ok_or_else(|| "Missing native AOT image sections.".into())
+    unsafe { mapped(base, name) }.ok_or_else(|| "Missing native AOT image sections.".into())
+}
+
+#[cfg(not(test))]
+pub(super) fn application(_dir: &std::path::Path) -> Result<&'static [u8], String> {
+    executable_image(APP_SECTION)
+}
+
+#[cfg(not(test))]
+pub(super) fn script(id: &str) -> Result<&'static [u8], String> {
+    executable_image(format!(".sk{id}").as_bytes())
 }
 
 /// The image in the container DLL at `path`, loaded by the Windows loader like any DLL (so code

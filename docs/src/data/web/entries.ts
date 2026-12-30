@@ -203,7 +203,7 @@ const languageAndScheduling = section("Language and scheduling", [
       "A worker has WebGPU without a canvas: `navigator.gpu`, a device of its own, compute and render passes to textures. See [WebGPU in a worker](/guides/workers/#webgpu-in-a-worker).",
       "A worker file imports the `skathi:` modules that need no window (`binary`, `collections`, `encoding`, `ffi`, `fs`, `gpu`, `image`, `memory`, `network`, `numeric`, `os`, `process`, `runtime`, `text`, `time`, `toml`, `units`), `.toml` files and `.slang` shaders. See [Skathi modules in a worker](/guides/workers/#skathi-modules-in-a-worker).",
       "`terminate()` stops a worker even inside a loop that never yields. An error the worker does not handle reaches its `Worker` as an `ErrorEvent`, then the app's error report.",
-      "In an AOT build, ship each `*.worker.image.dll` beside the Windows executable or keep each signed `*.worker.image.dylib` inside the macOS app bundle.",
+      'On Windows and Linux, [Mini AOT](/guides/aot/#what-you-ship) embeds workers in the published executable with `"publishSingleFile": true`. Otherwise, ship each `*.worker.image.dll` on Windows or `*.worker.image.so` on Linux beside the executable. On macOS, keep each signed `*.worker.image.dylib` in the app bundle.',
     ],
     limitations: [
       "A worker has no DOM, `localStorage`, clipboard, Web Audio, canvas, `OffscreenCanvas` or native modules. Importing `skathi:app`, `serial` or another module that is only on the page stops the build.",
@@ -1364,7 +1364,8 @@ const graphics = section("Graphics and media", [
         "A node's output reaches the graph at least 256 frames later than in a browser, and later still after its processor has fallen behind.",
         "A parameter has one value for each block: `parameters.name` always has length 1.",
         "Messages and `processorOptions` are copied and never transferred: numbers, strings, booleans, `null`, `undefined`, arrays, plain objects, `ArrayBuffer`s and typed arrays. Anything else throws `DataCloneError`. A processor's port has `postMessage` and `onmessage` only; the node's port is an `EventTarget` named `AudioWorkletPort`.",
-        "A worklet file has no `fetch`, timers or `import()`. Each AOT module needs its `*.worklet.image.dll` beside the Windows executable or its signed `*.worklet.image.dylib` inside the macOS app bundle.",
+        "A worklet file has no `fetch`, timers or `import()`.",
+        'On Windows and Linux, [Mini AOT](/guides/aot/#what-you-ship) embeds worklets in the published executable with `"publishSingleFile": true`. Otherwise, ship each `*.worklet.image.dll` on Windows or `*.worklet.image.so` on Linux beside the executable. Keep the signed `*.worklet.image.dylib` in the macOS app bundle.',
         "`OfflineAudioContext` has no worklet: `addModule()` rejects with `NotSupportedError`.",
       ],
       related: ["web-audio"],

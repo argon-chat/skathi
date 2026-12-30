@@ -11,7 +11,7 @@ export interface ToolchainPin {
   version: number;
   target: string;
   frontend: { revision: string; sourceRepository: string };
-  engine: { revision: string; archiveSha256: string; macosArm64ArchiveSha256?: string };
+  engine: { revision: string; archiveSha256: string; macosArm64ArchiveSha256?: string; linuxX64ArchiveSha256?: string };
   table: { id: string; dumpSha256: string };
 }
 
@@ -36,6 +36,8 @@ export function loadPin(path: string = PIN_PATH): ToolchainPin {
     if (!/^[a-f0-9]{64}$/.test(digest || "")) throw Error("Invalid native AOT digest");
   if (pin.engine.macosArm64ArchiveSha256 !== undefined && !/^[a-f0-9]{64}$/.test(pin.engine.macosArm64ArchiveSha256))
     throw Error("Invalid native macOS AOT digest");
+  if (pin.engine.linuxX64ArchiveSha256 !== undefined && !/^[a-f0-9]{64}$/.test(pin.engine.linuxX64ArchiveSha256))
+    throw Error("Invalid native Linux AOT digest");
   if (pin.frontend.sourceRepository !== "https://github.com/oven-sh/bun.git")
     throw Error("The AOT frontend must be built from the official Bun repository");
   return pin;
@@ -43,11 +45,15 @@ export function loadPin(path: string = PIN_PATH): ToolchainPin {
 
 export function pinnedCompilerInfo(
   pin: ToolchainPin,
-  target = process.platform === "darwin" && process.arch === "arm64" ? "aarch64-macos" : pin.target,
+  target = process.platform === "darwin" && process.arch === "arm64"
+    ? "aarch64-macos"
+    : process.platform === "linux" && process.arch === "x64"
+      ? "x86_64-linux"
+      : pin.target,
 ): CompilerInfo {
-  if (target !== "aarch64-macos" && target !== "x86_64-windows")
+  if (target !== "aarch64-macos" && target !== "x86_64-windows" && target !== "x86_64-linux")
     throw Error(`Unsupported native AOT target: ${target}`);
-  const platformOptions = target === "aarch64-macos" ? "aarch64;os=macos" : "x86_64";
+  const platformOptions = target === "x86_64-windows" ? "x86_64" : target.replace("-", ";os=");
   return {
     target,
     frontend: pin.frontend.revision,

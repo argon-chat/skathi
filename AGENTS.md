@@ -76,6 +76,9 @@ exclusions in `.prettierignore`. Rust is `cargo fmt`'s.
   that touches `.github/` gives the time of its slowest job before and after.
 - **Generated files are not edited by hand.** `crates/sk-app/src/prelude.js` and
   `window.prelude.js` come from the `.ts` beside them (`bun run preludes`).
+- **Mini AOT embeds every Worker and AudioWorklet image in the executable** for Windows and Linux
+  releases with `"publishSingleFile": true`. Otherwise ship one library per module (`.dll` on Windows,
+  `.so` on Linux). On macOS keep the signed `.dylib` files in the app bundle.
 - **This is a public SDK.** No product-specific code or policy: an app's own features live in
   the embedder (`sk_app::embed::HostContext` hooks, sk.config.json `"aliases"`).
 - Error and advisory messages say what is wrong and what to do, without pointing at files a

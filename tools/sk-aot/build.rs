@@ -28,7 +28,8 @@ fn main() {
     let (windows, prebuilt) = match target.as_str() {
         "x86_64-pc-windows-msvc" => (true, "bun-webkit"),
         "aarch64-apple-darwin" => (false, "bun-webkit-macos-arm64"),
-        _ => panic!("sk-aot supports Windows x64 and macOS arm64 hosts, got {target}"),
+        "x86_64-unknown-linux-gnu" => (false, "bun-webkit-linux-amd64"),
+        _ => panic!("sk-aot supports Windows x64, Linux x64 and macOS arm64 hosts, got {target}"),
     };
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let sdk = manifest

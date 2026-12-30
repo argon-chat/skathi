@@ -10,7 +10,7 @@ since: "0.7"
 import ArchitectureDiagram from "../src/components/ArchitectureDiagram.astro";
 
 Your components, the element tree and the renderer run in one process. JavaScriptCore runs
-the components by default. On Windows x64 and macOS arm64, [AOT builds](/guides/aot/) use Mini to run a native
+the components by default. On Windows x64, Linux x64 and macOS arm64, [AOT builds](/guides/aot/) use Mini to run a native
 image without JavaScriptCore. Neither runtime needs a WebView.
 
 <ArchitectureDiagram caption="One process: a UI thread that runs the app and draws it, platform services in Rust beside it, and other threads for work that must not hold a frame." />
@@ -87,13 +87,13 @@ behind an import, and [`skathi:ffi`](/std/dlopen/) calls a C library the app shi
 
 ## From source to an app
 
-| Step             | What it does                                                                                         |
-| ---------------- | ---------------------------------------------------------------------------------------------------- |
-| `sk dev`         | Builds the app, starts the development host and replaces changed modules while the window stays open |
-| `sk check`       | Reads the app as a production build does and [reports](/sk-check/) what will not work                |
-| `sk build`       | Packages the **payload** with the host executable or inside a macOS app bundle                       |
-| `sk build --aot` | Compiles the bundle and startup scripts into a native **image** for Windows x64 or macOS arm64       |
-| `sk publish`     | Makes the release build you hand to users, signed where the platform asks for it                     |
+| Step             | What it does                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `sk dev`         | Builds the app, starts the development host and replaces changed modules while the window stays open      |
+| `sk check`       | Reads the app as a production build does and [reports](/sk-check/) what will not work                     |
+| `sk build`       | Packages the **payload** with the host executable or inside a macOS app bundle                            |
+| `sk build --aot` | Compiles the bundle and startup scripts into a native **image** for Windows x64, Linux x64 or macOS arm64 |
+| `sk publish`     | Makes the release build you hand to users, signed where the platform asks for it                          |
 
 `sk` selects a host that matches its version, the runtime and the devtools setting. [AOT](/guides/aot/) explains
 the image, and [Embedding](/embedding/overview/) is the other arrangement, where the host is a
@@ -109,7 +109,7 @@ For reading the source, and for embedders who pick features:
 | `@skathi-native/cli`     | `sk`: the compilers for components, the bundler, the check, devtools            |
 | redjs                    | JavaScriptCore with the web APIs that need no window: fetch, streams, Web Audio |
 | `sk-runtime`             | The bridge between the JavaScript engine and the element tree                   |
-| `sk-mini-runtime`        | The Rust runtime for native images on Windows x64 and macOS arm64               |
+| `sk-mini-runtime`        | The Rust runtime for native images on Windows x64, Linux x64 and macOS arm64    |
 | `sk-tree`, `sk-elements` | The element tree and the built-in elements                                      |
 | `sk-css`                 | The CSS engine: parsing, the cascade, computed values                           |
 | skathi-taffy             | Layout                                                                          |

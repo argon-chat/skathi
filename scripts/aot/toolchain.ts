@@ -47,7 +47,10 @@ export function verifyEngine(sdk: string, pin: ToolchainPin, webkit = webkitDire
     value("webkit.aot") !== "1" ||
     (pin.engine.macosArm64ArchiveSha256 !== undefined &&
       value("webkit.macos-arm64.sha256") !== pin.engine.macosArm64ArchiveSha256) ||
-    (process.platform === "darwin" && !pin.engine.macosArm64ArchiveSha256)
+    (process.platform === "darwin" && !pin.engine.macosArm64ArchiveSha256) ||
+    (pin.engine.linuxX64ArchiveSha256 !== undefined &&
+      value("webkit.linux-amd64.sha256") !== pin.engine.linuxX64ArchiveSha256) ||
+    (process.platform === "linux" && process.arch === "x64" && !pin.engine.linuxX64ArchiveSha256)
   )
     throw Error("Review the native AOT frontend, table and redjs engine pins together");
   const configuration = readFileSync(join(webkit, "include/cmakeconfig.h"), "utf8");

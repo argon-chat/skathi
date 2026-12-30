@@ -68,7 +68,7 @@ export default {
   hero: {
     release: "Release notes",
     heading: "Desktop apps from Vue, **without a browser.**",
-    lead: "Write Vue 3 or Svelte 5 components in TypeScript. Skathi [renders them on the GPU](/architecture/) on Windows, macOS and Linux. Run scripts in JavaScriptCore, or [compile them ahead of time](/guides/aot/) for Windows x64 and macOS arm64.",
+    lead: "Write Vue 3 or Svelte 5 components in TypeScript. Skathi [renders them on the GPU](/architecture/) on Windows, macOS and Linux. Run scripts in JavaScriptCore, or [compile them ahead of time](/guides/aot/) for Windows x64, Linux x64 and macOS arm64.",
   },
   bench: {
     label: "Skathi, Electron and Tauri, measured",

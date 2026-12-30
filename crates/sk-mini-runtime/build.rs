@@ -17,6 +17,17 @@ fn main() {
             "Refresh the mini ABI with bun scripts/aot/mini-abi.ts"
         );
     }
+    #[cfg(feature = "mini")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let icu = pkg_config::Config::new()
+            .atleast_version("69")
+            .probe("icu-i18n")
+            .expect(
+                "Install ICU 69 or newer with its development files and pkg-config to build Mini.",
+            );
+        let major = icu.version.split('.').next().unwrap();
+        println!("cargo:rustc-env=SK_ICU_MAJOR={major}");
+    }
     if let Ok(major) = std::env::var("DEP_REDJS_ICU_MAJOR") {
         println!("cargo:rustc-env=SK_ICU_MAJOR={major}");
     }

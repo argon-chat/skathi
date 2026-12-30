@@ -1,7 +1,16 @@
-use super::{OnceLock, Ordering, CURRENT};
-use libc::{c_void, sigaction, siginfo_t, ucontext_t, SIGBUS};
+use super::OnceLock;
+#[cfg(target_os = "macos")]
+use super::{Ordering, CURRENT};
+use libc::{c_void, sigaction, siginfo_t, ucontext_t};
 
+#[cfg(target_os = "macos")]
 pub(super) const PAGE_SIZE: usize = 16384;
+#[cfg(target_os = "linux")]
+pub(super) const PAGE_SIZE: usize = 4096;
+#[cfg(target_os = "macos")]
+const FAULT: i32 = libc::SIGBUS;
+#[cfg(target_os = "linux")]
+const FAULT: i32 = libc::SIGSEGV;
 static PREVIOUS: OnceLock<sigaction> = OnceLock::new();
 
 pub(super) unsafe fn protect(page: usize, interrupt: bool) -> bool {
@@ -18,18 +27,18 @@ pub(super) fn install() -> bool {
     // SAFETY: publish the previous disposition before enabling our process-wide handler.
     unsafe {
         let mut action: sigaction = std::mem::zeroed();
-        if sigaction(SIGBUS, std::ptr::null(), &mut action) != 0 || PREVIOUS.set(action).is_err() {
+        if sigaction(FAULT, std::ptr::null(), &mut action) != 0 || PREVIOUS.set(action).is_err() {
             return false;
         }
-        action.sa_sigaction = on_bus as *const () as usize;
+        action.sa_sigaction = on_fault as *const () as usize;
         action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-        sigaction(SIGBUS, &action, std::ptr::null_mut()) == 0
+        sigaction(FAULT, &action, std::ptr::null_mut()) == 0
     }
 }
 
-unsafe extern "C" fn on_bus(sig: i32, info: *mut siginfo_t, raw: *mut c_void) {
-    // SAFETY: Darwin provides these records to SA_SIGINFO handlers until they return.
-    if unsafe { on_poll((*info).si_addr.addr(), &mut *raw.cast::<ucontext_t>()) } {
+unsafe extern "C" fn on_fault(sig: i32, info: *mut siginfo_t, raw: *mut c_void) {
+    // SAFETY: SA_SIGINFO supplies these records until the handler returns.
+    if unsafe { on_poll(&*info, &mut *raw.cast::<ucontext_t>()) } {
         return;
     }
     let Some(previous) = PREVIOUS.get() else {
@@ -56,13 +65,40 @@ unsafe extern "C" fn on_bus(sig: i32, info: *mut siginfo_t, raw: *mut c_void) {
     }
 }
 
-unsafe fn on_poll(address: usize, context: &mut ucontext_t) -> bool {
+#[cfg(target_os = "linux")]
+unsafe fn on_poll(info: &siginfo_t, context: &mut ucontext_t) -> bool {
+    use libc::{REG_R13, REG_RAX, REG_RIP, REG_RSP};
+
+    const SEGV_ACCERR: i32 = 2;
+    if info.si_code != SEGV_ACCERR {
+        return false;
+    }
+    let regs = &mut context.uc_mcontext.gregs;
+    // SAFETY: a protection fault provides the failing address and the interrupted registers.
+    let Some((pc, sp)) = (unsafe {
+        super::resume_x64(
+            info.si_addr().addr(),
+            regs[REG_RIP as usize] as usize,
+            regs[REG_R13 as usize] as usize,
+            regs[REG_RSP as usize] as usize,
+        )
+    }) else {
+        return false;
+    };
+    regs[REG_RIP as usize] = pc as _;
+    regs[REG_RSP as usize] = sp as _;
+    regs[REG_RAX as usize] = 0;
+    true
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn on_poll(info: &siginfo_t, context: &mut ucontext_t) -> bool {
     let Some(poll) = CURRENT.get() else {
         return false;
     };
     // SAFETY: this worker clears CURRENT before releasing its signal and mapped code.
     let signal = unsafe { &*poll.signal };
-    let offset = address.wrapping_sub(signal.page);
+    let offset = info.si_addr.addr().wrapping_sub(signal.page);
     // SAFETY: the faulting thread owns the machine context for this signal.
     let state = unsafe { &mut (*context.uc_mcontext).__ss };
     let pc = state.__pc as usize;

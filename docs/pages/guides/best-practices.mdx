@@ -314,7 +314,9 @@ A removed feature is not there to feature checks either: `"gpu" in navigator` an
 
 ## Choose how much locale data to ship
 
-On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. The root locale is part of the executable. Mini AOT and single-file builds embed the remaining locale data too. Other builds ship it beside the executable as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that data out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.
+`Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. On Windows and in Linux JIT builds, the root locale is part of the executable. Mini AOT on Windows and single-file JIT builds on Windows and Linux embed the remaining locale data too. Other JIT builds on these platforms ship it beside the executable as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that data out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl).
+
+On Linux, Mini AOT ignores `intl` even in single-file builds. The available locales depend on the ICU library and data installed on the target system. `sk dev` and macOS apps always have every locale.
 
 In invariant mode nothing throws, and anything that does not depend on a locale works as before: time zones, plural rules, `normalize()`, case mapping (`"i".toLocaleUpperCase("tr")` is still `"İ"`) and grapheme segmentation. Everything else answers from the root locale, whatever locale is asked for:
 

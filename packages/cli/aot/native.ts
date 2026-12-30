@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { currentPlatform, hostsFor } from "../cli/platform";
 import { COMPILER_FIELDS, type CompilerInfo } from "./pin";
 import {
   APP_FILE,
@@ -43,10 +44,10 @@ async function run(command: string[], cwd?: string): Promise<Ran> {
 }
 
 /** Where `cargo build --release` in a checkout's tools/sk-aot puts sk-aot. */
-export const repoSkAot = (root: string) =>
-  process.platform === "darwin"
-    ? join(root, "tools", "sk-aot", "target", "aarch64-apple-darwin", "release", "sk-aot")
-    : join(root, "tools", "sk-aot", "target", "x86_64-pc-windows-msvc", "release", "sk-aot.exe");
+export function repoSkAot(root: string): string {
+  const { platform, triple } = hostsFor(currentPlatform());
+  return join(root, "tools", "sk-aot", "target", triple, "release", platform === "windows" ? "sk-aot.exe" : "sk-aot");
+}
 
 const tail = (text: string, lines = 40) => text.trim().split(/\r?\n/).slice(-lines).join("\n");
 
@@ -262,10 +263,14 @@ export interface ScriptImage {
 }
 
 /** The manifest of every worker and worklet image (`sk/scripts.native.json`), checked by the host like the app's. */
-export function scriptsManifest(info: CompilerInfo, images: readonly ScriptImage[]): Record<string, unknown> {
+export function scriptsManifest(
+  info: CompilerInfo,
+  images: readonly ScriptImage[],
+  embedded = false,
+): Record<string, unknown> {
   return {
     schema: SCRIPTS_MANIFEST_SCHEMA,
-    version: 1,
+    ...(embedded ? { version: 2, place: "executable" } : { version: 1 }),
     ...Object.fromEntries(COMPILER_FIELDS.map((name) => [name, info[name]])),
     scripts: [...images]
       .sort((a, b) => (a.script < b.script ? -1 : a.script > b.script ? 1 : 0))

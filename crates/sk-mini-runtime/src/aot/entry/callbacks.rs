@@ -460,7 +460,7 @@ mod tests {
         use redjs::webapi::util as u;
         use std::ffi::c_void;
 
-        #[skathi_macros::aot_fn]
+        #[redjs::host_fn]
         unsafe fn first(_: *mut c_void, frame: *mut c_void) -> u64 {
             // SAFETY: the host passes a live callback frame with two arguments.
             unsafe { u::cf_arg(frame, 0) }

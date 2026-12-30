@@ -375,6 +375,10 @@ function versionMismatch(exe: string, info: HostInfo, allowMismatch: boolean): s
 }
 
 function requireMiniExe(exe: string): void {
+  if (currentPlatform() === "linux") {
+    if (elfMachineOf(exe) !== "x86_64") throw new HostError(`${exe} must be a Linux x64 Mini workload.`);
+    return;
+  }
   if (currentPlatform() === "macos") {
     const slices = machOArchs(exe);
     if (slices?.length !== 1 || slices[0] !== "arm64")
@@ -446,7 +450,7 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   const mini = miniVariant(options.variant);
   if (mini && (edition !== DESKTOP || cross || !platformVariants(platform).includes(options.variant)))
     throw new HostError(
-      "Mini AOT requires a native desktop build on Windows x64 or macOS arm64. Build with --no-aot on other targets.",
+      "Mini AOT requires a native desktop build on Windows x64, Linux x64 or macOS arm64. Build with --no-aot on other targets.",
     );
   const envMini = mini ? process.env.SK_MINI_HOST : undefined;
   const explicit = options.host ?? envMini ?? process.env.SK_HOST;
@@ -551,7 +555,7 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   renameSync(tmp, dest);
   const icu = icuDataPath({ exe: src, info });
   if (icu && existsSync(icu)) copyFileSync(icu, icuDataPath({ exe: dest, info })!);
-  if (miniVariant(info.variant) && existsSync(imageTemplatePath({ exe: src })))
+  if (miniVariant(info.variant) && currentPlatform() !== "linux" && existsSync(imageTemplatePath({ exe: src })))
     copyFileSync(imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest }));
   const [table, cachedTable] = [trimTablePath({ exe: src }), trimTablePath({ exe: dest })];
   if (resolve(table) !== resolve(cachedTable)) {
@@ -575,7 +579,7 @@ function cargo(): string {
 /** The cargo command line for `variant` of `edition`, plus extra features. */
 export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: Edition = DESKTOP): string[] {
   if (miniVariant(variant) && (edition !== DESKTOP || !platformVariants(currentPlatform()).includes(variant)))
-    throw new HostError("Build Mini workloads on Windows x64 or macOS arm64 for the desktop edition.");
+    throw new HostError("Build Mini workloads on Windows x64, Linux x64 or macOS arm64 for the desktop edition.");
   const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant, edition);
   const at = args.indexOf("--features");
   if (extra.length) {
@@ -633,7 +637,7 @@ export function cargoBuildHost(
   });
   if (r.status !== 0) throw new HostError(`cargo ${args.join(" ")} failed (exit ${r.status})`);
   const platform = currentPlatform();
-  if (miniVariant(variant)) {
+  if (miniVariant(variant) && platform !== "linux") {
     // Its own workspace (it needs panic = "abort"), built into the same folder as the host.
     const template = [
       "build",

@@ -84,8 +84,8 @@ pub(crate) fn metadata(
     let aot = crate::mini::manifest::host_identity();
     #[cfg(not(feature = "mini"))]
     let aot = Json::Null;
-    // On Apple Silicon Mini links libicucore directly, outside redjs.
-    let icu = if cfg!(all(feature = "mini", target_os = "macos")) {
+    // On Unix Mini links the system ICU directly, outside redjs.
+    let icu = if cfg!(all(feature = "mini", unix)) {
         redjs::icu::Linked::System
     } else {
         redjs::icu::LINKED
@@ -163,13 +163,15 @@ pub(crate) fn metadata(
 fn host_reports_the_compiled_devtools_switch() {
     let (arch, target, kernel, other) = if cfg!(target_os = "macos") {
         ("arm64", "aarch64-macos", "kernelF32Neon", "kernelF32Avx2")
+    } else if cfg!(target_os = "linux") {
+        ("x64", "x86_64-linux", "kernelF32Avx2", "kernelF32Neon")
     } else {
         ("x64", "x86_64-windows", "kernelF32Avx2", "kernelF32Neon")
     };
     let info = metadata(MINI_VARIANT, "desktop", arch, &[], Json::arr(Vec::new()));
     assert_eq!(info.get(kernel), Some(&Json::n(1.0)));
     assert_eq!(info.get(other), None);
-    if cfg!(target_os = "macos") {
+    if cfg!(unix) {
         assert_eq!(
             info.get("icu")
                 .and_then(|icu| icu.get("linked"))

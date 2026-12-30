@@ -22,7 +22,7 @@ fn single_file() -> bool {
         return false;
     }
     #[cfg(feature = "mini")]
-    if loaded.payload.scripts_native_manifest().is_some() {
+    if crate::mini::scripts::EXTERNAL.get().is_some() {
         return false;
     }
     let wants_icu_pack =

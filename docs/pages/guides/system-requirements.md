@@ -44,6 +44,8 @@ Apps need macOS 13 and Apple silicon. To ask for a newer macOS, set [`macos.mini
 
 A program runs on the glibc it was built with and on newer ones. The official hosts are built on Ubuntu 22.04: [the distributions they run on](/guides/packaging/#which-distributions-it-runs-on), and the system libraries they expect.
 
+The [local Mini AOT toolchain](/guides/aot/#building-on-linux-x64) targets Linux x64. The app needs the same ICU major version as the host used for the build.
+
 The [iot edition](/guides/editions/) needs the same CPU and glibc, a Wayland compositor and a Vulkan 1.1 driver.
 
 ## CPU requirements

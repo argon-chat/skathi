@@ -19,8 +19,10 @@ const target =
     ? "aarch64-apple-darwin"
     : process.platform === "win32" && process.arch === "x64"
       ? "x86_64-pc-windows-msvc"
-      : undefined;
-if (!target) throw new Error("Build sk-aot with native Bun on an Apple Silicon Mac or an x64 Windows host");
+      : process.platform === "linux" && process.arch === "x64"
+        ? "x86_64-unknown-linux-gnu"
+        : undefined;
+if (!target) throw new Error("Build sk-aot with native Bun on Windows x64, Linux x64 or macOS arm64");
 const SPARSE = [
   "src",
   "scripts",

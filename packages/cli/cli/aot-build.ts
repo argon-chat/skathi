@@ -51,8 +51,8 @@ export function aotPlatformProblem(
 ): string | null {
   if (target === "windows" && here.platform === "win32" && here.arch === "x64") return null;
   if (target === "macos" && here.platform === "darwin" && here.arch === "arm64") return null;
-  if (target === "linux") return "Mini AOT supports Windows x64 and macOS arm64. Build Linux with --no-aot.";
-  const required = target === "macos" ? "macOS arm64" : "Windows x64";
+  if (target === "linux" && here.platform === "linux" && here.arch === "x64") return null;
+  const required = target === "macos" ? "macOS arm64" : target === "linux" ? "Linux x64" : "Windows x64";
   return `Mini AOT for ${target} requires ${required}. Build on ${required} or use --no-aot here.`;
 }
 
@@ -193,7 +193,7 @@ export async function aotCheck(
 }
 
 export interface NativeBuild {
-  /** The payload entry that makes an app native: the manifest. The image itself is never in the payload. */
+  /** The manifest entry. The platform packager places the native image. */
   inputs: SkpkInput[];
   image: Uint8Array;
   manifestPath: string;
@@ -216,7 +216,7 @@ export function kernel32Target(
   arch: "arm64" | "x64" | undefined,
 ): "AVX2" | "NEON" | undefined {
   if (!kernelFormat(info)) return;
-  if (platform === "windows" && arch === "x64" && info.kernelF32Avx2 === 1) return "AVX2";
+  if ((platform === "windows" || platform === "linux") && arch === "x64" && info.kernelF32Avx2 === 1) return "AVX2";
   if (platform === "macos" && arch === "arm64" && info.kernelF32Neon === 1) return "NEON";
   return undefined;
 }
@@ -316,8 +316,8 @@ export interface ScriptSource {
 export interface ScriptImages {
   /** The payload entry `sk/scripts.native.json`. */
   inputs: SkpkInput[];
-  /** Each image and the container file it goes into beside the app's. */
-  images: { file: string; image: Uint8Array }[];
+  /** The library filename or the image's slot in the executable. */
+  images: { id: string; image: Uint8Array }[];
   manifestPath: string;
   imageBytes: number;
 }
@@ -327,6 +327,7 @@ const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes
 /** One image per worker and worklet module, compiled side by side (each compile is an sk-aot process of its own). */
 export async function buildScriptImages(options: {
   scripts: readonly ScriptSource[];
+  embedded: boolean;
   platform: Platform;
   compiler: CompilerChoice;
   work: string;
@@ -334,12 +335,14 @@ export async function buildScriptImages(options: {
   workload: string;
   progress: Progress;
 }): Promise<ScriptImages> {
-  const { scripts, compiler, work, progress } = options;
+  const { embedded, compiler, work, progress } = options;
+  const scripts = [...options.scripts].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   progress.step("script images");
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const built: ScriptImage[] = [];
   const names = new Map<string, string>();
-  for (const script of scripts) {
+  const ids = scripts.map((script, i) => {
+    if (embedded) return i.toString(16).padStart(4, "0");
     const file = scriptContainerName(script.kind, script.key, options.platform);
     const other = names.get(file.toLowerCase());
     if (other)
@@ -347,18 +350,19 @@ export async function buildScriptImages(options: {
         `${other} and ${script.name} would both be compiled into ${file}: an image is named after its file. Rename one of them.`,
       );
     names.set(file.toLowerCase(), script.name);
-  }
+    return file;
+  });
   let next = 0;
   const compileNext = async (): Promise<void> => {
     for (let i = next++; i < scripts.length; i = next++) {
       const { kind, key, bytes, name } = scripts[i]!;
       const label = `the ${kind === "worker" ? "worker" : "audio worklet module"} ${name}`;
-      const image = scriptContainerName(kind, key, options.platform);
+      const image = ids[i]!;
       const source = decoder.decode(bytes);
       const native = await compileNative({
         compiler: compiler.path,
         source,
-        work: join(work, "scripts", `${kind}-${key.split("/")[2]}`),
+        work: join(work, "scripts", embedded ? image : `${kind}-${key.split("/")[2]}`),
         script: { file: key, label },
       });
       if (native.sourceBundleSha256 !== sha256(bytes))
@@ -368,22 +372,22 @@ export async function buildScriptImages(options: {
         label,
       });
       if (problem) throw new AotError(problem);
-      built.push({ kind, script: key, image, native });
+      built[i] = { kind, script: key, image, native };
     }
   };
   const lanes = Math.max(1, Math.min(scripts.length, Math.floor(availableParallelism() / 2)));
   await Promise.all(Array.from({ length: lanes }, compileNext));
   const imageBytes = built.reduce((n, s) => n + s.native.image.length, 0);
   progress.detail(`${built.length} · ${(imageBytes / 2 ** 20).toFixed(1)} MiB`);
-  const text = JSON.stringify(scriptsManifest(compiler.info, built), null, 2);
+  const text = JSON.stringify(scriptsManifest(compiler.info, built, embedded), null, 2);
   mkdirSync(work, { recursive: true });
   const manifestPath = join(work, "scripts.native.json");
   writeFileSync(manifestPath, text);
   return {
     inputs: [{ name: NAMES.SCRIPTS_NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) }],
     images: built
-      .map((s) => ({ file: s.image, image: s.native.image }))
-      .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)),
+      .map((s) => ({ id: s.image, image: s.native.image }))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     manifestPath,
     imageBytes,
   };

@@ -2,7 +2,7 @@ use super::{arrays::access, numbers, objects, Calls, NativeCell, UNDEF};
 use redjs::webapi::util::NULL;
 use std::ffi::{c_char, c_void, CStr, CString};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 macro_rules! icu_symbol {
     ($name:literal) => {
         concat!($name, "_", env!("SK_ICU_MAJOR"))

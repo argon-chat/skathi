@@ -24,13 +24,14 @@ description: Build, publish, package and sign a Skathi app — sk build, sk publ
 
 ## 2. What ships
 
-- Ship the release folder, or the `.app` bundle, **as a unit**. On Windows and Linux the app's
-  script and assets are in the executable; asset packs listed under `packs` are `.skpk` files beside
-  it, and the host checks each against the hash recorded in the build. A pack from another build is
-  refused.
-- `"publishSingleFile": true` puts the assets and the locale data into the executable, on Windows
-  and Linux.
-- Locale data: on Windows and Linux the rest of ICU ships as `icu.skpk`, about 12 MB.
+- Ship the release folder, or the `.app` bundle, **as a unit**. Keep any `.skpk` packs beside
+  the executable. The host checks each against the hash recorded in the build.
+- On Windows and Linux, `"publishSingleFile": true` embeds asset packs and any required locale data
+  in the published executable. Mini AOT always embeds the packs. With this setting it also embeds
+  all worker and audio worklet images. Otherwise ship each `*.worker.image.dll` and `*.worklet.image.dll`
+  on Windows or `*.worker.image.so` and `*.worklet.image.so` on Linux beside the executable. On macOS
+  leave the option unset and ship the signed `.app` with its `.dylib` files.
+- By default JavaScriptCore builds on Windows and Linux ship ICU data as `icu.skpk`, about 12 MB.
   `"intl": "invariant"` leaves it out; dates, numbers and sorting then come out in the root locale.
   Choose it only for an app that shows no locale-formatted text.
 - The prebuilt x64 hosts need a CPU at the x86-64-v3 level (AVX2), about 2013 and later.
@@ -84,7 +85,7 @@ description: Build, publish, package and sign a Skathi app — sk build, sk publ
 ## 5. AOT
 
 `sk publish --aot`, or `"aot": true`, compiles the app's JavaScript to machine code at build time.
-It is experimental, Windows x64 and macOS arm64 only, and not faster than the JIT in Skathi's own
+It is experimental, Windows x64, Linux x64 and macOS arm64 only, and not faster than the JIT in Skathi's own
 benchmark. Do not turn it on to "optimize" an app. When asked for it: `sk check` first, whose
 `SK1xxx` findings are code that throws in an image, then read https://skathi.land/guides/aot.md.
 

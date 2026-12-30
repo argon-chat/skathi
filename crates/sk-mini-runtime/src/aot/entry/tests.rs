@@ -58,19 +58,24 @@ fn compare_with_jsc(source: &str, count: usize) {
 
 pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&str]) {
     let (bytes, output) = compile_image("entry.ts", source, &[], options, |dir, compiler| {
-        // The system target's JSC loader requires wide references. Mini uses Cell32.
-        #[cfg(target_os = "macos")]
+        // The pinned Unix JSC loaders cannot run Mini's narrow, position-independent image.
+        #[cfg(unix)]
         let reference = {
+            let option = if cfg!(target_os = "macos") {
+                "references=wide"
+            } else {
+                "image-form=absolute"
+            };
             let built = process::Command::new(compiler)
                 .current_dir(dir)
-                .args(["compile", "entry.ts", "wide.ir", "wide.image"])
+                .args(["compile", "entry.ts", "reference.ir", "reference.image"])
                 .args(options)
-                .args(["--option", "references=wide"])
+                .args(["--option", option])
                 .output()?;
             if !built.status.success() {
                 return Ok(built);
             }
-            "wide.image"
+            "reference.image"
         };
         #[cfg(windows)]
         let reference = "entry.image";

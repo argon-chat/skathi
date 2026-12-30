@@ -27,6 +27,18 @@ const CODE_OFFSET_UNIT: usize = if cfg!(target_arch = "aarch64") { 4 } else { 1 
 pub const ENTRY_COUNT: usize = abi::OPERATIONS.len();
 pub const MATH_TANH: usize = abi::op::MATH_TANH;
 
+#[cfg(target_os = "linux")]
+impl Image<'static> {
+    /// Share the verified code pages of a Linux executable or a script library.
+    ///
+    /// # Safety
+    /// This image must occupy dedicated pages in a permanent, immutable file mapping.
+    pub unsafe fn enable_execution(&self) -> Result<(), String> {
+        // SAFETY: parse bounded the code range and the caller guarantees its mapping.
+        unsafe { crate::engine::Image::link(self.code(), self.executable().len()) }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Image<'a> {
     bytes: &'a [u8],

@@ -1,6 +1,6 @@
 // SK_MINI_HOST=<prod exe with devtools> bun test ./packages/test/specs/mini-templates.ts
 // SK_MINI_TEMPLATES=minimal,svelte selects a subset.
-// SK_MINI_APPS=<dir> replays existing .exe or .app builds in <dir>/<template>.
+// SK_MINI_APPS=<dir> replays existing builds in <dir>/<template>.
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -185,7 +185,7 @@ const exercise: Record<Template, (app: SkApp) => Promise<void>> = {
 };
 
 const { SK_MINI_HOST, SK_MINI_APPS, SK_MINI_TEMPLATES } = process.env;
-if (!miniSupported) throw Error("Mini templates require Windows x64 or macOS arm64.");
+if (!miniSupported) throw Error("Mini templates require Windows x64, Linux x64 or macOS arm64.");
 if (!!SK_MINI_HOST === !!SK_MINI_APPS) throw Error("Set either SK_MINI_HOST or SK_MINI_APPS.");
 const selected = SK_MINI_TEMPLATES === undefined ? TEMPLATES : SK_MINI_TEMPLATES.split(",").map(parseTemplate);
 
@@ -207,7 +207,11 @@ async function executable(template: Template, name: string, work: string) {
     const exe = resolve(
       SK_MINI_APPS,
       template,
-      miniPlatform === "macos" ? join(`${product}.app`, "Contents", "MacOS", product) : `${product}.exe`,
+      miniPlatform === "macos"
+        ? join(`${product}.app`, "Contents", "MacOS", product)
+        : miniPlatform === "linux"
+          ? product
+          : `${product}.exe`,
     );
     if (!existsSync(exe)) throw Error(`Missing template executable at ${exe}. Check SK_MINI_APPS.`);
     return exe;

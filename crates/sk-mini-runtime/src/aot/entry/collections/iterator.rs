@@ -5,11 +5,7 @@ use super::{
 };
 use crate::aot::abi::{class, js, op, ty};
 
-const SENTINEL: usize = if cfg!(target_os = "macos") {
-    0x9c60 / 8
-} else {
-    0x9c50 / 8
-};
+const SENTINEL: usize = if cfg!(unix) { 0x9c60 / 8 } else { 0x9c50 / 8 };
 const WALKED: u64 = 0x20 << 40;
 const REPLACED: u64 = 1 << 56;
 const CLEARED: u64 = 2 << 56;

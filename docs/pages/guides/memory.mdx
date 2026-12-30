@@ -112,7 +112,7 @@ SK_MEMORY=low ./my-app
 
 ## AOT builds
 
-On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/#mini-aot-without-javascriptcore) uses its own allocator
+On Windows x64, Linux x64 and macOS arm64, [Mini AOT](/guides/aot/#mini-aot-without-javascriptcore) uses its own allocator
 and garbage collector. JavaScriptCore memory profiles have no effect on Mini.
 
 The chart shows a December 29, 2026 Windows test of a Vue app with 1,000 rows. The two AOT builds ran

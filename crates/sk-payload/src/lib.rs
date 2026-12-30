@@ -48,7 +48,7 @@ pub mod kind {
     pub const BYTECODE: u16 = 4;
     /// The manifest of the app's native AOT image (`sk build --aot`).
     pub const NATIVE_MANIFEST: u16 = 5;
-    /// That image, raw-DEFLATE compressed.
+    /// Application, worker, audio worklet or SIMD image.
     pub const NATIVE_IMAGE: u16 = 6;
     /// The app's own `--shading` effects: `sk/effects/effects.json` and the shaders it names.
     pub const EFFECT: u16 = 7;
@@ -103,20 +103,40 @@ impl fmt::Display for Error {
         match self {
             Error::Bank(error) => error.fmt(f),
             Error::InvalidBankEntry(path) => write!(f, "invalid Skathi payload entry {path:?}"),
-            Error::RequiresStore(path) => write!(f, "application payload entry {path:?} requires unscrambled Store data"),
-            Error::TooShort(n) => write!(f, "the payload is {n} bytes, shorter than its 64-byte header"),
-            Error::BadMagic => write!(f, "unrecognized payload header (expected HIVE.BANK or SKPK)"),
+            Error::RequiresStore(path) => write!(
+                f,
+                "application payload entry {path:?} requires unscrambled Store data"
+            ),
+            Error::TooShort(n) => write!(
+                f,
+                "the payload is {n} bytes, shorter than its 64-byte header"
+            ),
+            Error::BadMagic => write!(
+                f,
+                "unrecognized payload header (expected HIVE.BANK or SKPK)"
+            ),
             Error::NewerFormat(v) => write!(
                 f,
                 "the payload is format {v}, and this host reads format {FORMAT} — it was built by a newer sk; \
                  rebuild the app with the sk that matches this host"
             ),
-            Error::OutOfBounds { what, start, len, blob } => {
-                write!(f, "{what} [{start}, +{len}) lies outside the {blob}-byte payload")
+            Error::OutOfBounds {
+                what,
+                start,
+                len,
+                blob,
+            } => {
+                write!(
+                    f,
+                    "{what} [{start}, +{len}) lies outside the {blob}-byte payload"
+                )
             }
             Error::BadUtf8(what) => write!(f, "{what} is not valid UTF-8"),
             Error::Unsorted { index, name } => {
-                write!(f, "the table of contents is not sorted at entry {index} ({name:?})")
+                write!(
+                    f,
+                    "the table of contents is not sorted at entry {index} ({name:?})"
+                )
             }
         }
     }
@@ -222,9 +242,13 @@ impl<'a> Payload<'a> {
         self.text(kind::NATIVE_MANIFEST, name::SCRIPTS_NATIVE_MANIFEST)
     }
 
-    /// The compressed native image; only meaningful beside [`Self::native_manifest`].
+    /// The main native image, interpreted according to [`Self::native_manifest`].
     pub fn native_image(&self) -> Option<&'a [u8]> {
-        self.data(kind::NATIVE_IMAGE, name::NATIVE_IMAGE)
+        self.native_image_named(name::NATIVE_IMAGE)
+    }
+
+    pub fn native_image_named(&self, name: &str) -> Option<&'a [u8]> {
+        self.data(kind::NATIVE_IMAGE, name)
     }
 
     /// The ICU common-data package of an `icu.skpk` pack.

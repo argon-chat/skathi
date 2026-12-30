@@ -66,7 +66,7 @@ impl Arena {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn reserve(layout: Layout) -> NonNull<u8> {
         // Keep the aligned subrange mapped while releasing the unused ends.
         // SAFETY: all boundaries are page-aligned and inside our own anonymous mapping.
@@ -148,7 +148,7 @@ impl Arena {
                 #[cfg(windows)]
                 // SAFETY: the interval lies on page boundaries inside the reserved region.
                 let failed = unsafe { VirtualAlloc(start, size, 0x1000, 4) }.is_null();
-                #[cfg(target_os = "macos")]
+                #[cfg(unix)]
                 // SAFETY: the interval lies on page boundaries inside the reserved region.
                 let failed = unsafe {
                     libc::mprotect(start.cast(), size, libc::PROT_READ | libc::PROT_WRITE) != 0
@@ -176,7 +176,7 @@ impl Drop for Arena {
         unsafe {
             #[cfg(windows)]
             VirtualFree(self.reservation.as_ptr(), 0, 0x8000);
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             libc::munmap(self.reservation.as_ptr().cast(), RESERVE);
         }
     }

@@ -28,7 +28,7 @@ export default {
     check:
       "`sk check` looks for code that could break or slow down under AOT. It checks your dependencies too and reports how much of the code has types.",
     support:
-      "[Mini AOT](/guides/aot/) runs native images without shipping JavaScriptCore. Build on Windows x64 or use the local toolchain on Apple silicon.",
+      "[Mini AOT](/guides/aot/) runs native images without shipping JavaScriptCore. Build on Windows x64 or use the local toolchain on Linux x64 or Apple silicon.",
     pipeline: {
       label: "How an AOT build is made",
       components: "Components and TypeScript",
@@ -49,7 +49,7 @@ export default {
   simd: {
     title: "SIMD, from JavaScript",
     intro:
-      "`skathi:intrinsics` hands a whole typed array to a native loop. A kernel fuses several operations into one pass. AOT can compile your formula to AVX2 on Windows x64 or NEON on Apple silicon.",
+      "`skathi:intrinsics` hands a whole typed array to a native loop. A kernel fuses several operations into one pass. AOT can compile your formula to AVX2 on Windows and Linux x64 or NEON on Apple silicon.",
     formula: "`√(x² + y²)` over a million pairs",
     loop: {
       name: "A JavaScript loop",

@@ -158,7 +158,7 @@
       "default": false
     },
     "publishSingleFile": {
-      "description": "Embed ICU data and packs in the published executable on Windows or Linux. On Windows, Mini AOT always embeds the main image and these assets. Worker and worklet DLLs ship beside the executable. On macOS, omit this option and distribute the .app bundle with its signed image libraries.",
+      "description": "Embed asset packs and any bundled ICU data in the published executable on Windows or Linux. Mini AOT on these platforms always embeds the main image and assets. Set this option to true to embed worker and audio worklet images too. By default, Mini ships each module as a separate .dll on Windows or .so on Linux. On macOS, omit this option and distribute the signed .app bundle.",
       "type": "boolean",
       "default": false
     },
@@ -178,7 +178,7 @@
       "items": { "type": "string" }
     },
     "aot": {
-      "description": "Compile the app to a native image for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop). --aot and --no-aot override this setting. sk dev always uses JavaScriptCore.",
+      "description": "Compile the app to a native image for Mini without JavaScriptCore (Windows x64, Linux x64 or macOS arm64 desktop). --aot and --no-aot override this setting. sk dev always uses JavaScriptCore.",
       "type": "boolean",
       "default": false
     },
@@ -188,7 +188,7 @@
       "default": "desktop"
     },
     "intl": {
-      "description": "The ICU locale data sk build and sk publish ship on Windows and Linux. \"full\": every locale, embedded with Mini AOT or publishSingleFile and otherwise shipped as icu.skpk beside the app. \"invariant\": the root locale only: Intl and toLocale* format dates, numbers and lists the root way (\"2024 M01 15\", \"1,234.5\") whatever locale is asked for, localeCompare and Intl.Collator sort by the root order, Intl.DisplayNames returns the codes it is given, and Intl.Segmenter finds no words in Chinese, Japanese, Thai, Khmer, Lao or Burmese text. Nothing throws. sk dev and macOS always have every locale.",
+      "description": "Controls the ICU locale data shipped on Windows and in Linux JIT builds. With \"full\", Mini AOT on Windows and single-file JIT builds embed every locale. Other JIT builds on Windows and Linux ship icu.skpk beside the app. With \"invariant\", only the root locale ships. Intl and toLocale* format dates, numbers and lists the root way (\"2024 M01 15\", \"1,234.5\") whatever locale is asked for, localeCompare and Intl.Collator sort by the root order, Intl.DisplayNames returns the codes it is given, and Intl.Segmenter finds no words in Chinese, Japanese, Thai, Khmer, Lao or Burmese text. Nothing throws. Linux Mini ignores this setting even with publishSingleFile and uses the target system's ICU library and locale data. sk dev and macOS apps always have every locale.",
       "enum": ["full", "invariant"],
       "default": "full"
     },

@@ -1,3 +1,5 @@
+const targets = Object.entries({ Windows: "windows", Darwin: "macos", Linux: "linux" });
+
 function freshArray(overload: unknown): boolean {
   if (typeof overload !== "object" || !overload || !("result" in overload)) return false;
   const { result } = overload;
@@ -42,6 +44,7 @@ export function entry(value: unknown, id: number) {
     !Array.isArray(value.platforms)
   )
     throw Error("Invalid AOT host entry at " + id);
+  const platforms: unknown[] = value.platforms;
   return {
     id,
     token: value.token,
@@ -53,8 +56,7 @@ export function entry(value: unknown, id: number) {
     symbol: value.isSymbolName,
     kind: value.kind,
     host: value.origin === "Host",
-    windows: value.platforms.includes("Windows"),
-    macos: value.platforms.includes("Darwin"),
+    targets: targets.filter(([platform]) => platforms.includes(platform)).map(([, os]) => os),
     freshArray: "overloads" in value && Array.isArray(value.overloads) && value.overloads.some(freshArray),
   };
 }
@@ -82,7 +84,7 @@ export function hostTable(dump: unknown): string {
       throw Error("Invalid AOT class at " + id);
     if (value.origin === "Host") classes.set(value.token, id);
   });
-  const entries = dump.entries.map(entry).filter((row) => !row.symbol && (row.windows || row.macos));
+  const entries = dump.entries.map(entry).filter((row) => !row.symbol && row.targets.length);
   const namespaces = new Set(entries.filter((row) => row.host && row.kind === "Function").map((row) => row.holder));
   const globals = new Map<string, string>();
   const constructors = new Map<string, number>();
@@ -123,7 +125,10 @@ export function hostTable(dump: unknown): string {
           arrays.push(`        (${JSON.stringify(proto)}, ${JSON.stringify(row.name)}),`);
       } else continue;
     }
-    if (!row.windows || !row.macos) cells.push(`        #[cfg(target_os = "${row.windows ? "windows" : "macos"}")]`);
+    if (row.targets.length < targets.length) {
+      const conditions = row.targets.map((os) => `target_os = "${os}"`).join(", ");
+      cells.push(`        #[cfg(${row.targets.length === 1 ? conditions : `any(${conditions})`})]`);
+    }
     cells.push(`        (${row.id}, Owner::${owner}, ${JSON.stringify(row.name)}),`);
   }
   return [

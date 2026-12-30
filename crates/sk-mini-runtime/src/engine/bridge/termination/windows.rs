@@ -1,4 +1,3 @@
-use super::{Ordering, CURRENT};
 use crate::engine::VirtualProtect;
 use sk_windows::raw::{AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS};
 pub(super) const PAGE_SIZE: usize = 4096;
@@ -31,39 +30,21 @@ unsafe extern "system" fn on_poll(info: *mut EXCEPTION_POINTERS) -> i32 {
     {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    let Some(poll) = CURRENT.get() else {
+    // SAFETY: the faulting thread owns the machine context for this exception.
+    let context = unsafe { &mut *(*info).ContextRecord };
+    // SAFETY: these are the access address and register values at the fault.
+    let Some((pc, sp)) = (unsafe {
+        super::resume_x64(
+            record.ExceptionInformation[1],
+            context.Rip as usize,
+            context.R13 as usize,
+            context.Rsp as usize,
+        )
+    }) else {
         return EXCEPTION_CONTINUE_SEARCH;
     };
-    // SAFETY: this thread unpublishes CURRENT before dropping its signal or code.
-    let signal = unsafe { &*poll.signal };
-    let context = unsafe { &mut *(*info).ContextRecord };
-    let offset = record.ExceptionInformation[1].wrapping_sub(signal.page);
-    let pc = context.Rip as usize;
-    if !matches!(offset, 0 | 4 | 8)
-        || context.R13 as usize != signal.page + (1 << 20)
-        || pc.wrapping_sub(poll.code) > poll.len.saturating_sub(7)
-        || !signal.requested.load(Ordering::Acquire)
-    {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    // SAFETY: verify the exact seven-byte LoopPoll load inside the mapped executable.
-    let bytes = unsafe { (pc as *const [u8; 7]).read() };
-    if bytes != [0x45, 0x8b, 0x9d, offset as u8, 0, 0xf0, 0xff] {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    // SAFETY: invoke and resume both save the return slot before entering the image.
-    // As in the operation guard, discard only image frames and resume at the saved label.
-    let slot = unsafe { (*poll.saved).cast::<u64>() };
-    let (low, high) = poll.stack;
-    if !slot.is_aligned()
-        || slot as u64 <= context.Rsp
-        || slot.addr() < low
-        || slot.addr() > high.saturating_sub(8)
-    {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    context.Rip = unsafe { slot.read() };
-    context.Rsp = slot.wrapping_add(1) as u64;
+    context.Rip = pc;
+    context.Rsp = sp;
     context.Rax = 0;
     CONTINUE_EXECUTION
 }

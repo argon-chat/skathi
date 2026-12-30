@@ -1676,19 +1676,19 @@ pub(crate) mod host {
         (4734, Owner::Static("process"), "exitCode"),
         (4737, Owner::Static("process"), "getActiveResourcesInfo"),
         (4738, Owner::Static("process"), "getBuiltinModule"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4739, Owner::Static("process"), "getegid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4740, Owner::Static("process"), "geteuid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4741, Owner::Static("process"), "getgid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4742, Owner::Static("process"), "getgroups"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4743, Owner::Static("process"), "getuid"),
         (4744, Owner::Static("process"), "hasUncaughtExceptionCaptureCallback"),
         (4745, Owner::Static("process"), "hrtime"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4746, Owner::Static("process"), "initgroups"),
         (4748, Owner::Static("process"), "kill"),
         (4749, Owner::Static("process"), "loadEnvFile"),
@@ -1700,15 +1700,15 @@ pub(crate) mod host {
         (4765, Owner::Static("process"), "resourceUsage"),
         (4768, Owner::Static("process"), "setSourceMapsEnabled"),
         (4769, Owner::Static("process"), "setUncaughtExceptionCaptureCallback"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4770, Owner::Static("process"), "setegid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4771, Owner::Static("process"), "seteuid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4772, Owner::Static("process"), "setgid"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4773, Owner::Static("process"), "setgroups"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         (4774, Owner::Static("process"), "setuid"),
         (4778, Owner::Static("process"), "threadCpuUsage"),
         (4780, Owner::Static("process"), "title"),
@@ -3095,6 +3095,40 @@ pub(crate) mod op {
     pub const RAW_SET_NEXT: usize = 648;
     pub const RAW_COPY_OBJECT_AND_DEFINE: usize = 649;
     pub const RAW_NEW_ARRAY: usize = 650;
+}
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[rustfmt::skip]
+pub(crate) const fn preserve_most(slot: usize) -> bool {
+    matches!(slot,
+        op::PARSE_INT8
+        | op::PARSE_INT16
+        | op::STRING_TO_NUMBER8
+        | op::STRING_TO_NUMBER16
+        | op::STRING_FIND_CHARACTER8
+        | op::STRING_FIND_CHARACTER16
+        | op::STRING_FIND_SEPARATORS8
+        | op::STRING_FIND_SEPARATORS16
+        | op::STRING_FIND_LONG_SEPARATORS8
+        | op::STRING_FIND_LONG_SEPARATORS16
+        | op::STRING_REVERSE_FIND_CHARACTER8
+        | op::STRING_REVERSE_FIND_CHARACTER16
+        | op::STRING_FIND8
+        | op::STRING_FIND16
+        | op::STRING_REVERSE_FIND8
+        | op::STRING_REVERSE_FIND16
+        | op::STRING_UTF8_LENGTH8
+        | op::STRING_UTF8_LENGTH16
+        | op::STRING_IMPLS_ARE_EQUAL
+        | op::COMPARE_STRING_IMPLS
+        | op::STACK_STRING_BUILDER_APPEND_WIDE
+        | op::COMPARE_STRINGS_IN_PLACE
+        | op::STRING_IMPL_EQUALS_IMAGE_STRING
+        | op::CHARACTERS_EQUAL_IMAGE_STRING
+        | op::HASH_STRING_IMPL
+        | op::FIND_KEPT_STRING_OF_TWO_CHARACTERS
+        | op::NARROW_SUBJECT
+    )
 }
 
 #[rustfmt::skip]

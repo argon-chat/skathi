@@ -228,11 +228,11 @@ No array of differences is ever written. For a sum of squared differences, `cons
 
 How a kernel runs depends on how it was written and how the app was built:
 
-| Kernel                               | Under the JIT          | With `sk build --aot`                    |
-| ------------------------------------ | ---------------------- | ---------------------------------------- |
-| A common shape, such as a length     | a built-in native loop | a built-in native loop                   |
-| An inline arrow with its own formula | a plan, run in blocks  | AVX2 on Windows or NEON on Apple silicon |
-| A named function passed in           | a plan, run in blocks  | a plan, run in blocks                    |
+| Kernel                               | Under the JIT          | With `sk build --aot`                                  |
+| ------------------------------------ | ---------------------- | ------------------------------------------------------ |
+| A common shape, such as a length     | a built-in native loop | a built-in native loop                                 |
+| An inline arrow with its own formula | a plan, run in blocks  | AVX2 on Windows and Linux x64 or NEON on Apple silicon |
+| A named function passed in           | a plan, run in blocks  | a plan, run in blocks                                  |
 
 A plan processes the batch in blocks and keeps the values in between in a small scratch area. A generated loop keeps them in registers. On a relative difference, `|x − y| / (|x| + |y|)`, over a million pairs, the inline kernel took 93 µs under JavaScriptCore AOT in Skathi 0.13 and the named one 223 µs.
 

@@ -28,7 +28,7 @@ F12 in an app with devtools off prints why nothing opened, once, to the terminal
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 
-On Windows x64 and macOS arm64, `sk publish --aot` with `"publishDevtools": true` includes the native inspector. You can inspect the tree, styles and logs. [Mini](/guides/aot/#debugging) cannot evaluate console expressions, take JavaScript heap snapshots or stop at JavaScript breakpoints. Use `sk dev` for those features.
+On Windows x64, Linux x64 and macOS arm64, `sk publish --aot` with `"publishDevtools": true` includes the native inspector. You can inspect the tree, styles and logs. [Mini](/guides/aot/#debugging) cannot evaluate console expressions, take JavaScript heap snapshots or stop at JavaScript breakpoints. Use `sk dev` for those features.
 
 ### Embedded hosts
 

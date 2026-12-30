@@ -44,6 +44,34 @@ fn stub_frame(image: &Image<'_>, pc: usize) -> Option<u8> {
     Some(records[index][4])
 }
 
+fn stub_above(kind: u8) -> usize {
+    match kind {
+        stub_frame::ENGINE_CALLEE
+        | stub_frame::BELOW_SPILLED_ARGUMENTS
+        | stub_frame::PLAIN_FUNCTION_CONSTRUCT
+        | stub_frame::PLAIN_FUNCTION_CONSTRUCT_MAKES_THIS => side::SPILLED_ARGUMENT_BYTES,
+        _ => 0,
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Image<'_> {
+    /// Return slot relative to SP (None for a saved FP) and bytes above it, without touching the VM.
+    pub fn unwind_frame(&self, resume: usize) -> (Option<usize>, usize) {
+        let pc = resume.wrapping_sub(self.code().as_ptr().addr());
+        if pc > self.executable().len() {
+            return (None, 0);
+        }
+        if let Some(kind) = stub_frame(self, pc) {
+            return (
+                (kind == stub_frame::AT_STUB_ENTRY).then_some(0),
+                stub_above(kind),
+            );
+        }
+        side::unwind_frame(self, pc).unwrap_or((None, 0))
+    }
+}
+
 struct Stack {
     low: usize,
     high: usize,
@@ -108,21 +136,10 @@ fn lookup(c: &mut Calls<'_>, stack: &Stack) -> Option<OperationResult> {
             ) {
                 return None;
             }
-            let spilled = matches!(
-                kind,
-                stub_frame::ENGINE_CALLEE
-                    | stub_frame::BELOW_SPILLED_ARGUMENTS
-                    | stub_frame::PLAIN_FUNCTION_CONSTRUCT
-                    | stub_frame::PLAIN_FUNCTION_CONSTRUCT_MAKES_THIS
-            );
             let empty = kind == stub_frame::AT_STUB_ENTRY;
             (
                 if empty { sp.checked_sub(8)? } else { fp },
-                if spilled {
-                    side::SPILLED_ARGUMENT_BYTES
-                } else {
-                    0
-                },
+                stub_above(kind),
                 empty,
             )
         } else {

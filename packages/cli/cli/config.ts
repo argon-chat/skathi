@@ -14,8 +14,8 @@
 //   "define", "aliases"          Vite's `define`; a bare module name -> the app's own stand-in file
 //   "edition": "iot"             the host the app is built for (default "desktop"; "mobile" is not buildable yet)
 //   "publishDevtools": true      sk publish keeps devtools (the standard host instead of no-devtools)
-//   "aot": true                  compile the app for Mini (Windows x64 or macOS arm64)
-//   "publishSingleFile": true    sk publish embeds the ICU data and packs (automatic with Windows AOT)
+//   "aot": true                  compile the app for Mini (Windows x64, Linux x64 or macOS arm64)
+//   "publishSingleFile": true    embed packs, ICU data and Mini worker and worklet images (Windows and Linux)
 //   "trim": true                 sk publish cuts the features the app does not use out of the exe (Windows x64)
 //   "keep": ["webgpu"], "remove": ["lottie"]  what "trim" leaves in or takes out whatever the code shows
 //   "intl": "invariant"          ship no ICU locale data beside the app (default "full": icu.skpk)
@@ -61,7 +61,7 @@ export const variantList = (variants: readonly Variant[]): string =>
 
 /** The prod variants a release has for `platform`. */
 export const platformVariants = (platform: Platform, arch: string = process.arch): Variant[] => {
-  const mini = (platform === "windows" && arch === "x64") || (platform === "macos" && arch === "arm64");
+  const mini = platform === "macos" ? arch === "arm64" : arch === "x64";
   return VARIANTS.filter((v) => mini || !miniVariant(v));
 };
 
@@ -234,7 +234,7 @@ export interface AppConfig {
   aot: boolean;
   /** Whether `sk publish` includes devtools. */
   publishDevtools: boolean;
-  /** Embed ICU data and packs in the executable. */
+  /** Embed packs, ICU data and Mini worker and worklet images in the published executable. */
   publishSingleFile: boolean;
   /** True: `sk publish` cuts the features the app does not use out of the executable. */
   trim: boolean;

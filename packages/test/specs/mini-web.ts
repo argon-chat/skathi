@@ -11,7 +11,7 @@ process.env.SK_TEST_ARTIFACTS_READY = "1";
 const { ARTIFACTS_DIR, launch, skExpect } = await import("../src/index");
 const { build, miniHost, miniPlatform, miniWorkDir, removeMiniWorkDir } = await import("./_mini-app");
 if (!miniHost || !resolveHost({ host: miniHost, variant: "mini" }).info.devtools)
-  throw Error("Set SK_MINI_HOST to a Windows x64 or macOS arm64 Mini host with devtools.");
+  throw Error("Set SK_MINI_HOST to a Windows x64, Linux x64 or macOS arm64 Mini host with devtools.");
 mkdirSync(ARTIFACTS_DIR, { recursive: true });
 
 type Check = (label: string, run: (app: SkApp) => Promise<void>) => void;
@@ -169,7 +169,7 @@ probes("websuite", [
   ["Performance", "true"],
   ["Stream", "a/b true false"],
   ["Structured clone", "8 42 true"],
-  ["Navigator", miniPlatform === "macos" ? "MacIntel true true" : "Win32 true true"],
+  ["Navigator", `${{ macos: "MacIntel", linux: "Linux x86_64", windows: "Win32" }[miniPlatform]} true true`],
   ["XMLSerializer", "<note>a &amp; b</note>"],
   ["Document", "SPAN purple"],
 ]);
