@@ -134,7 +134,7 @@ impl Bindings {
                 self.intrinsics[&builtin::Error.prototype.unwrap()].bits,
             );
         }
-        vm.native_cells.wrappers.insert(handle, bits);
+        vm.bind_wrapper(handle, bits);
         Ok(bits)
     }
 }
@@ -366,7 +366,7 @@ impl Instance<'_> {
             .native_cells
             .prototypes
             .insert(value.bits, prototype);
-        self.vm.native_cells.wrappers.insert(receiver, value.bits);
+        self.vm.bind_wrapper(receiver, value.bits);
         Ok(value)
     }
 }
@@ -502,7 +502,7 @@ impl Calls<'_> {
                 .native_cells
                 .prototypes
                 .insert(bits, binding.prototype.bits);
-            self.vm.native_cells.wrappers.insert(target, bits);
+            self.vm.bind_wrapper(target, bits);
             return Ok(bits);
         }
         if let Some(&id) = self.bindings.dispatch.get(&callee) {

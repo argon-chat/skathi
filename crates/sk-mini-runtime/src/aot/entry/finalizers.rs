@@ -136,6 +136,143 @@ mod tests {
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn pinned_host_object_keeps_its_weakly_observed_wrapper() {
+        let bytes = compile(
+            r#"
+            const ref = new WeakRef(globalThis.target);
+            globalThis.target = undefined;
+            globalThis.peek = () => ref.deref();
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays boxed until all handles and the borrowed context are released.
+        unsafe {
+            let g = m.context();
+            let ctx = redjs::api::Context::from_raw(g);
+            let host = ctx
+                .construct(ctx.global_get("EventTarget").unwrap(), &[])
+                .unwrap();
+            let holder = ctx.object();
+            ctx.set(holder, &ctx.atom("child"), host).unwrap();
+            ctx.protect(holder);
+            ctx.protect(host);
+            let weak = redjs::capi::JSWeakCreate(g, host.0 as _);
+            // Promote the host before attaching its first image wrapper.
+            m.collect(true);
+            ctx.global_set("target", host).unwrap();
+            m.import_global("target").unwrap();
+            ctx.global_set("target", redjs::api::Value::undefined())
+                .unwrap();
+            let bits = m.global("target").unwrap().bits;
+            m.evaluate(1).unwrap();
+            let peek = m.global("peek").unwrap();
+            m.collect(false);
+            assert_eq!(redjs::capi::JSWeakGetObject(weak) as u64, host.0);
+            assert_eq!(m.call(&peek, &[]).unwrap().bits, bits);
+            ctx.unprotect(host);
+            m.collect(true);
+            assert_eq!(redjs::capi::JSWeakGetObject(weak) as u64, host.0);
+            assert_eq!(m.call(&peek, &[]).unwrap().bits, bits);
+            ctx.unprotect(holder);
+            m.collect(true);
+            assert!(redjs::capi::JSWeakGetObject(weak).is_null());
+            assert!(m.call(&peek, &[]).unwrap().is_undefined());
+            redjs::capi::JSWeakRelease(g, weak);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn cyclic_listeners_survive_the_job_and_clear_before_slot_reuse() {
+        let bytes = compile(
+            r#"
+            const registry = new FinalizationRegistry<string>(tag => {
+                if (!cleared()) globalThis.stale = true;
+                if (tag === "target") ++globalThis.targets;
+                if (tag === "listener") ++globalThis.listeners;
+            });
+            let owner: WeakRef<EventTarget>;
+            let handler: WeakRef<EventListener>;
+            function cleared() { return !owner.deref() && !handler.deref(); }
+            function check() { globalThis.alive = !!owner.deref() && !!handler.deref(); }
+            globalThis.make = () => {
+                globalThis.calls = 0;
+                globalThis.targets = 0;
+                globalThis.listeners = 0;
+                const target = new EventTarget();
+                const listener = (e: Event) => {
+                    if (e.target === target) ++globalThis.calls;
+                };
+                target.addEventListener("probe", listener);
+                owner = new WeakRef(target);
+                handler = new WeakRef(listener);
+                registry.register(target, "target");
+                registry.register(listener, "listener");
+                return target;
+            };
+            globalThis.fire = (cancel: boolean) => {
+                const target = owner.deref()!;
+                const listener = handler.deref()!;
+                target.dispatchEvent(new Event("probe"));
+                if (cancel) target.removeEventListener("probe", listener);
+                target.dispatchEvent(new Event("probe"));
+                Promise.resolve().then(check);
+            };
+            globalThis.cleared = cleared;
+        "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        for cancel in [false, true] {
+            let mut m = Box::new(Instance::new(&image).unwrap());
+            // SAFETY: the owner stays boxed through both dispatches and all queued callbacks.
+            unsafe {
+                let g = m.context();
+                m.evaluate(1).unwrap();
+                let make = m.global("make").unwrap();
+                let fire = m.global("fire").unwrap();
+                let cleared = m.global("cleared").unwrap();
+                let target = m.call(&make, &[]).unwrap();
+                let slot = m.vm.native_cells.handle(target.bits).unwrap();
+                let host = m.vm.host_value(target.bits).unwrap();
+                m.collect(true);
+                m.call(&fire, &[Value::boolean(cancel)]).unwrap();
+                drop(target);
+                m.collect(false);
+                m.collect(true);
+                assert_eq!(
+                    m.global("calls").unwrap().as_number(),
+                    Some(if cancel { 1. } else { 2. })
+                );
+                redjs::web::checkpoint(g);
+                assert_eq!(m.global("alive").unwrap().as_bool(), Some(true));
+                assert_eq!(m.global("targets").unwrap().as_number(), Some(0.));
+                assert_eq!(m.global("listeners").unwrap().as_number(), Some(0.));
+                m.after_wave();
+                m.collect(true);
+                assert!(!m.vm.native_cells.wrappers.contains_key(&host));
+                let replacement = (0..m.stats()["peakSlots"].as_u64().unwrap())
+                    .find_map(|_| {
+                        let object = m.object(&[]).unwrap();
+                        (m.vm.native_cells.handle(object.bits) == Some(slot)).then_some(object)
+                    })
+                    .expect("reuse the EventTarget wrapper slot");
+                assert_eq!(m.call(&cleared, &[]).unwrap().as_bool(), Some(true));
+                for _ in 0..2 {
+                    redjs::web::checkpoint(g);
+                    m.after_wave();
+                    m.collect(true);
+                }
+                assert_eq!(m.global("targets").unwrap().as_number(), Some(1.));
+                assert_eq!(m.global("listeners").unwrap().as_number(), Some(1.));
+                assert!(m.global("stale").is_none());
+                assert_eq!(m.vm.native_cells.handle(replacement.bits), Some(slot));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn weak_targets_clear_before_cleanup_and_tokens_cancel_pending_entries() {
         let bytes = compile(
             r#"
