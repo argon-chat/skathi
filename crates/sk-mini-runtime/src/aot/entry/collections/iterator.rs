@@ -184,10 +184,13 @@ pub(in crate::aot::entry) fn for_each(
         return Err("Collection.forEach needs a callback.".into());
     }
     let iter = create(c, owner, map, 2)?;
-    while let Some((_, key, value)) = advance(c, iter)? {
-        c.host_call(callback, this, &[if map { value } else { key }, key, owner])?;
-    }
-    Ok(UNDEF)
+    c.with_callbacks(|c| {
+        while let Some((_, key, value)) = advance(c, iter)? {
+            c.host_call(callback, this, &[if map { value } else { key }, key, owner])?;
+            c.between_callbacks(std::iter::empty());
+        }
+        Ok(UNDEF)
+    })
 }
 
 pub(in crate::aot::entry) fn step(c: &mut Calls<'_>, receiver: u64) -> Result<Option<u64>, String> {

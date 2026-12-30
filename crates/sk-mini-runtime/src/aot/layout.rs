@@ -68,6 +68,8 @@ impl Image<'_> {
 const PAGE: usize = 16 * 1024;
 const PREFIX: usize = 1024 * 1024;
 const SITE_DISTANCE: usize = 0x94000 / 8;
+const EMPTY_SITE_INDICES: u64 = 0x0002_0002_0002_0002;
+const RELEASED_FRAMES: std::ops::Range<usize> = 0x2648 / 8..0x2688 / 8;
 // ARM64 places StubWords::boxedCalls (128 entries of 64 bytes) in the prefix.
 const EXTERNAL_BOXED_CALLS: usize = if cfg!(target_arch = "aarch64") {
     128 * 64
@@ -138,6 +140,7 @@ pub(super) struct Layout {
     heir_templates: Box<[[u64; 16]; 16]>,
     private_places: Box<[u64; 64 * 4]>,
     property_caches: [Vec<u64>; 2],
+    cache_epoch: u64,
     guarded: HashMap<u32, u32>,
     prototype_structures: Vec<PrototypeStructure>,
     class_info: Box<[[u64; 3]; CLASS_SLOTS]>,
@@ -236,9 +239,7 @@ impl Layout {
         words[base + 0x178 / 8] = (u32::MAX as u64) << 32;
         words[base + 0x1ce0 / 8] = EMPTY_STORE_LOG.as_ptr() as u64;
         words[base + 0x1d40 / 8] = u64::from(HOST_FUNCTION * STRUCTURE_SIZE) << 32;
-        for w in &mut words[base + first_index / 8..] {
-            *w = 0x0002_0002_0002_0002;
-        }
+        words[base + first_index / 8..].fill(EMPTY_SITE_INDICES);
         // A zero key would match an ordinary JSObject's null butterfly as a compiled shape.
         words[base - SITE_DISTANCE + 2] = NO_SHAPE;
         let sites = names
@@ -346,6 +347,7 @@ impl Layout {
             heir_templates: Box::new([[0; 16]; 16]),
             private_places: Box::new([0; 64 * 4]),
             property_caches: std::array::from_fn(|_| vec![0; 4096 * 4]),
+            cache_epoch: 0,
             guarded: HashMap::new(),
             prototype_structures: Vec::new(),
             identifiers: None,
@@ -839,6 +841,60 @@ impl Layout {
         (address != 0 && address == caller as u64).then_some(kept)
     }
 
+    pub(super) fn sync_cell_caches(&mut self, collections: u64) {
+        if self.cache_epoch != collections {
+            self.clear_cell_caches();
+            self.cache_epoch = collections;
+        }
+    }
+
+    fn clear_cell_caches(&mut self) {
+        const KEYED_PLACES_DISTANCE: usize = 80 * 1024 / 8;
+        const DEPENDENT_KEY_COUNT: usize = 0x270 / 8;
+        const REPLACED_MEMBERS: std::ops::Range<usize> = 0x17e8 / 8..0x1868 / 8;
+        const OBJECT_CREATE: std::ops::Range<usize> = 0x2688 / 8..0x2a88 / 8;
+        const RELEASED_ARRAYS: std::ops::Range<usize> = 0x32c8 / 8..0x32d8 / 8;
+        const LAST_MAP_LOOKUP: std::ops::Range<usize> = 0x3318 / 8..0x3338 / 8;
+        const FREE_BUILDER: usize = 0x33c0 / 8;
+
+        // Stubs cache untraced keys, holders and interior addresses of property slots.
+        for cache in &mut self.property_caches {
+            cache.fill(0);
+        }
+        self.literal_prototypes.fill([0; 2]);
+        self.heir_templates.fill([0; 16]);
+        let start = self.base - KEYED_PLACES_DISTANCE;
+        self.words[start..start + 1024 * 2].fill(0);
+        let w = &mut self.words[self.base..];
+        w[DEPENDENT_KEY_COUNT] = 0;
+        w[REPLACED_MEMBERS].fill(0);
+        w[RELEASED_FRAMES].fill(0);
+        w[OBJECT_CREATE].fill(0);
+        w[RELEASED_ARRAYS].fill(0);
+        w[LAST_MAP_LOOKUP].fill(0);
+        w[FREE_BUILDER] = 0;
+        w[self.cache_start / 8..self.first_index / 8].fill(0);
+        w[self.first_index / 8..].fill(EMPTY_SITE_INDICES);
+    }
+
+    pub(super) fn visit_roots(&mut self, mut visit: impl FnMut(u64)) {
+        self.clear_cell_caches();
+        // The fixed ABI records include pending reads, cleanup values and active coroutines.
+        // The ARM64 worker poll page following the instance may be inaccessible.
+        let instance = &self.words[self.base..];
+        for &bits in instance[0x1938 / 8..0x3400 / 8]
+            .iter()
+            .chain(self.state.iter())
+            .chain(&self.vm)
+            .chain(self.entry_saves.iter())
+            .chain(&self.class_prototypes)
+        {
+            if bits != 0 {
+                visit(bits);
+            }
+        }
+    }
+
     pub(super) fn prepare(
         &mut self,
         image: &Image<'_>,
@@ -935,7 +991,7 @@ impl Layout {
             w[base + offset / 8] = self.exhausted.as_ptr() as u64;
         }
         // A released generator frame is only reusable within a single native wave.
-        w[base + 0x2648 / 8..base + 0x2688 / 8].fill(0);
+        w[base..][RELEASED_FRAMES].fill(0);
         w.as_mut_ptr().wrapping_add(base)
     }
 }
@@ -978,6 +1034,44 @@ mod tests {
             bytes.extend(data);
         }
         bytes
+    }
+
+    #[test]
+    fn image_roots_survive_cache_invalidation_without_holding_released_cells() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        let base = layout.base;
+        layout.vm[1] = 16;
+        layout.entry_saves[0] = 32;
+        layout.state[0xd70 / 8] = 42;
+        layout.state[0xd78 / 8] = 48;
+        layout.words[base + 0x2330 / 8] = 64;
+        layout.words[base + 0x24f0 / 8 + 4] = 80;
+        layout.words[base + 0x2640 / 8] = 96;
+        layout.words[base + RELEASED_FRAMES.start] = 112;
+        layout.words[base + 0x32c8 / 8] = 128;
+        layout.property_caches[1][2] = 144;
+        let mut roots = vec![];
+        layout.visit_roots(|v| roots.push(v));
+        for v in [16, 32, 48, 64, 80, 96] {
+            assert!(roots.contains(&v));
+        }
+        for v in [112, 128, 144] {
+            assert!(!roots.contains(&v));
+        }
+        assert_eq!(layout.take_cleanup(42), Some(48));
+        assert_eq!(layout.words[base + RELEASED_FRAMES.start], 0);
+        assert_eq!(layout.words[base + 0x32c8 / 8], 0);
+        assert_eq!(layout.property_caches[1][2], 0);
+        layout.property_caches[0][3] = 160;
+        layout.sync_cell_caches(0);
+        assert_eq!(layout.property_caches[0][3], 160);
+        layout.sync_cell_caches(1);
+        assert_eq!(layout.property_caches[0][3], 0);
     }
 
     #[test]

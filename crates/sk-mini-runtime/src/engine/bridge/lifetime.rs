@@ -247,6 +247,7 @@ pub unsafe extern "C" fn rjs_gc(g: G, mode: i32) {
     let m = unsafe { vm(g) };
     // The FFI caller can still hold unregistered handles until the next safepoint.
     m.bridge.weak.requested = true;
+    m.gc.request_image_poll();
     m.bridge.weak.full_requested |= mode != 1;
 }
 
