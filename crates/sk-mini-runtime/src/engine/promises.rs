@@ -61,6 +61,7 @@ enum Job {
 #[derive(Default)]
 pub(super) struct Jobs {
     queue: VecDeque<Job>,
+    scanned: usize,
     draining: bool,
     pub(super) rejection_hook: Option<V>,
     rejected: Vec<V>,
@@ -73,9 +74,24 @@ impl Jobs {
         self.queue.push_back(Job::Cleanup(owner));
     }
     pub(super) fn trace(&self, roots: &mut Vec<V>) {
+        self.trace_hooks(roots);
+        self.trace_jobs(0..self.queue.len(), roots);
+    }
+    pub(super) fn begin_scan(&mut self) {
+        self.scanned = 0;
+    }
+    pub(super) fn scan(&mut self, roots: &mut Vec<V>, limit: usize) -> usize {
+        let count = (self.queue.len() - self.scanned).min(limit);
+        self.trace_jobs(self.scanned..self.scanned + count, roots);
+        self.scanned += count;
+        count
+    }
+    pub(super) fn trace_hooks(&self, roots: &mut Vec<V>) {
         roots.extend(self.rejection_hook);
         roots.extend(self.rejected.iter().copied());
-        for job in &self.queue {
+    }
+    fn trace_jobs(&self, range: std::ops::Range<usize>, roots: &mut Vec<V>) {
+        for job in self.queue.range(range) {
             match *job {
                 Job::Callback(f) | Job::Cleanup(f) => roots.push(f),
                 Job::Run(reaction, outcome) => {
@@ -110,14 +126,21 @@ pub(super) struct PromiseState {
 }
 impl PromiseState {
     pub(super) fn trace(&self, roots: &mut Vec<V>) {
-        match self.status {
-            Status::Pending => {}
-            Status::Group { items, .. } => roots.push(items),
-            Status::Settled(result) => roots.push(value(result)),
+        self.trace_range(roots, 0, self.waiting.len());
+    }
+
+    pub(super) fn trace_range(&self, roots: &mut Vec<V>, start: usize, end: usize) -> bool {
+        if start == 0 {
+            match self.status {
+                Status::Pending => {}
+                Status::Group { items, .. } => roots.push(items),
+                Status::Settled(result) => roots.push(value(result)),
+            }
         }
-        for reaction in &self.waiting {
+        for reaction in &self.waiting[start..end.min(self.waiting.len())] {
             reaction.trace(roots)
         }
+        end < self.waiting.len()
     }
 }
 
@@ -374,6 +397,7 @@ impl Vm {
         }
         self.jobs.draining = true;
         while let Some(job) = self.jobs.queue.pop_front() {
+            self.jobs.scanned = self.jobs.scanned.saturating_sub(1);
             if self.budget == 0 {
                 self.fail("Microtask budget exhausted");
                 break;
@@ -386,6 +410,7 @@ impl Vm {
                     self.dispatch_inner(callback, U, &[], U, self.gc.checkpoint);
                 }
                 Job::Cleanup(owner) => {
+                    self.finish_cleanup();
                     if let Some(Cell::Aot(cell)) = self.cell(owner) {
                         let address = cell.address();
                         if let Some((callback, held, more)) = self

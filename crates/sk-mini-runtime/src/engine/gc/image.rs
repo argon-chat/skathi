@@ -1,20 +1,42 @@
 use super::{Collector, Vm, BASE, V};
 use std::mem::offset_of;
+use std::time::Instant;
+
+const MAX_DEBT: usize = 1024 * 1024;
 
 struct Entry {
     slots: usize,
     reused: usize,
     host_depth: u32,
-    root_end: Option<usize>,
+    start: Option<usize>,
+    cursor: usize,
+    published: bool,
+    callback_loop: bool,
+    defer_until: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Images {
     pub(super) pending: bool,
     pub(super) released: bool,
+    pub(super) host_pass: bool,
+    pub(super) interrupted: bool,
     pub(super) roots: Vec<V>,
+    positions: Vec<u32>,
     entries: Vec<Entry>,
     published: bool,
+}
+
+impl Images {
+    pub(super) fn trim(&mut self, slots: usize) {
+        if self.entries.is_empty() {
+            self.positions.truncate(slots);
+            if self.positions.capacity() > 2 * slots + 2048 {
+                self.positions.shrink_to(slots + 1024);
+                self.roots.shrink_to(slots + 1024);
+            }
+        }
+    }
 }
 
 impl Vm {
@@ -23,65 +45,93 @@ impl Vm {
 
     pub(crate) fn enter_image_scope(&mut self) {
         let gc = &mut self.gc;
+        // The enclosing native loop publishes its accumulated results between callbacks.
+        // Prefer that boundary over freezing all previous temporaries on each short call.
+        let defer_until = if gc.images.entries.last().is_some_and(|e| e.callback_loop) {
+            gc.allocated.saturating_add(128 * 1024)
+        } else {
+            0
+        };
         gc.images.entries.push(Entry {
             slots: self.heap.len(),
             reused: gc.reused.len(),
             host_depth: self.depth,
-            root_end: None,
+            start: None,
+            cursor: 0,
+            published: false,
+            callback_loop: false,
+            defer_until,
         });
         gc.images.pending |= gc.every_guard;
     }
 
-    pub(crate) fn leave_image_scope(&mut self) {
-        let images = &mut self.gc.images;
-        if images.entries.pop().unwrap().root_end.is_none() {
-            return;
-        }
-        // protect_callers publishes every ancestor before its children.
-        let end = images.entries.last().map_or(0, |e| e.root_end.unwrap());
-        images.roots.truncate(end);
-        images.released = true;
-        images.pending = true;
+    pub(crate) fn enter_callback_loop(&mut self) {
+        self.enter_image_scope();
+        self.gc.images.entries.last_mut().unwrap().callback_loop = true;
     }
 
-    // Rust callers can keep raw handles in arbitrary containers. Freeze the occupied
-    // slots at each re-entry, materializing the snapshots only if a sweep is due.
-    fn protect_callers(&mut self) {
+    pub(crate) fn leave_image_scope(&mut self) {
         let images = &mut self.gc.images;
-        if images.entries.last().unwrap().root_end.is_some() {
+        let Some(start) = images.entries.pop().unwrap().start else {
             return;
+        };
+        images.roots.truncate(start);
+        self.gc.cycle.image_roots = self.gc.cycle.image_roots.min(start);
+        if images.entries.is_empty() {
+            // A partial traversal may already have marked the entire caller snapshot.
+            // Start the host pass with fresh marks once those handles are released.
+            images.released = true;
+            self.gc.cancel_mark();
         }
-        let mut held = vec![false; self.heap.len()];
-        for &v in &images.roots {
-            held[(v - BASE) as usize] = true;
-        }
+        self.gc.images.pending = true;
+    }
+
+    // Before the next sweep, occupied slots at entry are the last survivors,
+    // appended cells and the prefix of reused holes that predates this call.
+    fn protect_callers(&mut self, mut budget: usize) -> bool {
+        let gc = &mut self.gc;
+        let images = &mut gc.images;
         for entry in &mut images.entries {
-            if entry.root_end.is_some() {
+            if entry.published {
                 continue;
             }
-            // A hole at entry may now hold a temporary from this very call.
-            let holes = &self.gc.reused[entry.reused..];
-            for &i in holes {
-                held[i] = true;
-            }
-            for (i, cell) in self.heap[..entry.slots].iter().enumerate() {
-                if !held[i] && cell.is_some() {
-                    images.roots.push(BASE + i as V);
-                    held[i] = true;
+            entry.start.get_or_insert(images.roots.len());
+            let total = entry.slots + entry.reused;
+            let end = entry.cursor.saturating_add(budget).min(total);
+            for slot in entry.cursor..end {
+                let i = if slot < entry.slots {
+                    if gc.marked.get(slot) == Some(&false) {
+                        continue;
+                    }
+                    slot
+                } else {
+                    gc.reused[slot - entry.slots]
+                };
+                if i >= images.positions.len() {
+                    images.positions.resize(i + 1, 0);
+                }
+                let v = BASE + i as V;
+                // Truncating a snapshot invalidates positions without visiting every slot.
+                if images.roots.get(images.positions[i] as usize) != Some(&v) {
+                    images.positions[i] = images.roots.len() as u32;
+                    images.roots.push(v);
                 }
             }
-            for &i in holes {
-                held[i] = false;
+            budget -= end - entry.cursor;
+            entry.cursor = end;
+            if end < total {
+                return false;
             }
-            entry.root_end = Some(images.roots.len());
+            entry.published = true;
         }
+        true
     }
 
     pub(super) fn checked_gc_depth(&self) -> usize {
         let images = &self.gc.images;
         if let Some(active) = images.entries.last() {
             assert!(
-                images.published && images.entries.iter().all(|e| e.root_end.is_some()),
+                images.published && images.entries.iter().all(|e| e.published),
                 "Unpublished AOT roots"
             );
             assert_eq!(self.depth, active.host_depth);
@@ -98,17 +148,48 @@ impl Vm {
             && !self.gc.finalizing
             && !self.gc.in_gc
             && self.gc.frames.iter().all(|f| f.managed)
+            && (!self.gc.images.host_pass
+                || self.gc_requested()
+                || self.gc.every_guard
+                || self.gc.allocated.saturating_sub(self.gc.threshold) >= MAX_DEBT)
+            && (self.gc.every_guard
+                || self.gc_requested()
+                || self
+                    .gc
+                    .images
+                    .entries
+                    .last()
+                    .is_none_or(|e| e.published || self.gc.allocated >= e.defer_until))
     }
 
-    pub(crate) fn collect_image(&mut self, roots: &[V], words: usize) {
+    pub(crate) fn collect_image(&mut self, roots: &[V], words: usize, start: Instant) {
         assert!(self.image_poll_due());
-        self.protect_callers();
+        let atomic =
+            self.gc.every_guard || self.gc.atomic || self.gc.full_only || self.full_requested();
+        let pressure = self.gc.allocated.saturating_sub(self.gc.threshold) >= MAX_DEBT;
+        if !self.protect_callers(if atomic || pressure { usize::MAX } else { 4096 }) {
+            let elapsed = start.elapsed();
+            self.gc.root_time += elapsed;
+            self.pause(elapsed, true);
+            return;
+        }
+        if self.gc.images.host_pass {
+            self.gc.images.interrupted = true;
+            self.gc.images.host_pass = false;
+        }
         self.gc.scanned += roots.len();
         self.gc.possible += words;
         self.gc.images.published = true;
-        // Generated code can store directly between operations. Trace the entire
-        // reachable graph while all image frames are stopped.
-        self.scoped_roots(roots, |vm| vm.collect(true));
+        self.scoped_roots(roots, |vm| {
+            if atomic {
+                vm.collect_at(true, start);
+            } else {
+                if !vm.gc.marking {
+                    vm.start_mark();
+                }
+                vm.mark_slice_at(pressure, start);
+            }
+        });
         self.gc.images.published = false;
     }
 }
@@ -119,22 +200,75 @@ mod tests {
     use crate::engine::Image;
 
     #[test]
+    fn partial_snapshots_resume_without_promoting_later_allocations() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        for _ in 0..256 {
+            vm.array(vec![]);
+        }
+        let tail = vm.array(vec![]);
+        vm.scoped_roots(&[tail], |vm| vm.collect(true));
+        let first = vm.array(vec![]);
+        vm.enter_image_scope();
+        assert!(!vm.protect_callers(4));
+        let second = vm.array(vec![]);
+        vm.enter_image_scope();
+        assert!(!vm.protect_callers(4));
+        vm.leave_image_scope();
+        let third = vm.array(vec![]);
+        while !vm.protect_callers(16) {}
+        let roots = &vm.gc.images.roots;
+        assert!(roots.contains(&tail) && roots.contains(&first));
+        assert!(!roots.contains(&second) && !roots.contains(&third));
+        vm.leave_image_scope();
+        assert!(vm.gc.images.roots.is_empty());
+    }
+
+    #[test]
+    fn returning_mid_scan_releases_the_snapshot_on_idle_ticks() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        vm.gc.slice_stress = true;
+        vm.gc.verify = true;
+        vm.simulated = true;
+        vm.collect(true);
+        let host = vm.array(vec![]);
+        vm.enter_image_scope();
+        assert!(vm.protect_callers(usize::MAX));
+        vm.start_mark();
+        let i = (host - BASE) as usize;
+        vm.gc.cycle.marks.resize(vm.heap.len(), false);
+        vm.gc.cycle.marks[i] = true;
+        vm.leave_image_scope();
+        assert!(vm.active());
+        for _ in 0..4096 {
+            if !vm.gc_in_progress() {
+                break;
+            }
+            vm.tick(vm.now);
+        }
+        assert!(!vm.gc_in_progress());
+        assert!(vm.cell(host).is_none());
+    }
+
+    #[test]
     fn unpublished_scopes_preserve_the_outer_snapshot() {
         let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
         let host = vm.array(vec![]);
         vm.enter_image_scope();
-        vm.protect_callers();
+        assert!(vm.protect_callers(usize::MAX));
         vm.enter_image_scope();
         vm.enter_image_scope();
         vm.leave_image_scope();
         vm.leave_image_scope();
 
-        vm.protect_callers();
+        assert!(vm.protect_callers(usize::MAX));
         let mut roots = Vec::new();
         vm.roots(&mut roots);
         assert!(roots.contains(&host));
         vm.leave_image_scope();
         vm.end_turn_gc();
+        while vm.gc.marking {
+            vm.mark_slice(false);
+        }
         assert!(vm.cell(host).is_none());
     }
 
@@ -149,7 +283,7 @@ mod tests {
         vm.enter_image_scope();
         let inner = vm.array(vec![]);
         assert!(holes.contains(&outer) && holes.contains(&inner));
-        vm.protect_callers();
+        assert!(vm.protect_callers(usize::MAX));
         assert!(vm.gc.images.roots.contains(&host));
         assert!(vm.gc.images.roots.contains(&outer));
         assert!(!vm.gc.images.roots.contains(&inner));
@@ -159,6 +293,9 @@ mod tests {
         vm.leave_image_scope();
         assert!(vm.gc.images.roots.is_empty());
         vm.end_turn_gc();
+        while vm.gc.marking {
+            vm.mark_slice(false);
+        }
         assert!(vm.cell(host).is_none());
     }
 

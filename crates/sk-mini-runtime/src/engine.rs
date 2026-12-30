@@ -924,15 +924,15 @@ impl Vm {
         }
     }
     pub fn active(&self) -> bool {
-        self.red_pending() || self.gc.marking
+        self.red_pending() || self.gc_in_progress()
     }
     pub fn tick(&mut self, ms: f64) -> bool {
         let active = self.red_pending();
+        if !active && self.gc_in_progress() {
+            self.end_turn_gc();
+        }
         if !self.simulated {
             self.now = ms;
-            if !active && self.gc.marking {
-                self.mark_slice(false);
-            }
             if active {
                 self.red_pump();
                 self.complete();

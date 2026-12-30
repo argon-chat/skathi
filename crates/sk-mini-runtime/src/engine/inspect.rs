@@ -15,7 +15,7 @@ impl Vm {
             if !self.red_pending()
                 && (self.gc.allocated != 0
                     || self.gc.promoted != 0
-                    || self.gc.marking
+                    || self.gc_in_progress()
                     || checked != Some(self.gc.resumes))
             {
                 self.collect(true);
@@ -40,8 +40,9 @@ impl Vm {
         }
     }
     pub fn stats(&mut self) -> Json {
-        serde_json::json!({
-            "peak":bridge::output::peak(),"live":self.heap.len()-self.free.len(),
+        let [p50, p95, p99] = self.gc.percentiles();
+        let mut stats = serde_json::json!({
+            "peak":bridge::output::peak(),"live":self.heap.len()-self.free.len()-self.gc.quarantined(),
             "timers":redjs::web::timer_count(self.red_ctx()),"collections":self.bridge.gc_count,
             "callbacks":self.bridge.calls,"buffers":self.bridge.buffers.byte_usage(),
             "hostObjects":self.bridge.classes.len(),"gcMicros":self.gc.total.as_micros(),
@@ -53,12 +54,30 @@ impl Vm {
             "scannedRoots":self.gc.scanned,"possibleRoots":self.gc.possible,
             "promoted":self.gc.promoted,"oldScans":self.gc.old_scans,
             "minorMicros":self.gc.minor_time.as_micros(),"fullMicros":self.gc.full_time.as_micros(),
-            "p99PauseMicros":self.gc.percentile99(),
+            "p50PauseMicros":p50,"p95PauseMicros":p95,"p99PauseMicros":p99,
             "markSlices":self.gc.mark_slices,"marking":self.gc.marking,
             "incrementalCollections":self.gc.incremental,"rescanWrites":self.gc.rescans,
             "promotedBytes":self.gc.promoted_bytes,
             "staticStrings":self.atoms.len(),"staticBytes":self.atoms.byte_len(),
             "typedBytes":self.bridge.buffers.typed_bytes()
-        })
+        });
+        stats["cleanupSlices"] = self.gc.cleanup_slices.into();
+        stats["shadedWrites"] = self.gc.shaded.into();
+        stats["pauses"] = self.gc.pauses.into();
+        stats["forcedCompletions"] = self.gc.forced.into();
+        let debt = self.gc.allocated.saturating_sub(self.gc.threshold);
+        stats["debtBytes"] = debt.into();
+        stats["peakDebtBytes"] = self.gc.peak_debt.max(debt).into();
+        for (key, elapsed) in [
+            ("rootMicros", self.gc.root_time),
+            ("markMicros", self.gc.mark_time),
+            ("remarkMicros", self.gc.remark_time),
+            ("weakMicros", self.gc.weak_time),
+            ("sweepMicros", self.gc.sweep_time),
+            ("cleanupMicros", self.gc.cleanup_time),
+        ] {
+            stats[key] = (elapsed.as_micros() as u64).into();
+        }
+        stats
     }
 }

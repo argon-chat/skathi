@@ -2,6 +2,7 @@ use super::{operations::active_calls, Calls, RuntimeTable, Vm};
 use crate::aot::cage;
 use std::arch::{asm, naked_asm};
 use std::mem::offset_of;
+use std::time::Instant;
 
 // The v6 compiler keeps owners of interior pointers live at collecting calls.
 // Only suspension sites have exact maps. Match other spills against this VM's cells.
@@ -12,6 +13,7 @@ unsafe fn collect(bottom: usize) {
     let table = c.layout.words[c.layout.base] as *const RuntimeTable;
     // SAFETY: invoke and resume set this before transferring control to the image.
     let top = unsafe { (*table).return_stack.addr() };
+    let start = Instant::now();
     let (low, high) = crate::engine::stack_limits();
     if bottom < low.saturating_add(64 * 1024)
         || bottom >= top
@@ -39,11 +41,14 @@ unsafe fn collect(bottom: usize) {
             .map(move |index| base + (u64::from(index) << 3));
         std::iter::once(word).chain(narrow)
     });
-    c.collect_stopped(words);
+    c.collect_stopped(words, start);
 }
 
 impl Calls<'_> {
-    fn collect_stopped(&mut self, words: impl Iterator<Item = u64>) {
+    fn collect_stopped(&mut self, words: impl Iterator<Item = u64>, start: Instant) {
+        if self.vm.poll_image_cleanup(start) {
+            return;
+        }
         let mut roots = Vec::new();
         let mut possible = 0;
         let mut visit = |bits| {
@@ -56,12 +61,12 @@ impl Calls<'_> {
         self.module.statics(self.layout).for_each(&mut visit);
         self.layout.visit_roots(&mut visit);
         self.constants.checks.visit_roots(visit);
-        self.vm.collect_image(&roots, possible);
+        self.vm.collect_image(&roots, possible, start);
     }
 
     // One Rust operation may invoke many callbacks before the image can poll again.
     pub(super) fn with_callbacks<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
-        self.vm.enter_image_scope();
+        self.vm.enter_callback_loop();
         let result = run(self);
         self.vm.leave_image_scope();
         result
@@ -69,7 +74,7 @@ impl Calls<'_> {
 
     pub(super) fn between_callbacks(&mut self, roots: impl Iterator<Item = u64>) {
         if self.vm.image_poll_due() {
-            self.collect_stopped(roots);
+            self.collect_stopped(roots, Instant::now());
         }
     }
 }
