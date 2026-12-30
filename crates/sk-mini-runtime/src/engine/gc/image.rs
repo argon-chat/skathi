@@ -34,13 +34,14 @@ impl Vm {
 
     pub(crate) fn leave_image_scope(&mut self) {
         let images = &mut self.gc.images;
-        if images.entries.pop().unwrap().root_end.is_some() {
-            // The caller can now reclaim anything retained only by this snapshot.
-            images.released = true;
-            images.pending = true;
+        if images.entries.pop().unwrap().root_end.is_none() {
+            return;
         }
-        let end = images.entries.last().and_then(|e| e.root_end).unwrap_or(0);
+        // protect_callers publishes every ancestor before its children.
+        let end = images.entries.last().map_or(0, |e| e.root_end.unwrap());
         images.roots.truncate(end);
+        images.released = true;
+        images.pending = true;
     }
 
     // Rust callers can keep raw handles in arbitrary containers. Freeze the occupied
@@ -116,6 +117,26 @@ impl Vm {
 mod tests {
     use super::*;
     use crate::engine::Image;
+
+    #[test]
+    fn unpublished_scopes_preserve_the_outer_snapshot() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let host = vm.array(vec![]);
+        vm.enter_image_scope();
+        vm.protect_callers();
+        vm.enter_image_scope();
+        vm.enter_image_scope();
+        vm.leave_image_scope();
+        vm.leave_image_scope();
+
+        vm.protect_callers();
+        let mut roots = Vec::new();
+        vm.roots(&mut roots);
+        assert!(roots.contains(&host));
+        vm.leave_image_scope();
+        vm.end_turn_gc();
+        assert!(vm.cell(host).is_none());
+    }
 
     #[test]
     fn nested_snapshots_distinguish_reused_slots_and_release_only_their_own_roots() {
