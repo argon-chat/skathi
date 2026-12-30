@@ -230,6 +230,23 @@ pub(super) fn frame_maps<'a>(image: &Image<'a>, pc: usize) -> Option<&'a [u8]> {
     read(image, pc)?.maps
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn unwind_frame(image: &Image<'_>, pc: usize) -> Option<(Option<usize>, usize)> {
+    let f = read(image, pc)?;
+    let spilled = if f.flags & SPILLS_ARGUMENTS != 0 {
+        SPILLED_ARGUMENT_BYTES
+    } else {
+        0
+    };
+    if !f.in_frame {
+        return Some((Some(0), spilled));
+    }
+    Some((
+        f.frame.frameless.then_some(f.frame.bytes + 8),
+        f.frame.above + spilled,
+    ))
+}
+
 struct Head {
     sites: usize,
     inline: bool,

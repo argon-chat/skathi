@@ -65,10 +65,60 @@ fn inner(kind: &str) -> usize {
         "overflow" => return deeper(black_box(1)),
         #[cfg(all(target_arch = "x86_64", not(target_os = "macos")))]
         "generated" => return through_generated_code(write_to_nowhere),
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        "native" => return through_native_images(),
         #[cfg(all(windows, target_arch = "x86_64"))]
         "handled" => return through_generated_code(read_from_nowhere),
         _ => panic!("no case {kind}"),
     }
+    black_box(1)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[inline(never)]
+fn through_native_images() -> usize {
+    // push rbp; mov rbp, rsp; call +7; leave; ret
+    // The second image has no frame pointer: sub rsp, 8; ud2.
+    let code: [u8; 22] = [
+        0x55, 0x48, 0x89, 0xe5, 0xe8, 7, 0, 0, 0, 0xc9, 0xc3, 0, 0, 0, 0, 0, 0x48, 0x83, 0xec, 8,
+        0x0f, 0x0b,
+    ];
+    // SAFETY: this process owns the page and retains it until the fault terminates it.
+    let images = unsafe {
+        let memory = libc::mmap(
+            std::ptr::null_mut(),
+            4096,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        assert_ne!(memory, libc::MAP_FAILED);
+        memory.cast::<[u8; 22]>().write(code);
+        assert_eq!(
+            libc::mprotect(memory, 4096, libc::PROT_READ | libc::PROT_EXEC),
+            0
+        );
+        std::slice::from_raw_parts(memory.cast::<u8>(), code.len())
+    };
+    sk_crash::set_native_images(vec![
+        sk_crash::NativeImage::new(
+            &images[16..],
+            "sk/scripts/0001.image",
+            Some([0xab; 16]),
+            |_| (Some(8), 0),
+        ),
+        sk_crash::NativeImage::new(
+            &images[..11],
+            "sum.worker.image.so",
+            Some(*b"0123456789abcdef"),
+            |_| (None, 0),
+        ),
+    ]);
+    assert!(sk_crash::locate(images.as_ptr().addr() + 11).is_none());
+    FORBIDDEN.store(true, Ordering::Relaxed);
+    // SAFETY: the two functions above use the x64 calling convention and end in a trap.
+    unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(images.as_ptr())() };
     black_box(1)
 }
 
@@ -217,7 +267,7 @@ fn child(kind: &str, dir: PathBuf) {
         "prepare" => {}
         "prepare panics" => drop(black_box(outer("null"))),
         _ => {
-            FORBIDDEN.store(hook_was_strict, Ordering::Relaxed);
+            FORBIDDEN.store(hook_was_strict && kind != "native", Ordering::Relaxed);
             black_box(outer(kind));
         }
     }
@@ -377,6 +427,8 @@ fn main() {
         ("overflow", "Fault: ", &[]),
         #[cfg(all(target_arch = "x86_64", not(target_os = "macos")))]
         ("generated", "Fault: ", &["inner", "middle", "outer"]),
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        ("native", "Fault: ", &["inner", "middle", "outer"]),
     ];
     for &(kind, cause, functions) in cases {
         let dir = root.join("a").join(kind);
@@ -392,6 +444,19 @@ fn main() {
             }
             assert!(outcome.took < Duration::from_secs(4), "{:?}", outcome.took);
             check_stack(kind, &outcome, functions);
+            if kind == "native" {
+                let mut stack = section(report, "Native stack:");
+                assert_eq!(stack.next(), Some("  0 sk/scripts/0001.image+0x4"));
+                assert_eq!(stack.next(), Some("  1 sum.worker.image.so+0x9"));
+                assert!(
+                    report.contains("sk/scripts/0001.image ABABABABABABABABABABABABABABABAB0"),
+                    "{report}"
+                );
+                assert!(
+                    report.contains("sum.worker.image.so 303132333435363738396162636465660"),
+                    "{report}"
+                );
+            }
             match kind {
                 "panic" => {
                     assert_eq!(outcome.code, Some(0));

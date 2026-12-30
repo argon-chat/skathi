@@ -1,7 +1,7 @@
-//! `.eh_frame` where a function has a record; the frame pointer through JIT code, which has none and
-//! keeps one.
+//! Unwind with ELF's `.eh_frame`, Mini's frame tables or the frame pointer kept by JIT code.
 
 use std::ffi::{c_int, c_void};
+use std::sync::OnceLock;
 
 use gimli::{
     BaseAddresses, CfaRule, EhFrame, EhFrameHdr, NativeEndian, Register, RegisterRule,
@@ -30,7 +30,56 @@ struct Loaded {
     build_id: Option<[u8; 16]>,
 }
 
-fn find(pc: usize) -> Option<Loaded> {
+// The loader's program headers omit both appended images and passive script libraries.
+static IMAGES: OnceLock<Box<[NativeImage]>> = OnceLock::new();
+
+pub struct NativeImage {
+    module: Module,
+    len: usize,
+    frame: Box<dyn Fn(usize) -> (Option<usize>, usize) + Send + Sync>,
+}
+
+impl NativeImage {
+    /// `frame` gives the return address slot's SP offset (None for FP) and bytes above it.
+    /// It must run without locks or allocation on the crash reporter.
+    pub fn new(
+        bytes: &'static [u8],
+        name: &str,
+        identity: Option<[u8; 16]>,
+        frame: impl Fn(usize) -> (Option<usize>, usize) + Send + Sync + 'static,
+    ) -> Self {
+        let mut module = Module::new(bytes.as_ptr().addr());
+        for ch in name.chars() {
+            module.push_name(ch);
+        }
+        if let Some(id) = identity {
+            module.set_uuid(id, 0);
+        }
+        Self {
+            module,
+            len: bytes.len(),
+            frame: Box::new(frame),
+        }
+    }
+}
+
+pub fn set_native_images(mut images: Vec<NativeImage>) {
+    images.sort_unstable_by_key(|image| image.module.base);
+    let _ = IMAGES.set(images.into_boxed_slice());
+}
+
+enum Mapping {
+    Native(&'static NativeImage),
+    Elf(Loaded),
+}
+
+fn find(pc: usize) -> Option<Mapping> {
+    if let Some(images) = IMAGES.get()
+        && let Some(image) = images[..images.partition_point(|i| i.module.base <= pc)].last()
+        && pc - image.module.base < image.len
+    {
+        return Some(Mapping::Native(image));
+    }
     struct Search {
         pc: usize,
         found: Option<Loaded>,
@@ -77,7 +126,7 @@ fn find(pc: usize) -> Option<Loaded> {
     let mut search = Search { pc, found: None };
     // SAFETY: `visit` has the callback's signature and gets the pointer passed here.
     unsafe { libc::dl_iterate_phdr(Some(visit), (&raw mut search).cast()) };
-    search.found
+    search.found.map(Mapping::Elf)
 }
 
 /// The first 16 bytes of the build id note.
@@ -106,16 +155,10 @@ unsafe fn gnu_build_id(mut at: usize, size: usize) -> Option<[u8; 16]> {
 }
 
 pub fn module_at(pc: usize) -> Option<Module> {
-    if let Some(image) = crate::NATIVE_IMAGE.get()
-        && pc.wrapping_sub(image.as_ptr().addr()) < image.len()
-    {
-        let mut module = Module::new(image.as_ptr().addr());
-        for ch in "app.image".chars() {
-            module.push_name(ch);
-        }
-        return Some(module);
-    }
-    let loaded = find(pc)?;
+    let loaded = match find(pc)? {
+        Mapping::Native(image) => return Some(image.module),
+        Mapping::Elf(loaded) => loaded,
+    };
     let mut module = Module::new(loaded.base);
     // SAFETY: the loader's names and this process's own link are NUL-terminated.
     unsafe {
@@ -163,8 +206,13 @@ enum Step {
 }
 
 fn step(r: &mut [usize; reg::COUNT], inside: usize) -> Step {
-    let Some(loaded) = find(inside) else {
-        return Step::NoRecord;
+    let loaded = match find(inside) {
+        Some(Mapping::Native(image)) => {
+            let (offset, above) = (image.frame)(inside + 1);
+            return frame_step(r, offset, above);
+        }
+        Some(Mapping::Elf(loaded)) => loaded,
+        None => return Step::NoRecord,
     };
     let Some((index_at, index_size)) = loaded.index else {
         return Step::NoRecord;
@@ -237,6 +285,29 @@ fn step(r: &mut [usize; reg::COUNT], inside: usize) -> Step {
     Step::Caller
 }
 
+fn frame_step(r: &mut [usize; reg::COUNT], offset: Option<usize>, above: usize) -> Step {
+    let (slot, fp) = if let Some(offset) = offset {
+        (r[reg::STACK].checked_add(offset), r[reg::FRAME])
+    } else {
+        let frame = r[reg::FRAME];
+        let Some(next) = word(frame) else {
+            return Step::End;
+        };
+        (frame.checked_add(8), next)
+    };
+    let Some(slot) = slot else { return Step::End };
+    let Some(ret) = word(slot) else {
+        return Step::End;
+    };
+    let Some(sp) = slot.checked_add(8).and_then(|sp| sp.checked_add(above)) else {
+        return Step::End;
+    };
+    r[reg::PC] = plain(ret);
+    r[reg::STACK] = sp;
+    r[reg::FRAME] = fp;
+    Step::Caller
+}
+
 /// A return address without its authentication code.
 fn plain(p: usize) -> usize {
     if cfg!(target_arch = "aarch64") {
@@ -260,13 +331,9 @@ pub fn walk(registers: &Registers, limit: usize, emit: &mut dyn FnMut(usize, boo
             Step::End => return,
             Step::Caller => {}
             Step::NoRecord => {
-                let frame = r[reg::FRAME];
-                let (Some(next), Some(ret)) = (word(frame), word(frame.wrapping_add(8))) else {
+                if let Step::End = frame_step(&mut r, None, 0) {
                     return;
-                };
-                r[reg::PC] = plain(ret);
-                r[reg::STACK] = frame + 16;
-                r[reg::FRAME] = next;
+                }
             }
         }
         // Only the first frame of a call that made none can leave the stack where it was.

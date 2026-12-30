@@ -7,7 +7,7 @@ use super::layout::Layout;
 use super::{Image, RuntimeTable, Value, ENTRY_COUNT};
 use crate::Vm;
 use redjs::webapi::util::UNDEF;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
 use std::arch::asm;
 #[cfg(target_arch = "aarch64")]
 mod arm64;
@@ -90,22 +90,10 @@ pub fn value_entries<'a>(image: &Image<'a>) -> impl Iterator<Item = ValueEntry> 
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe fn invoke(
-    pc: *mut u8,
-    instance: *mut u64,
-    callee: u64,
-    receiver: u64,
-    argc: usize,
-    values: &[u64; 16],
-) -> u64 {
-    let result;
-    // SAFETY: the caller has checked this entry's requirements. AOTConvention.h
-    // pins the entry, instance and cage in r12–r14. Use SysV clobbers even on Win64.
-    unsafe {
-        asm!(
-            "push rbx",
-            "push rbp",
-            "push r15",
+macro_rules! call_image {
+    ($asm:ident, [$($before:expr),* $(,)?], $($after:tt)*) => {
+        $asm!(
+            $($before,)*
             "lea r11, [rip + 2f]",
             "push r11",
             "mov r11, [r13]",
@@ -128,6 +116,87 @@ unsafe fn invoke(
             "mov rsp, [r11 + {saved}]",
             "add rsp, 8",
             "2:",
+            $($after)*
+        )
+    }
+}
+
+// Inline assembly's stack changes are invisible to the host's DWARF unwinder.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[unsafe(naked)]
+unsafe extern "C" fn invoke_linux(
+    pc: *mut u8,
+    instance: *mut u64,
+    callee: u64,
+    receiver: u64,
+    argc: usize,
+    values: &[u64; 16],
+    cage: u64,
+) -> u64 {
+    use std::arch::naked_asm;
+    call_image!(
+        naked_asm,
+        [
+            ".cfi_startproc",
+            "push rbp", ".cfi_def_cfa_offset 16", ".cfi_offset rbp, -16",
+            "mov rbp, rsp", ".cfi_def_cfa_register rbp",
+            "push rbx", ".cfi_offset rbx, -24",
+            "push r12", ".cfi_offset r12, -32",
+            "push r13", ".cfi_offset r13, -40",
+            "push r14", ".cfi_offset r14, -48",
+            "push r15", ".cfi_offset r15, -56",
+            "mov r12, rdi",
+            "mov r13, rsi",
+            "mov r14, [rbp + 16]",
+            "mov r10, r8",
+            "mov r8, rdx",
+            "mov rax, rcx",
+            "mov rdi, [r9]",
+            "mov rsi, [r9 + 8]",
+            "mov rdx, [r9 + 16]",
+            "mov rcx, [r9 + 24]",
+        ],
+        "pop r15", ".cfi_restore r15",
+        "pop r14", ".cfi_restore r14",
+        "pop r13", ".cfi_restore r13",
+        "pop r12", ".cfi_restore r12",
+        "pop rbx", ".cfi_restore rbx",
+        "pop rbp", ".cfi_def_cfa rsp, 8", ".cfi_restore rbp",
+        "ret",
+        ".cfi_endproc",
+        saved = const std::mem::offset_of!(RuntimeTable, return_stack),
+    )
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn invoke(
+    pc: *mut u8,
+    instance: *mut u64,
+    callee: u64,
+    receiver: u64,
+    argc: usize,
+    values: &[u64; 16],
+) -> u64 {
+    // SAFETY: the caller has checked this entry's requirements. AOTConvention.h
+    // pins the entry, instance and cage in r12–r14. Use SysV clobbers even on Win64.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        invoke_linux(
+            pc,
+            instance,
+            callee,
+            receiver,
+            argc,
+            values,
+            super::cage::base(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        let result;
+        call_image!(
+            asm,
+            ["push rbx", "push rbp", "push r15"],
             "pop r15",
             "pop rbp",
             "pop rbx",
@@ -145,8 +214,8 @@ unsafe fn invoke(
             in("rcx") values[3],
             clobber_abi("sysv64"),
         );
+        result
     }
-    result
 }
 
 /// One mapped image with its own module state, global object and heap.

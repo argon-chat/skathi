@@ -25,6 +25,8 @@ mod binary {
 }
 
 pub use binary::{module_at, walk};
+#[cfg(target_os = "linux")]
+pub use binary::{set_native_images, NativeImage};
 
 #[cfg(target_os = "linux")]
 #[path = "core_dump.rs"]

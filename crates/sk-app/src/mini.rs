@@ -130,11 +130,16 @@ pub(super) fn run() -> Result<(), String> {
         let bytes = container::application(&dir)?;
         let (image, plan) = check_image(bytes, text)?;
         #[cfg(target_os = "linux")]
-        {
+        let mut images = {
             // SAFETY: the checked image occupies dedicated pages of the retained ELF mapping.
             unsafe { image.enable_execution()? };
-            sk_crash::set_native_image(bytes);
-        }
+            vec![sk_crash::NativeImage::new(
+                bytes,
+                "app.image",
+                None,
+                move |pc| image.unwind_frame(pc),
+            )]
+        };
         if let Some(expected) = &plan.kernel_sha256 {
             kernels::prepare(expected, bytes)?;
         }
@@ -143,8 +148,15 @@ pub(super) fn run() -> Result<(), String> {
             .set(plan.source)
             .map_err(|_| "The app image is already loaded.")?;
         if let Some(text) = loaded.payload.scripts_native_manifest() {
-            scripts::prepare(text, &dir)?;
+            scripts::prepare(
+                text,
+                &dir,
+                #[cfg(target_os = "linux")]
+                &mut images,
+            )?;
         }
+        #[cfg(target_os = "linux")]
+        sk_crash::set_native_images(images);
         let instance = Instance::new(&image)?;
         return APP.with(|app| {
             let slot = app.get_or_init(|| {

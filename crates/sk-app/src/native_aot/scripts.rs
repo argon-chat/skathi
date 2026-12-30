@@ -92,7 +92,7 @@ fn manifest(text: &str) -> Result<Manifest, String> {
         _ => {
             return Err(
                 "Unsupported script manifest. Rebuild with a matching Mini workload.".into(),
-            )
+            );
         }
     };
     let [frontend, engine, table_id, options] = compiler();
@@ -153,7 +153,11 @@ pub(super) fn verify(text: &str, dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(test))]
-pub(super) fn prepare(text: &str, dir: &Path) -> Result<(), String> {
+pub(super) fn prepare(
+    text: &str,
+    dir: &Path,
+    #[cfg(target_os = "linux")] images: &mut Vec<sk_crash::NativeImage>,
+) -> Result<(), String> {
     let manifest = manifest(text)?;
     let mut scripts = std::collections::HashMap::new();
     for entry in manifest.entries {
@@ -167,10 +171,21 @@ pub(super) fn prepare(text: &str, dir: &Path) -> Result<(), String> {
         };
         let _image = entry.check(bytes)?;
         #[cfg(target_os = "linux")]
-        // SAFETY: the checked script occupies dedicated pages of the retained ELF mapping.
-        unsafe {
-            _image.enable_execution()?
-        };
+        {
+            // SAFETY: the checked script occupies dedicated pages of the retained ELF mapping.
+            unsafe { _image.enable_execution()? };
+            let name = if manifest.embedded {
+                format!("sk/scripts/{}.image", entry.container)
+            } else {
+                entry.container
+            };
+            images.push(sk_crash::NativeImage::new(
+                bytes,
+                &name,
+                Some(entry.identity),
+                move |pc| _image.unwind_frame(pc),
+            ));
+        }
         let script = worker::ScriptImage {
             bytes,
             identity: entry.identity,
