@@ -413,12 +413,16 @@ fn find(c: &Calls<'_>, table: &[u64], start: usize, key: u64, h: u32) -> Option<
         return Some(i);
     }
     if index[home] & 1 != 0 {
+        // Inline deletion may leave a hole before another key in the same group.
         let mut at = home & !7;
-        while index[at] != 0 {
-            if let Some(i) = probe(at) {
+        loop {
+            if let Some(i) = (at..at + 8).find_map(probe) {
                 return Some(i);
             }
-            at = (at + 1) & (slots - 1);
+            if index[at..at + 8].contains(&0) {
+                break;
+            }
+            at = (at + 8) & (slots - 1);
         }
     }
     None
@@ -666,6 +670,25 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 #[cfg(test)]
 mod tests {
     use super::super::{tests::fixture, Value};
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn inline_deletions_leave_holes_inside_a_probe_group() {
+        super::super::tests::compare_with_jsc_options(
+            r#"
+            const m = new Map<number, number>();
+            const s = new Set<number>();
+            for (let i = 5; i < 37; i++) { m.set(i, i); s.add(i); }
+            for (let i = 5; i < 29; i++) { m.delete(i); s.delete(i); }
+            globalThis.__sk_aot_probe = JSON.stringify([
+                String(m.has(29)), String(m.delete(29)), String(m.size),
+                String(s.has(29)), String(s.delete(29)), String(s.size)
+            ]);
+            "#,
+            6,
+            &[],
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
