@@ -65,10 +65,9 @@ console.table([{ item: "mini-row", count: 7 }]);
         await app.send("dom-edit", { op: "scroll-into-view", node });
         await app.send("style-set", { node, property: "margin-left", value: "13px" });
         expect(await app.send("styles", { node, css: true })).toMatchObject({ css: { "margin-left": "13px" } });
-        expect(await app.send("mem", { gc: true, regions: true })).toMatchObject({
-          jsc: { objects: expect.any(Number) },
-          gc: { ms: expect.any(Number) },
-        });
+        const memory = await app.send("mem", { gc: true, regions: true });
+        if (miniPlatform === "linux") expect(memory).toMatchObject({ supported: false, reason: expect.any(String) });
+        else expect(memory).toMatchObject({ jsc: { objects: expect.any(Number) }, gc: { ms: expect.any(Number) } });
         expect(await app.send("permissions")).toHaveProperty("states");
         expect((await app.logs()).entries.some((line) => line.text.includes("mini-row"))).toBe(true);
         await app.press("F12");
@@ -94,7 +93,9 @@ console.table([{ item: "mini-row", count: 7 }]);
         await ui.action("panel", { panel: "Performance" });
         await ui.wait((s) => s.samples > 0);
         await ui.action("panel", { panel: "Memory" });
-        await ui.wait((s) => !!s.tools.data.mem?.process);
+        await ui.wait((s) =>
+          miniPlatform === "linux" ? s.tools.data.mem?.supported === false : !!s.tools.data.mem?.process,
+        );
         expect((await ui.action("heap", { op: "open" })).heap.unavailable).toContain("Mini AOT");
         await ui.action("panel", { panel: "Components" });
         await ui.wait((s) => s.components.framework === "vue" && s.components.names.length > 0);

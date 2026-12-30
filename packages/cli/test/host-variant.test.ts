@@ -36,7 +36,8 @@ describe("variant names", () => {
     expect(platformVariants("windows", "arm64")).toEqual(["standard", "no-devtools"]);
     expect(platformVariants("macos", "arm64")).toEqual(["standard", "no-devtools", "mini", "mini-no-devtools"]);
     expect(platformVariants("macos", "x64")).toEqual(["standard", "no-devtools"]);
-    expect(platformVariants("linux", "x64")).toEqual(["standard", "no-devtools"]);
+    expect(platformVariants("linux", "x64")).toEqual(["standard", "no-devtools", "mini", "mini-no-devtools"]);
+    expect(platformVariants("linux", "arm64")).toEqual(["standard", "no-devtools"]);
     expect(cargoFeatureArgs("mini")).toEqual(["--no-default-features", "--features", "full,mini"]);
     expect(cargoFeatureArgs("mini-no-devtools")).toEqual([
       "--no-default-features",

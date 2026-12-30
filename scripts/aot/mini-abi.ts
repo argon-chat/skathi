@@ -90,6 +90,12 @@ const throwing = new Set(
   Array.from(runtimeDeclarations.matchAll(/JSC_DECLARE_JIT_OPERATION\(operationAOT(\w+),/g), (m) => m[1]),
 );
 if (!throwing.has("Throw") || throwing.has("Catch")) throw Error("Invalid AOT exception conventions");
+const preserveMost = Array.from(
+  runtimeDeclarations.matchAll(/AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOT(\w+)\(/g),
+  (m) => m[1] ?? "",
+);
+if (!preserveMost.includes("StackStringBuilderAppendWide") || preserveMost.some((name) => !operations.includes(name)))
+  throw Error("Invalid AOT leaf calling conventions");
 const operationData = readFileSync(join(webkitDirectory(root), "include/JavaScriptCore/AOTOperationData.h"), "utf8");
 const throwKinds = /enum class ThrowKind : uint8_t \{([^}]*)\}/.exec(operationData)?.[1]?.match(/\w+/g);
 const throwSources = /enum class ThrowSiteSource : uint32_t \{([^}]*)\}/.exec(operationData)?.[1]?.match(/\w+/g);
@@ -270,6 +276,14 @@ const result = [
   emit("slot_repr", declaredEnum("SlotRepresentation"), "u8"),
   "",
   emit("op", operations, "usize"),
+  "",
+  '#[cfg(all(unix, target_arch = "x86_64"))]',
+  "#[rustfmt::skip]",
+  "pub(crate) const fn preserve_most(slot: usize) -> bool {",
+  "    matches!(slot,",
+  ...preserveMost.map((name, i) => "        " + (i ? "| " : "") + "op::" + constant(name)),
+  "    )",
+  "}",
   "",
   "#[rustfmt::skip]",
   "pub(crate) const RAW_ENTRIES: &[(usize, usize)] = &[",

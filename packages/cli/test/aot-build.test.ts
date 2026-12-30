@@ -154,12 +154,14 @@ describe("flags and config", () => {
 
   test("AOT requires a compiler on the matching architecture and OS", () => {
     expect(aotPlatformProblem("windows", { platform: "win32", arch: "x64" })).toBeNull();
+    expect(aotPlatformProblem("linux", { platform: "linux", arch: "x64" })).toBeNull();
     expect(aotPlatformProblem("macos", { platform: "darwin", arch: "arm64" })).toBeNull();
     for (const [target, here] of [
       ["macos", { platform: "darwin", arch: "x64" }],
       ["macos", { platform: "win32", arch: "x64" }],
       ["windows", { platform: "darwin", arch: "arm64" }],
       ["linux", { platform: "win32", arch: "x64" }],
+      ["linux", { platform: "linux", arch: "arm64" }],
       ["windows", { platform: "win32", arch: "arm64" }],
       ["windows", { platform: "linux", arch: "x64" }],
     ] as const)
@@ -178,7 +180,8 @@ describe("flags and config", () => {
 
   test("an unsupported AOT build fails before a host is looked for", async () => {
     const root = app({ aot: true });
-    const error = await buildApp({ target: root, platform: "linux", log: () => {} }).catch((e: unknown) => e);
+    const platform = currentPlatform() === "linux" ? "windows" : "linux";
+    const error = await buildApp({ target: root, platform, log: () => {} }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ConfigError);
     const payloadOnly = await buildApp({ target: root, payloadOnly: true, log: () => {} }).catch((e: unknown) => e);
     expect(payloadOnly).toBeInstanceOf(ConfigError);
@@ -196,7 +199,8 @@ describe("the host decides what an image is compiled against", () => {
       expect(kernel32Target("windows", info, "x64")).toBe("AVX2");
     }
     expect(kernelFormat({ ...avx2, kernel32Format: 6 })).toBe(1);
-    expect(kernel32Target("linux", avx2, "x64")).toBeUndefined();
+    expect(kernel32Target("linux", avx2, "x64")).toBe("AVX2");
+    expect(kernel32Target("linux", avx2, "arm64")).toBeUndefined();
     expect(kernel32Target("windows", avx2, "arm64")).toBeUndefined();
     expect(kernel32Target("macos", avx2, "arm64")).toBeUndefined();
     const neon = host({ kernel32Format: 5, kernelF32Neon: 1 }).info;
@@ -520,6 +524,8 @@ describe("worker and worklet images", () => {
       "primes.worker.image.dylib",
     );
     expect(scriptContainerName("worklet", key, "macos")).toBe("w.worklet.image.dylib");
+    expect(scriptContainerName("worker", key, "linux")).toBe("w.worker.image.so");
+    expect(scriptContainerName("worklet", key, "linux")).toBe("w.worklet.image.so");
     expect(manifest).toEqual({
       schema: "skathi.native-aot.scripts",
       version: 1,

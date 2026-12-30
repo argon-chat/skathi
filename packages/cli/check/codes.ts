@@ -239,7 +239,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "Mini AOT requires bundled workers and worklets",
     explanation:
-      "Each bundled worker or audio worklet runs from its own image DLL. Mini cannot load a script from source at run time.",
+      "Each bundled worker or audio worklet runs from its own native image. Mini cannot load a script from source at run time.",
     example: 'const context = new AudioContext();\nawait context.audioWorklet.addModule("/crush.worklet.js");',
     fix: 'Name the script where the build can see it: `new URL("./crush.worklet.ts", import.meta.url)`, or a `?worklet` (`?worker`) import. A processor written in Rust and created with `loadNativeAudioWorklet` runs in the audio callback.',
   },

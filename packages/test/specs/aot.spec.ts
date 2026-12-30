@@ -12,6 +12,7 @@ const T = 60_000;
 const BUILD_T = 20 * 60_000;
 const info = miniHost ? hostInfo(miniHost) : undefined;
 const mac = miniPlatform === "macos";
+const linux = miniPlatform === "linux";
 const appImage = (exe: string) => (mac ? join(dirname(exe), "..", "Frameworks", "app.image.dylib") : null);
 const kernelIsa = mac ? "NEON" : "AVX2";
 const emitsKernels = (mac ? info?.kernelF32Neon : info?.kernelF32Avx2) === 1;
@@ -95,12 +96,28 @@ describe.skipIf(!miniHost)("Mini AOT", () => {
         const deps = Bun.spawnSync(["otool", "-L", exe, built.native!.container!]);
         bunExpect(deps.exitCode, deps.stderr.toString()).toBe(0);
         bunExpect(deps.stdout.toString()).not.toContain("JavaScriptCore");
+      } else if (linux) {
+        bunExpect(manifest).toMatchObject({ place: "executable", image: "", target: "x86_64-linux" });
+        bunExpect(existsSync(join(dirname(exe), "app.image.so"))).toBe(false);
       } else {
         bunExpect(existsSync(join(dirname(exe), "app.image.dll"))).toBe(false);
       }
       const { payload } = loadPayload(exe);
       bunExpect(payload.find(KIND.SCRIPT, NAMES.SCRIPT)).toBeFalsy();
       bunExpect(payload.find(KIND.NATIVE_MANIFEST, NAMES.NATIVE_MANIFEST)).toBeTruthy();
+      if (linux) {
+        const entry = payload.find(KIND.NATIVE_IMAGE, NAMES.NATIVE_IMAGE)!;
+        const offset = built.elf!.payloadOffset + entry.start;
+        bunExpect(offset % 4096).toBe(0);
+        bunExpect(manifest.imageBytes).toBe(entry.len);
+        const { patchFile } = await import("../../cli/cli/pe");
+        const copy = join(dirname(exe), "damaged");
+        copyFileSync(exe, copy);
+        patchFile(copy, offset, Uint8Array.of(0));
+        const damaged = Bun.spawnSync([copy], { timeout: T });
+        bunExpect(damaged.exitCode).not.toBe(0);
+        bunExpect(damaged.stderr.toString()).toContain("imageSha256");
+      }
       const app = Bun.spawnSync([exe], {
         timeout: T,
         windowsHide: true,
@@ -110,9 +127,9 @@ describe.skipIf(!miniHost)("Mini AOT", () => {
       bunExpect(app.exitCode, output).toBe(0);
       bunExpect(output).toContain("runtime true function");
       const symbols = JSON.parse(readFileSync(built.symbols, "utf8")) as SymbolsManifest;
-      if (mac) {
+      if (mac || linux) {
         bunExpect(symbols.image).toMatchObject({
-          module: "app.image.dylib",
+          module: mac ? "app.image.dylib" : "app.image",
           lineOffset: manifest.sourceLineOffset,
         });
         const table = readFileSync(join(dirname(built.symbols), symbols.image!.path), "utf8");
@@ -489,10 +506,12 @@ describe.skipIf(!miniHost)("Mini AOT", () => {
         signBundle("codesign", app, AD_HOC, null);
       } else {
         const { readPe, patchFile } = await import("../../cli/cli/pe");
-        const section = readPe(exe).sections.find((s) => s.name === ".skf32")!;
-        copy = join(dirname(exe), "damaged.exe");
+        const offset = linux
+          ? built.elf!.payloadOffset + loadPayload(exe).payload.find(KIND.NATIVE_IMAGE, "sk/kernels.image")!.start
+          : readPe(exe).sections.find((s) => s.name === ".skf32")!.raw;
+        copy = join(dirname(exe), linux ? "damaged" : "damaged.exe");
         copyFileSync(exe, copy);
-        patchFile(copy, section.raw, Uint8Array.of(0));
+        patchFile(copy, offset, Uint8Array.of(0));
       }
       const damaged = await runKernels(copy);
       bunExpect(damaged.status).not.toBe(0);

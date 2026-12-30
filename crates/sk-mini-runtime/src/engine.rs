@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 mod gc;
-#[cfg_attr(target_os = "macos", path = "engine/image_macos.rs")]
+#[cfg_attr(unix, path = "engine/image_unix.rs")]
 mod image;
 mod ops;
 use gc::{ActiveFrame, Collector};
@@ -107,7 +107,33 @@ pub(crate) fn stack_limits() -> (usize, usize) {
             (high - libc::pthread_get_stacksize_np(thread), high)
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        thread_local! {
+            static LIMITS: (usize, usize) = linux_stack_limits();
+        }
+        LIMITS.with(|limits| *limits)
+    }
 }
+
+#[cfg(target_os = "linux")]
+fn linux_stack_limits() -> (usize, usize) {
+    let mut attr = std::mem::MaybeUninit::uninit();
+    let (mut base, mut len) = (std::ptr::null_mut(), 0);
+    // SAFETY: query this thread's live stack and destroy only initialized attributes.
+    unsafe {
+        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
+            return (0, 0);
+        }
+        let result = libc::pthread_attr_getstack(attr.as_ptr(), &mut base, &mut len);
+        libc::pthread_attr_destroy(attr.as_mut_ptr());
+        if result != 0 {
+            return (0, 0);
+        }
+    }
+    (base.addr(), base.addr() + len)
+}
+
 #[derive(Default)]
 struct Object {
     frozen: bool,

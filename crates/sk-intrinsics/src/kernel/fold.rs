@@ -48,7 +48,7 @@ pub(super) enum Accumulator {
 
 impl Accumulator {
     #[cfg(any(
-        all(windows, target_arch = "x86_64"),
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
     pub(super) fn data(&mut self) -> *mut u8 {
@@ -185,7 +185,7 @@ impl Kernel {
         let mask = self.bind(&mut args, &scalars);
         let mut lanes = fold.accumulator();
         #[cfg(any(
-            all(windows, target_arch = "x86_64"),
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
         ))]
         if let Some(entry) = self.entries[usize::from(mask >> 1)] {

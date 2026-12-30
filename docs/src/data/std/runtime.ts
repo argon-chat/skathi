@@ -95,7 +95,8 @@ console.info(Runtime.isAot() ? "Running from the native image" : "Running the bu
       "`true` when the payload is inside the executable and there are no asset packs, no `icu.skpk` and no native image file to load.",
     notes: [
       "A macOS `.app` bundle counts as one file, including the signed Mini image libraries in `Contents/Frameworks`.",
-      "It is `false` under `sk dev`, for a payload read from a file, or when Mini needs worker or worklet image DLLs beside the executable.",
+      'On Windows and Linux, [Mini AOT](/guides/aot/#what-you-ship) embeds workers and audio worklets in the published executable with `"publishSingleFile": true`. If they ship as separate libraries, this method returns `false`.',
+      "It returns `false` under `sk dev` or for a payload read from a file.",
     ],
     examples: [
       {

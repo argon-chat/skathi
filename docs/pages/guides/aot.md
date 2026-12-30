@@ -1,20 +1,20 @@
 ---
 title: Ahead-of-time compilation
 label: AOT compilation
-description: Compile a desktop app for Windows x64 or macOS arm64 with Mini. Learn what to ship, how to check compatibility and how to debug an AOT build without JavaScriptCore.
+description: Compile a desktop app for Windows x64, Linux x64 or macOS arm64 with Mini. Learn what to ship, how to check compatibility and how to debug an AOT build without JavaScriptCore.
 section: Guides
 group: Performance
 order: 10
 status: experimental
 ---
 
-`sk publish --aot` compiles a desktop app to machine code for **Windows x64 or macOS arm64**. Every AOT build runs on Mini, a Rust runtime that provides the JavaScript built-ins and garbage collector. The app ships without JavaScriptCore, a JIT or a JavaScript interpreter.
+`sk publish --aot` compiles a desktop app to machine code for **Windows x64, Linux x64 or macOS arm64**. Every AOT build runs on Mini, a Rust runtime that provides the JavaScript built-ins and garbage collector. The app ships without JavaScriptCore, a JIT or a JavaScript interpreter.
 
 Mini is experimental. Run the packaged app through the interactions your users rely on, including worker and worklet startup. A successful build verifies the image and its interface with the host. It cannot verify every JavaScript operation the app will use.
 
 ## Turn it on
 
-Build on the same operating system and CPU architecture as the target. On Apple silicon, use native arm64 Bun and [set up the local toolchain](#building-on-apple-silicon) first. Then run these commands in the app directory.
+Build on the same operating system and CPU architecture as the target. Set up the local toolchain first on [Linux x64](#building-on-linux-x64) or [Apple silicon](#building-on-apple-silicon). Then run these commands in the app directory.
 
 ```sh
 bunx sk check
@@ -35,18 +35,18 @@ To enable AOT for every build, set [`aot`](/sk-config/#aot) in the app configura
 }
 ```
 
-`--no-aot` overrides the setting for one build. Use it for Linux, Intel Macs and cross-platform builds.
+`--no-aot` overrides the setting for one build. Use it for Linux arm64, Intel Macs and cross-platform builds.
 
 ## Mini AOT without JavaScriptCore
 
-|                                          | JavaScriptCore (default)                     | Mini (`--aot`)                                  |
-| ---------------------------------------- | -------------------------------------------- | ----------------------------------------------- |
-| Platforms                                | Windows, macOS, Linux                        | Windows x64 and macOS arm64, native builds only |
-| At startup                               | Loads JavaScript or cached bytecode          | Verifies and runs the native image              |
-| Code shipped for the app                 | `app.prod.js`                                | Machine code in the EXE or a signed dylib       |
-| Workers and audio worklets               | Can load bundled JavaScript                  | One native library per bundled script           |
-| `eval`, `new Function` and WebAssembly   | Available                                    | Unavailable                                     |
-| JavaScript breakpoints and console input | Available with the appropriate devtools host | Use `sk dev` or a separate JavaScriptCore build |
+|                                          | JavaScriptCore (default)                     | Mini (`--aot`)                                             |
+| ---------------------------------------- | -------------------------------------------- | ---------------------------------------------------------- |
+| Platforms                                | Windows, macOS, Linux                        | Windows x64, Linux x64 and macOS arm64, native builds only |
+| At startup                               | Loads JavaScript or cached bytecode          | Verifies and runs the native image                         |
+| Code shipped for the app                 | `app.prod.js`                                | Machine code in the executable or a signed dylib           |
+| Workers and audio worklets               | Can load bundled JavaScript                  | One native image per bundled script                        |
+| `eval`, `new Function` and WebAssembly   | Available                                    | Unavailable                                                |
+| JavaScript breakpoints and console input | Available with the appropriate devtools host | Use `sk dev` or a separate JavaScriptCore build            |
 
 Use a JavaScriptCore build if you need [isolates](/guides/isolates/), [a payload for your own host](/embedding/shipping/#aot-for-your-own-executable), [feature trimming](/guides/best-practices/#leave-out-features-the-app-does-not-use) or the IoT edition. Mini requires a standalone executable. The CLI rejects `--payload-only` and skips trimming when you request `--trim`.
 
@@ -55,7 +55,7 @@ Use a JavaScriptCore build if you need [isolates](/guides/isolates/), [a payload
 - The older `--mini` flag is an alias for `--aot`. Remove `publishJit` from `sk.config.json`. The CLI warns and ignores that setting.
 - Remove any overrides that point to a JavaScriptCore AOT workload. Let `sk` choose a matching Mini workload and compiler.
 - Remove `SK_APP_ENGINE=jit` and `SK_AOT_MEMORY_PROFILE` from launch scripts. Mini has its own allocator and cannot switch to JavaScriptCore. Build a second executable with `--no-aot` to compare runtimes.
-- On Apple silicon, rebuild all images with the matching Mini compiler. For Linux, Intel Macs or an embedded host, use `--no-aot`. An unsupported AOT target stops the build.
+- On Apple silicon, rebuild all images with the matching Mini compiler. For Linux arm64, Intel Macs or an embedded host, use `--no-aot`. An unsupported AOT target stops the build.
 
 ## How it works
 
@@ -68,7 +68,7 @@ Use a JavaScriptCore build if you need [isolates](/guides/isolates/), [a payload
 
 3. **Compile the image.** `sk-aot` compiles the startup scripts and the app together. Bun's frontend produces an intermediate representation. The compiler uses a pinned JavaScriptCore backend to generate machine code on the build machine.
 
-4. **Package the app.** The Mini workload checks the image against its runtime interface and manifest. Skathi places the main image in the Windows executable or a signed library inside the macOS app bundle. Each worker and worklet gets its own library.
+4. **Package the app.** The Mini workload checks the image against its runtime interface and manifest. On Windows and Linux, Mini embeds the main image in the executable and writes each worker and worklet to a separate library by default. [Single-file releases](#what-you-ship) embed those images too. macOS stores each image in a signed library inside the app bundle.
 
 <p class="pipeline-phase" data-tone="run">Each time the user starts the app</p>
 
@@ -83,6 +83,24 @@ Use a JavaScriptCore build if you need [isolates](/guides/isolates/), [a payload
 By default `sk` looks for a matching compiler in the source checkout and the local cache. If a matching release provides `sk-aot`, the CLI can download it and verify it against the release manifest. `sk prune` removes compilers for other versions.
 
 For a local toolchain, pass `--workload <exe>` to select a bare Mini workload and `--aot-compiler <exe>` to select the matching compiler. The corresponding environment variables are `SK_MINI_HOST` and `SK_AOT_COMPILER`. Set `SK_HOST_OFFLINE=1` to prevent downloads.
+
+### Building on Linux x64
+
+The Linux port currently requires a local compiler and Mini workload. Use a glibc system with an x86-64-v3 CPU, Bun 1.5 or later, Rust through rustup and the usual Linux host build dependencies. Install Clang 20, `pkg-config` and the development files for ICU 69 or later (`libicu-dev` on Ubuntu). From the root of a Skathi checkout, run
+
+```sh
+git submodule update --init
+bun install --frozen-lockfile
+export CC=clang-20 CXX=clang++-20
+bash vendor/redjs/setup.sh --platform linux-amd64
+bun tools/sk-aot/setup.ts
+(cd tools/sk-aot && cargo build --release --locked --target x86_64-unknown-linux-gnu)
+bun packages/cli/cli/sk.ts workload build mini mini-no-devtools
+bun packages/cli/cli/sk.ts workload info --variant mini
+bun packages/cli/cli/sk.ts run apps/hello --aot
+```
+
+Check for `x86_64-linux`, `references=narrow` and `no-jsc` in the host report. The CLI finds the compiler in the checkout. To use it from another project, set `SK_AOT_COMPILER` to the absolute path of `tools/sk-aot/target/x86_64-unknown-linux-gnu/release/sk-aot`.
 
 ### Building on Apple silicon
 
@@ -128,15 +146,18 @@ The intermediate files stay in `dist/<debug|release>/.sk/aot/`. Keep them for tr
 
 ### What you ship
 
-**Windows x64.** Ship the executable from `dist/release` and any generated script DLLs beside it. Keep all files from the same build.
+**Windows x64 and Linux x64.** Set [`"publishSingleFile": true`](/sk-config/#publishSingleFile) in `sk.config.json` and run `sk publish --aot` to embed every [worker](/guides/workers/#in-an-aot-build) and [audio worklet](/guides/audio-worklets/#how-it-runs) in the executable. Ship the executable from `dist/release`. Mini always embeds the main image, manifest, generated SIMD code and assets.
 
-| File                  | Contents                                                                        |
-| --------------------- | ------------------------------------------------------------------------------- |
-| `<name>.exe`          | Mini, the main image, manifest, assets and required ICU data                    |
-| `*.worker.image.dll`  | One image for each bundled [worker](/guides/workers/#in-an-aot-build)           |
-| `*.worklet.image.dll` | One image for each bundled [audio worklet](/guides/audio-worklets/#how-it-runs) |
+By default, each bundled worker or worklet has its own library. Ship these files beside the executable and keep them from the same build.
 
-On Windows, Mini always embeds the main image and packs, regardless of [`publishSingleFile`](/sk-config/#publishSingleFile). An app without workers or worklets needs only the executable.
+| Platform    | Executable   | Workers              | Audio worklets        |
+| ----------- | ------------ | -------------------- | --------------------- |
+| Windows x64 | `<name>.exe` | `*.worker.image.dll` | `*.worklet.image.dll` |
+| Linux x64   | `<name>`     | `*.worker.image.so`  | `*.worklet.image.so`  |
+
+On Windows, Mini embeds any required ICU data. Each embedded worker or worklet uses up to three PE sections. If the executable runs out of section headers, combine modules or turn off `publishSingleFile`.
+
+On Linux, Mini uses the system ICU, so `"intl": "invariant"` has no effect. The target needs the ICU major version used to build the host. Check the linked libraries with `ldd` on your own build before distributing it.
 
 **macOS arm64.** Ship the entire signed `.app` from `dist/release`. Leave `publishSingleFile` unset. Skathi signs the native libraries before signing the bundle. Keep the files together and do not replace them after signing.
 
@@ -150,7 +171,7 @@ The default ad hoc signature supports local testing. For a hardened release, set
 | `Contents/Frameworks/*.worker.image.dylib`  | One signed library per bundled worker         |
 | `Contents/Frameworks/*.worklet.image.dylib` | One signed library per bundled audio worklet  |
 
-Both platforms omit `app.prod.js` from the shipped payload. Keep the [symbols](/guides/crash-reports/) for each release so you can read crash reports from that build.
+All three platforms omit `app.prod.js` from the shipped payload. Keep the [symbols](/guides/crash-reports/) for each release so you can read crash reports from that build.
 
 ## Before the first AOT build: sk check
 
@@ -238,7 +259,7 @@ For a workload that accepts compiled kernels, Bun and Vite turn a direct `Simd.k
 
 The workload has 30 seconds to compile the kernel plans. Each output stream is limited to 32 MiB. If the build hits either limit, reduce the number of distinct kernels. For an output limit, also check whether the workload writes excessive diagnostics.
 
-When the host has no built-in loop for an inline expression, `sk build --aot` can generate one. Each AVX2 vector on Windows x64 holds eight 32-bit elements or four doubles. Each NEON vector on macOS arm64 holds four 32-bit elements or two doubles. The following kernels read pairs of values and write one result per pair.
+When the host has no built-in loop for an inline expression, `sk build --aot` can generate one. Each AVX2 vector on Windows and Linux x64 holds eight 32-bit elements or four doubles. Each NEON vector on macOS arm64 holds four 32-bit elements or two doubles. The following kernels read pairs of values and write one result per pair.
 
 ```ts
 import { Simd } from "skathi:intrinsics";
@@ -299,7 +320,7 @@ energy.run(Float64Array.of(16777217, 16777218), 16777216); // 5
 
 Generated loops keep accumulators in vector registers. The portable plan processes small blocks. Both avoid allocating an output array the size of the input. Float sums and dot products use the [same order](/std/simd-reductions/) across instruction sets for each precision. Integer products and sums wrap to signed 32 bits. A reduction counts as one of the 64 operations and must be the callback's result.
 
-The app and its workers share generated loops for identical plans. Windows stores them in the executable's `.skf32` section. On macOS they live in `__TEXT,__text` of `app.image.dylib`. Set `SK_PERF=1` to see which loops the host selected. A loop with an explicit `fma()` also needs FMA support. The calculation rounds once with `fma()` and twice with `mul().add()`.
+The app and its workers share generated loops for identical plans. Windows stores them in the executable's `.skf32` section. Linux stores them in `sk/kernels.image` in the ELF payload. On macOS they live in `__TEXT,__text` of `app.image.dylib`. Set `SK_PERF=1` to see which loops the host selected. A loop with an explicit `fma()` also needs FMA support. The calculation rounds once with `fma()` and twice with `mul().add()`.
 
 In development, under the JIT or when the CPU cannot run the generated loop, the host uses the portable plan with bounded scratch space. Common formulas such as vector length, `x.sum()` and `x.dot(y)` on float buffers have built-in loops. The image can still include code for scalar inputs. For example, `x.dot(y)` gets a loop for a scalar `y`.
 
@@ -340,10 +361,10 @@ When an issue appears only in an AOT build, compare `sk run --aot` with `sk run 
 
 | Problem                                  | What to do                                                                                                              |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| The target cannot run Mini               | Build natively on Windows x64 or macOS arm64, or pass `--no-aot`.                                                       |
+| The target cannot run Mini               | Build natively on Windows x64, Linux x64 or macOS arm64, or pass `--no-aot`.                                            |
 | The workload and `sk-aot` disagree       | Use a matching host, compiler and image template from the same SDK version. Check `SK_MINI_HOST` and `SK_AOT_COMPILER`. |
 | The compiler fails                       | Inspect `native-input.js` in [the build directory](#what-the-build-leaves-behind).                                      |
-| The host rejects the image               | Rebuild with the matching CLI and workload. Ship the entire macOS bundle or the Windows executable and its script DLLs. |
+| The host rejects the image               | Rebuild with the matching CLI and workload. Keep all [files from that build](#what-you-ship) together.                  |
 | The app needs dynamically generated code | Precompile the code, or build the app with `--no-aot`.                                                                  |
 
 ## Historical benchmarks

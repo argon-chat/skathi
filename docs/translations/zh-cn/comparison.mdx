@@ -9,7 +9,7 @@ section: Getting started
 import BarChart from "../../src/components/blog/BarChart.astro";
 import { measurements } from "../../src/i18n/zh-cn/charts";
 
-Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系统提供的 WebView 显示网页界面，Rust 后端在另一个进程中运行。Skathi 通过自己的渲染器绘制 Vue 或 Svelte 界面，和你的 Rust 代码共用一个进程。默认运行时是 JavaScriptCore，Windows x64 和 macOS arm64 上还可以选择无需 JavaScriptCore 的 [Mini AOT](/guides/aot/)。
+Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系统提供的 WebView 显示网页界面，Rust 后端在另一个进程中运行。Skathi 通过自己的渲染器绘制 Vue 或 Svelte 界面，和你的 Rust 代码共用一个进程。默认运行时是 JavaScriptCore，Windows x64、Linux x64 和 macOS arm64 上还可以选择无需 JavaScriptCore 的 [Mini AOT](/guides/aot/)。
 
 我们在同一台 Windows 电脑上用同一个 Vue 应用做了测试。三个框架的对比表中，每行最低的数值都用粗体标出，并列最低的也会标出。条形图中高亮显示的是 Skathi。平台支持和工具链信息来自各项目的文档，详见[参考资料](#sources)。
 
@@ -155,7 +155,7 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 |                                    | Skathi                                                                       | Electron                                                             | Tauri 2                                             |
 | ---------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
 | 界面渲染                           | Skathi 渲染器<sup>1</sup>                                                    | 每个应用自带一份 Chromium                                            | 系统 WebView<sup>2</sup>                            |
-| JavaScript 引擎                    | 默认使用 JavaScriptCore，Windows x64 和 macOS arm64 可选 Mini AOT            | 每个应用自带 V8                                                      | Windows 使用 V8，macOS 和 Linux 使用 JavaScriptCore |
+| JavaScript 引擎                    | 默认使用 JavaScriptCore，Windows x64、Linux x64 和 macOS arm64 可选 Mini AOT | 每个应用自带 V8                                                      | Windows 使用 V8，macOS 和 Linux 使用 JavaScriptCore |
 | 引擎版本由谁决定                   | ✓ 应用                                                                       | ✓ 应用，Chromium 每 8 周发布一个大版本<sup>3</sup>                   | ✗ 操作系统<sup>4</sup>                              |
 | Windows、macOS 和 Linux 上的一致性 | ✓ 渲染一致，系统服务有差异<sup>5</sup>                                       | ✓ 每个应用自带一份 Chromium 运行时                                   | ✗ 需测试三种引擎<sup>6</sup>                        |
 | Web 平台支持                       | 部分支持<sup>7</sup>                                                         | **✓ Chromium 的全部功能及 Node.js**                                  | 取决于操作系统<sup>8</sup>                          |

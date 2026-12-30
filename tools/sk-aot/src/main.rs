@@ -15,7 +15,7 @@ const PIN_FRONTEND: &str = env!("SK_AOT_PIN_FRONTEND");
 const PIN_ENGINE: &str = env!("SK_AOT_PIN_ENGINE");
 const PIN_TABLE: &str = env!("SK_AOT_PIN_TABLE");
 
-// Mini uses Cell32 on both platforms. The redjs macOS loader defaults to wide cells.
+// Mini uses Cell32. The redjs macOS loader defaults to wide cells.
 #[cfg(target_os = "macos")]
 const COMPILE_OPTIONS: &str = concat!(
     "aarch64;os=macos;references=narrow;image=pic;threads=1;default-options@",

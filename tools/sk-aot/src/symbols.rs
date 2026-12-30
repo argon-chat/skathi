@@ -4,9 +4,9 @@ use core::ffi::c_void;
 use redjs::api::Context;
 
 unsafe extern "C" {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn sk_aot_inspect_image(bytes: *const u8, len: usize, identity: *const u8) -> i32;
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn sk_aot_prepare_inspection();
     fn sk_aot_describe_image(
         global: *mut c_void,
@@ -29,13 +29,13 @@ pub fn write(image: &str, out: &str) -> Result<(), String> {
     #[cfg(windows)]
     // SAFETY: an image this compiler made, checked against its identity.
     unsafe { redjs::aot::load_image(std::path::Path::new(image), identity) }?;
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     // SAFETY: this command initializes the compiler's options before creating its only VM.
     unsafe {
         sk_aot_prepare_inspection()
     };
     let context = Context::new();
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
         let bytes =
             std::fs::read(image).map_err(|error| format!("cannot read {image}: {error}"))?;

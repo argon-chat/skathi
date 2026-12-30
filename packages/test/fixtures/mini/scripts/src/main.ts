@@ -1,4 +1,4 @@
-import { app } from "skathi:app";
+import { app, appLaunch } from "skathi:app";
 import { os } from "skathi:os";
 import { Runtime } from "skathi:runtime";
 import SumWorker from "./sum.worker.ts?worker";
@@ -14,8 +14,8 @@ function finish() {
 }
 
 async function start() {
-  if (!Runtime.isAot() || Runtime.isSingleFile() !== (os.platform === "darwin"))
-    throw new Error("Unexpected script image packaging");
+  const singleFile = os.platform === "darwin" || appLaunch.argv.includes("--expect-single-file");
+  if (!Runtime.isAot() || Runtime.isSingleFile() !== singleFile) throw new Error("Unexpected script image packaging");
   const worker = new SumWorker<{ values: number[] }, { answer: number; name: string }>({ name: "sum" });
   worker.onerror = () => app.quit({ exitCode: 2 });
   worker.onmessage = ({ data }) => {

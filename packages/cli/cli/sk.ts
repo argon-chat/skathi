@@ -324,7 +324,7 @@ export function cli(run: Run): Command {
         .option("--sign <identity>", "Windows: azure, pfx or windows-store. macOS: codesign identity (- for ad hoc)")
         .option("--no-sign", "Leave the build unsigned")
         .option("--console", "Windows: keep the console window")
-        .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop)")
+        .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64, Linux x64 or macOS arm64 desktop)")
         .option("--no-aot", "Use JavaScriptCore even when the app enables AOT")
         .addOption(hidden("--mini"))
         .addOption(trimOption(mode))
@@ -469,7 +469,7 @@ export function cli(run: Run): Command {
       .option("--platform <os>", "windows, macos or linux (default: this OS)")
       .option("--sign <provider>", "Windows: azure, pfx or windows-store")
       .option("--no-sign", "Skip configured Windows signing")
-      .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop)")
+      .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64, Linux x64 or macOS arm64 desktop)")
       .option("--no-aot", "Use JavaScriptCore even when the app enables AOT")
       .option("--json", "Print the written files as JSON"),
   );

@@ -498,7 +498,7 @@ mod tests {
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn bundled_icu_selects_the_same_locale_for_patterns_and_dynamic_calls() {
         const FULL: &str = "SK_TEST_FULL_ICU";
-        let full = cfg!(target_os = "macos") || std::env::var_os(FULL).is_some();
+        let full = cfg!(unix) || std::env::var_os(FULL).is_some();
         #[cfg(windows)]
         if full {
             let bytes = std::fs::read(env!("SK_ICU_FULL_DATA")).unwrap();

@@ -234,9 +234,11 @@ A worker's loop is its own, and it is not throttled when the window is hidden or
 
 ## In an AOT build
 
-[`--aot`](/guides/aot/) compiles each bundled worker into its own image. For `primes.worker.ts`, ship `primes.worker.image.dll` beside the Windows executable. On macOS arm64 the signed `primes.worker.image.dylib` goes in the app bundle's `Contents/Frameworks` directory. If two workers in different folders have the same filename, rename one so each library has a distinct name.
+[`--aot`](/guides/aot/) compiles each bundled worker into its own image. On Windows and Linux, set [`"publishSingleFile": true`](/sk-config/#publishSingleFile) to embed every worker in the published executable.
 
-On Windows, Mini requires these DLLs even with `"publishSingleFile": true`. It cannot run worker source, load a `blob:` or `data:` URL, or load scripts with `importScripts()`. Use a `?worker` import or a static `new URL("./primes.worker.ts", import.meta.url)` in the constructor. An AOT build stops on [SK2011](/sk-check/sk2011/) when the build cannot find the worker.
+By default, Mini writes a separate library for each worker. For `primes.worker.ts`, ship `primes.worker.image.dll` beside the Windows executable or `primes.worker.image.so` beside the Linux executable. On macOS arm64 the signed `primes.worker.image.dylib` goes in the app bundle's `Contents/Frameworks` directory. Separate libraries need distinct filenames. Embedded workers can share a filename when they live in different folders.
+
+Mini cannot run worker source, load a `blob:` or `data:` URL, or load scripts with `importScripts()`. Use a `?worker` import or a static `new URL("./primes.worker.ts", import.meta.url)` in the constructor. An AOT build stops on [SK2011](/sk-check/sk2011/) when the build cannot find the worker.
 
 ## Limits
 

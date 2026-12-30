@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { compileNative, imageSymbols, repoSkAot } from "../aot/native";
 import {
   canonicalTableReceipt,
   fileDigest,
@@ -33,6 +34,45 @@ function info() {
 }
 
 describe("native AOT build provenance", () => {
+  const compiler = repoSkAot(resolve(import.meta.dir, "../../.."));
+  test.skipIf(process.platform !== "linux" || !existsSync(compiler))(
+    "Linux symbols use the original PIC code offsets and reject a mismatched stamp",
+    () =>
+      fixture(async (work) => {
+        const inner = "例".repeat(300);
+        const source = [
+          `function ${inner}(n) { if (n > 1) throw Error("x"); return n; }`,
+          `function outer(n) { return ${inner}(n + 1) + 1; }`,
+          `Object.assign(globalThis, { ${inner}, outer });`,
+        ].join("\n");
+        const { image, sourceLineOffset = 0 } = await compileNative({ compiler, source, work });
+        const symbols = await imageSymbols(compiler, work);
+        if ("problem" in symbols) throw Error(symbols.problem);
+        const rows = readFileSync(symbols.path, "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((row) => row.split("\t"));
+        expect(
+          rows.some(
+            ([kind, , , line, , name]) => kind === "F" && name === inner && Number(line) === sourceLineOffset + 1,
+          ),
+        ).toBe(true);
+        expect(
+          rows.some(
+            ([kind, , line, , name]) => kind === "C" && name === "outer" && Number(line) === sourceLineOffset + 2,
+          ),
+        ).toBe(true);
+        const bytes = Buffer.from(image);
+        const start = Number(bytes.readBigUInt64LE(40));
+        const end = start + Number(bytes.readBigUInt64LE(48));
+        expect(rows.every(([, offset]) => Number(offset) >= start && Number(offset) <= end)).toBe(true);
+        bytes[8] = bytes[8]! ^ 1;
+        writeFileSync(join(work, "app.image"), bytes);
+        expect(await imageSymbols(compiler, work)).toHaveProperty("problem");
+      }),
+    60_000,
+  );
+
   test("table receipt bytes are independent of checkout line endings", () => {
     const receipt = canonicalTableReceipt(pin.frontend.revision, pin.engine.revision);
     expect(Buffer.byteLength(receipt)).toBe(128);
@@ -53,6 +93,15 @@ describe("native AOT build provenance", () => {
       compileOptions: `aarch64;os=macos;references=narrow;image=pic;threads=1;default-options@${pin.engine.revision}`,
     };
     verifyCompilerInfo(apple, pin, apple.target);
+    const linux = {
+      ...info(),
+      target: "x86_64-linux",
+      compileOptions: `x86_64;os=linux;references=narrow;image=pic;threads=1;default-options@${pin.engine.revision}`,
+    };
+    verifyCompilerInfo(linux, pin, linux.target);
+    if (process.platform === "linux" && process.arch === "x64") verifyCompilerInfo(linux, pin);
+    expect(() => verifyCompilerInfo({ ...linux, compileOptions: info().compileOptions }, pin, linux.target)).toThrow();
+    expect(() => verifyCompilerInfo(linux, pin, "aarch64-linux")).toThrow();
     expect(() =>
       verifyCompilerInfo(
         { ...apple, compileOptions: apple.compileOptions.replace("narrow", "wide") },
@@ -68,6 +117,7 @@ describe("native AOT build provenance", () => {
         { frontend: { ...pin.frontend, revision: "main" } },
         { engine: { ...pin.engine, archiveSha256: "" } },
         { engine: { ...pin.engine, macosArm64ArchiveSha256: "" } },
+        { engine: { ...pin.engine, linuxX64ArchiveSha256: "" } },
         { table: { ...pin.table, id: "not-a-digest" } },
         { target: "aarch64-macos" },
       ]) {
@@ -99,11 +149,14 @@ describe("native AOT build provenance", () => {
       writeFileSync(
         join(redjs, "redjs", "pins.txt"),
         `webkit.version = ${pin.engine.revision}\nwebkit.sha256 = ${pin.engine.archiveSha256}\n` +
-          `webkit.macos-arm64.sha256 = ${pin.engine.macosArm64ArchiveSha256}\nwebkit.aot = 1\n`,
+          `webkit.macos-arm64.sha256 = ${pin.engine.macosArm64ArchiveSha256}\n` +
+          `webkit.linux-amd64.sha256 = ${pin.engine.linuxX64ArchiveSha256}\nwebkit.aot = 1\n`,
       );
       const configuration = join(headers, "cmakeconfig.h");
       writeFileSync(configuration, `// ${pin.engine.revision}\n#define ENABLE_AOT 1\n`);
       verifyEngine(root, pin, webkit);
+      const stale = { ...pin, engine: { ...pin.engine, linuxX64ArchiveSha256: "0".repeat(64) } };
+      expect(() => verifyEngine(root, stale, webkit)).toThrow();
       writeFileSync(configuration, `// ${pin.engine.revision}\n#define ENABLE_AOT 0\n`);
       expect(() => verifyEngine(root, pin, webkit)).toThrow();
       writeFileSync(configuration, "#define ENABLE_AOT 1\n");

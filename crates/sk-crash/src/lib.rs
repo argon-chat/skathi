@@ -40,6 +40,16 @@ pub fn locate(address: usize) -> Option<(String, usize)> {
 #[doc(hidden)]
 pub use platform::core_dump::leave_out_unused_memory;
 
+// The ELF loader's program headers do not describe the appended application image.
+#[cfg(target_os = "linux")]
+static NATIVE_IMAGE: std::sync::OnceLock<&[u8]> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn set_native_image(image: &'static [u8]) {
+    let _ = NATIVE_IMAGE.set(image);
+}
+
 /// Reports kept in the folder; the next one replaces the oldest.
 const SLOTS: usize = 8;
 /// A panic in a loop must not push out the reports of other runs.

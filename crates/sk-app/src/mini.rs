@@ -8,6 +8,7 @@ use std::path::Path;
 
 #[cfg_attr(windows, path = "native_aot/container.rs")]
 #[cfg_attr(target_os = "macos", path = "native_aot/container/macho.rs")]
+#[cfg_attr(target_os = "linux", path = "native_aot/container/linux.rs")]
 mod container;
 pub(crate) mod isolator;
 #[path = "native_aot/kernels.rs"]
@@ -18,7 +19,7 @@ mod macho;
 #[path = "native_aot/manifest.rs"]
 pub(crate) mod manifest;
 #[path = "native_aot/scripts.rs"]
-mod scripts;
+pub(crate) mod scripts;
 
 #[cfg(test)]
 mod tree;
@@ -128,6 +129,12 @@ pub(super) fn run() -> Result<(), String> {
             .ok_or("Missing native image directory.")?;
         let bytes = container::application(&dir)?;
         let (image, plan) = check_image(bytes, text)?;
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: the checked image occupies dedicated pages of the retained ELF mapping.
+            unsafe { image.enable_execution()? };
+            sk_crash::set_native_image(bytes);
+        }
         if let Some(expected) = &plan.kernel_sha256 {
             kernels::prepare(expected, bytes)?;
         }
@@ -174,7 +181,7 @@ pub(super) fn run() -> Result<(), String> {
                 let bytes = read_limited(Path::new(&scripts), scripts::MAX_MANIFEST_BYTES as u64)?;
                 let text =
                     std::str::from_utf8(&bytes).map_err(|_| "The script manifest is not UTF-8.")?;
-                scripts::prepare(text, Path::new(&dir))?;
+                scripts::verify(text, Path::new(&dir))?;
             }
             _ => return Err("Supply both the script manifest and its container directory.".into()),
         }
@@ -189,7 +196,9 @@ pub(super) fn run() -> Result<(), String> {
             let used = image.required_entries().count();
             let registered = table.registered_entries();
             let total = sk_mini_runtime::aot::ENTRY_COUNT;
-            println!("The experimental mini runtime lacks {count} of the {used} ABI entries referenced by the image, including shared stubs. The host provides {registered} of {total} entries overall. Execution can stop on an unsupported operation. Use sk build --no-aot to run the app with JavaScriptCore.");
+            println!(
+                "The experimental mini runtime lacks {count} of the {used} ABI entries referenced by the image, including shared stubs. The host provides {registered} of {total} entries overall. Execution can stop on an unsupported operation. Use sk build --no-aot to run the app with JavaScriptCore."
+            );
         }
         return Ok(());
     }

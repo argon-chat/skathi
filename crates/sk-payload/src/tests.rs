@@ -71,12 +71,18 @@ fn a_native_image_rides_beside_the_script_and_is_not_an_asset() {
         (kind::SCRIPT, name::SCRIPT, b"app()"),
         (kind::NATIVE_MANIFEST, name::NATIVE_MANIFEST, b"{}"),
         (kind::NATIVE_IMAGE, name::NATIVE_IMAGE, &[0xff, 0, 1]),
+        (kind::NATIVE_IMAGE, "sk/kernels.image", b"kernels"),
         (kind::ASSET, "assets/a.txt", b"a"),
     ]);
     let p = Payload::parse(&blob).unwrap();
     assert_eq!(p.script(), Some("app()"));
     assert_eq!(p.native_manifest(), Some("{}"));
     assert_eq!(p.native_image(), Some(&[0xff, 0, 1][..]));
+    assert_eq!(
+        p.native_image_named("sk/kernels.image"),
+        Some(b"kernels".as_slice())
+    );
+    assert_eq!(p.native_image_named("assets/a.txt"), None);
     assert_eq!(p.asset_count(), 1);
     assert_eq!(p.asset(name::NATIVE_IMAGE), None);
     assert_eq!(Payload::parse(GOLDEN).unwrap().native_manifest(), None);

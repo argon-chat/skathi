@@ -12,14 +12,14 @@ use fusion::Formula;
 mod arm64;
 #[cfg(any(
     all(test, target_pointer_width = "64"),
-    all(windows, target_arch = "x86_64"),
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod codegen;
 mod fold;
 mod fusion;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod image;
@@ -27,7 +27,7 @@ pub mod image;
 mod tests;
 #[cfg(any(
     all(test, target_pointer_width = "64"),
-    all(windows, target_arch = "x86_64")
+    all(any(windows, target_os = "linux"), target_arch = "x86_64")
 ))]
 mod x64;
 
@@ -108,7 +108,7 @@ pub struct Kernel {
     constants: Box<[u64]>,
     temps: usize,
     #[cfg(any(
-        all(windows, target_arch = "x86_64"),
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
     entries: [Option<image::Entry>; 4],
@@ -409,7 +409,7 @@ impl Kernel {
             constants: constants[..literals].into(),
             temps,
             #[cfg(any(
-                all(windows, target_arch = "x86_64"),
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
                 all(target_os = "macos", target_arch = "aarch64")
             ))]
             entries: [None; 4],
@@ -461,7 +461,7 @@ impl Kernel {
         }
         let mask = self.bind(&mut args, &scalars);
         #[cfg(any(
-            all(windows, target_arch = "x86_64"),
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
         ))]
         if let Some(entry) = self.entries[usize::from(mask >> 1)] {

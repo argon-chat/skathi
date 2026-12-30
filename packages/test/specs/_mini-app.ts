@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { WORK_DIR } from "../src/dist";
 
 export const miniSupported =
-  (process.platform === "win32" && process.arch === "x64") ||
+  ((process.platform === "win32" || process.platform === "linux") && process.arch === "x64") ||
   (process.platform === "darwin" && process.arch === "arm64");
-export const miniPlatform = process.platform === "darwin" ? "macos" : "windows";
+export const miniPlatform =
+  process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "windows";
 export const miniHost = miniSupported && process.env.SK_MINI_HOST;
 
 export function miniWorkDir() {

@@ -79,7 +79,7 @@ export default {
   hero: {
     release: "查看更新日志（英文）",
     heading: "用 Vue 写桌面应用**无需浏览器**",
-    lead: "用 TypeScript 编写 Vue 3 或 Svelte 5 组件。Skathi 采用 [GPU 渲染](/architecture/)，无需 Electron 或 WebView。默认使用 JavaScriptCore 运行脚本，在 Windows x64 和 macOS arm64 上还可以将脚本[提前编译](/guides/aot/)成机器码。一套代码，分别打包成 Windows、macOS 和 Linux 原生应用。",
+    lead: "用 TypeScript 编写 Vue 3 或 Svelte 5 组件。Skathi 采用 [GPU 渲染](/architecture/)，无需 Electron 或 WebView。默认使用 JavaScriptCore 运行脚本，在 Windows x64、Linux x64 和 macOS arm64 上还可以将脚本[提前编译](/guides/aot/)成机器码。一套代码，分别打包成 Windows、macOS 和 Linux 原生应用。",
   },
   bench: {
     label: "Skathi、Electron 和 Tauri 性能实测",

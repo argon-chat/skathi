@@ -10,7 +10,7 @@ since: "0.4"
 import BarChart from "../src/components/blog/BarChart.astro";
 import { measurements } from "../src/data/measurements";
 
-Electron ships Chromium and Node.js inside every app. Tauri puts a web UI in the WebView the OS provides and gives it a Rust backend in another process. Skathi draws Vue or Svelte with its own renderer in the same process as your Rust code. It uses JavaScriptCore by default. On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/) can run the app without it.
+Electron ships Chromium and Node.js inside every app. Tauri puts a web UI in the WebView the OS provides and gives it a Rust backend in another process. Skathi draws Vue or Svelte with its own renderer in the same process as your Rust code. It uses JavaScriptCore by default. On Windows x64, Linux x64 and macOS arm64, [Mini AOT](/guides/aot/) can run the app without it.
 
 The measurements use the same Vue app on one Windows machine. Bold values mark the lowest result in each numeric row of the three-framework tables, including ties, and the charts highlight Skathi's bars. The platform and tooling tables draw on each project's documentation. [Sources](#sources)
 
@@ -153,17 +153,17 @@ The following details describe the November 22 framework comparison. The [Decemb
 
 <div class="wide leaders">
 
-|                                         | Skathi                                                                         | Electron                                                       | Tauri 2                                          |
-| --------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------ |
-| What draws the UI                       | Skathi's renderer<sup>1</sup>                                                  | Chromium, a copy in every app                                  | The OS WebView<sup>2</sup>                       |
-| JavaScript engine                       | JavaScriptCore by default, optional Mini AOT on Windows x64 and macOS arm64    | V8, in every app                                               | V8 on Windows, JavaScriptCore on macOS and Linux |
-| Engine version chosen by                | ✓ The app                                                                      | ✓ The app, a new Chromium major every 8 weeks<sup>3</sup>      | ✗ The OS<sup>4</sup>                             |
-| Same result on Windows, macOS and Linux | ✓ The rendering; OS services vary<sup>5</sup>                                  | ✓ One Chromium runtime per app                                 | ✗ Three engines to test<sup>6</sup>              |
-| Web platform                            | Partial<sup>7</sup>                                                            | **✓ All of Chromium, plus Node.js**                            | Differs by OS<sup>8</sup>                        |
-| UI code                                 | Vue 3 or Svelte 5, with TypeScript                                             | **Any web framework**                                          | Any web framework, on three engines              |
-| Native GPU content inside the UI        | ✓ [`<sk-surface>`](/embedding/native-frames/); CPU frames on Linux<sup>9</sup> | Partial, experimental<sup>10</sup>                             | ✗ Only behind or beside a transparent WebView    |
-| More windows                            | **✓ [Pop-outs](/guides/pop-out-windows/) share one realm and its state**       | A renderer process per window, state over IPC                  | A WebView per window, events through Rust        |
-| Desktop OSes                            | Windows 10 1809 and later (x64), macOS on Apple silicon, Linux x64             | Windows 10 and later, macOS 13 and later, Linux; x64 and arm64 | Windows, macOS, Linux                            |
+|                                         | Skathi                                                                                 | Electron                                                       | Tauri 2                                          |
+| --------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------ |
+| What draws the UI                       | Skathi's renderer<sup>1</sup>                                                          | Chromium, a copy in every app                                  | The OS WebView<sup>2</sup>                       |
+| JavaScript engine                       | JavaScriptCore by default, optional Mini AOT on Windows x64, Linux x64 and macOS arm64 | V8, in every app                                               | V8 on Windows, JavaScriptCore on macOS and Linux |
+| Engine version chosen by                | ✓ The app                                                                              | ✓ The app, a new Chromium major every 8 weeks<sup>3</sup>      | ✗ The OS<sup>4</sup>                             |
+| Same result on Windows, macOS and Linux | ✓ The rendering; OS services vary<sup>5</sup>                                          | ✓ One Chromium runtime per app                                 | ✗ Three engines to test<sup>6</sup>              |
+| Web platform                            | Partial<sup>7</sup>                                                                    | **✓ All of Chromium, plus Node.js**                            | Differs by OS<sup>8</sup>                        |
+| UI code                                 | Vue 3 or Svelte 5, with TypeScript                                                     | **Any web framework**                                          | Any web framework, on three engines              |
+| Native GPU content inside the UI        | ✓ [`<sk-surface>`](/embedding/native-frames/); CPU frames on Linux<sup>9</sup>         | Partial, experimental<sup>10</sup>                             | ✗ Only behind or beside a transparent WebView    |
+| More windows                            | **✓ [Pop-outs](/guides/pop-out-windows/) share one realm and its state**               | A renderer process per window, state over IPC                  | A WebView per window, events through Rust        |
+| Desktop OSes                            | Windows 10 1809 and later (x64), macOS on Apple silicon, Linux x64                     | Windows 10 and later, macOS 13 and later, Linux; x64 and arm64 | Windows, macOS, Linux                            |
 
 </div>
 

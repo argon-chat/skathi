@@ -9,9 +9,8 @@
 // On macOS (or `--platform macos` with `--host <mac sk-app>`) the last step is macos-bundle.ts:
 // the host is copied into `<exeName>.app`, app.skpk goes in Contents/Resources, and the bundle
 // is signed (ad hoc unless an identity is given). On Linux the payload is appended to a
-// copy of the host ELF (elf.ts). On Windows x64, Mini runs the main AOT image from the exe's
-// sections and worker and worklet images from separate DLLs. macOS arm64 loads all Mini
-// images from signed dylibs in Contents/Frameworks.
+// copy of the host ELF (elf.ts). Windows and Linux embed the main Mini image and, for single-file
+// releases, script images. macOS arm64 loads all Mini images from signed dylibs in Contents/Frameworks.
 
 import { createHash } from "node:crypto";
 import {
@@ -28,6 +27,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { imageSymbols } from "../aot/native";
+import { writeAtomic } from "../atomic";
 import type { RawSourceMap } from "../sourcemap";
 import { parseCheckConfig } from "../check/config";
 import { cssDiagnostics, readStyleSources } from "../check/css";
@@ -68,7 +68,7 @@ import {
 import { buildAppEffects, unknownPrewarmNames, type BuiltEffects } from "./effects";
 import { effectFormats, effectTarget } from "../effects/compile";
 import { SHADERS_DIR } from "../effects/gpu-shader";
-import { stampElf, type ElfStampResult } from "./elf";
+import { elfApplication, elfKernels, stampElf, type ElfStampResult } from "./elf";
 import {
   CLI_VERSION,
   HostError,
@@ -90,9 +90,11 @@ import {
   containerName,
   imageSectionsAddress,
   SCRIPT_CONTAINER,
+  scriptSections,
   withUnwindTable,
 } from "./image-sections";
 import { appendMachOImage, machOImageAddress } from "./image-macho";
+import { elfScriptLibrary } from "./image-elf";
 import {
   AD_HOC,
   entitlements,
@@ -285,12 +287,12 @@ export interface BuildResult {
   native: {
     manifest: string;
     imageBytes: number;
-    /** The signed dylib on macOS, or null for the image embedded in a Windows executable. */
+    /** The signed dylib on macOS, or null for an embedded image. */
     container: string | null;
     entry: number;
     compiler: string;
     ms: number;
-    /** The images of the app's workers and worklet modules, each in a container of its own beside the app's. */
+    /** Embedded workers and worklets have no external containers. */
     scripts: { manifest: string; imageBytes: number; containers: string[] } | null;
   } | null;
   warnings: string[];
@@ -417,7 +419,7 @@ function writeSidecars(dir: string, { packs, icu, containers }: Sidecars) {
   if (icu) writeFileSync(join(dir, ICU_PACK), icu);
   else rmSync(join(dir, ICU_PACK), { force: true });
   for (const [file, bytes] of containers) {
-    if (bytes) writeFileSync(join(dir, file), bytes);
+    if (bytes) writeAtomic(join(dir, file), bytes);
     else rmSync(join(dir, file), { force: true });
   }
 }
@@ -652,6 +654,11 @@ function macBundle({
 }
 
 function linuxExe({ config, host, inputs, sidecars, outDir, keepFile }: PackageInput): Packaged {
+  const { files } = appSidecars(config, "linux", keepFile);
+  for (const [file, bytes] of sidecars.containers) {
+    if (bytes && (files.includes(file) || config.exeName === file))
+      throw new ConfigError(`${file} is also a native script library. Rename the conflicting app file.`);
+  }
   writeSidecars(outDir, sidecars);
   copyAppLibraries(config, outDir, "linux", keepFile);
   const elf = stampElf({
@@ -714,8 +721,8 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         ? `Mini AOT cannot use the ${variant} workload. Omit --variant or build with --no-aot.`
         : `The ${variant} workload requires --aot. Omit --variant to build with JavaScriptCore.`,
     );
-  const singleFile =
-    (aot && platform === "windows") || (config.publishSingleFile && options.mode === "release" && !options.payloadOnly);
+  const singleFile = config.publishSingleFile && options.mode === "release" && !options.payloadOnly;
+  const embedPacks = singleFile || (aot && platform !== "macos");
   if (singleFile && platform === "macos") {
     throw new ConfigError(
       '"publishSingleFile": true has no macOS form. Distribute the .app bundle, which contains its resources. Remove this option for --platform macos.',
@@ -896,7 +903,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     warnings.push(`the assets are ${(collected.totalBytes / 2 ** 20).toFixed(0)} MiB — every byte is inside the exe`);
   }
 
-  const split = singleFile ? { own: collected.files, packs: [] } : splitPacks(collected.files, config.packs);
+  const split = embedPacks ? { own: collected.files, packs: [] } : splitPacks(collected.files, config.packs);
   const packs: BuiltPack[] = [];
   for (const p of split.packs) {
     if (!p.files.length) {
@@ -931,7 +938,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
           `${restore}, or set "intl": "invariant" in sk.config.json to ship without it`,
       );
     }
-    if (singleFile) {
+    if (embedPacks) {
       inputs.push({
         name: `${NAMES.ICU_DIR}${basename(icuData)}`,
         kind: KIND.ICU_DATA,
@@ -942,7 +949,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   } else if (config.intl === "invariant" && host && !icuData) {
     warnings.push(
       host.info.icu?.linked === "system"
-        ? `"intl": "invariant" changes nothing on macOS, where the app uses the system's ICU`
+        ? `"intl": "invariant" has no effect because this workload uses the system's ICU`
         : '"intl": "invariant" ships no ICU data, but this workload links every locale itself, so Intl keeps them all',
     );
   }
@@ -982,10 +989,13 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       log,
     });
     inputs.push(...native.inputs);
-    const template = library || scripts.length ? readTemplate(host) : null;
-    if (library && template) containers.set(library, appendMachOImage(template, native.image, kernels));
+    const template = library || (platform === "windows" && scripts.length && !singleFile) ? readTemplate(host) : null;
+    if (platform === "linux") {
+      inputs.push(elfApplication(native.image));
+      if (kernels?.length) inputs.push(elfKernels(kernels));
+    } else if (library && template) containers.set(library, appendMachOImage(template, native.image, kernels));
     else images.push({ image: native.image, names: APP_SECTIONS, kernels });
-    if (scripts.length && template) {
+    if (scripts.length) {
       const sources = scripts.map((s): ScriptSource => {
         const asset = known.get(s.key);
         if (!asset) throw new Error(`${s.key}: the bundle of ${s.source} is not among the app's assets`);
@@ -998,6 +1008,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       });
       scriptImages = await buildScriptImages({
         scripts: sources,
+        embedded: singleFile,
         platform,
         compiler: native.compiler,
         work: join(work, "aot"),
@@ -1006,12 +1017,19 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         progress,
       });
       inputs.push(...scriptImages.inputs);
-      for (const { file, image } of scriptImages.images) {
+      for (const { id, image } of scriptImages.images) {
+        if (singleFile) {
+          if (platform === "linux") inputs.push(elfApplication(image, `sk/scripts/${id}.image`));
+          else images.push({ image, names: scriptSections(id) });
+          continue;
+        }
         containers.set(
-          file,
-          platform === "macos"
-            ? appendMachOImage(template, image)
-            : withUnwindTable(appendImageSections(template, image, APP_SECTIONS), [APP_SECTIONS]),
+          id,
+          !template
+            ? elfScriptLibrary(image)
+            : platform === "macos"
+              ? appendMachOImage(template, image)
+              : withUnwindTable(appendImageSections(template, image, APP_SECTIONS), [APP_SECTIONS]),
         );
       }
     }
@@ -1033,12 +1051,15 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       const codesign = Bun.which("codesign");
       if (!codesign)
         throw new HostError("Mini requires codesign to validate script images. Run xcode-select --install.");
-      for (const { file } of scriptImages.images) signBundle(codesign, join(work, file), AD_HOC, null, log);
+      for (const { id } of scriptImages.images) signBundle(codesign, join(work, id), AD_HOC, null, log);
     }
     const warning = checkMiniImage(
       host.exe,
       native.manifestPath,
-      scriptImages && { manifest: scriptImages.manifestPath, directory: work },
+      scriptImages && {
+        manifest: scriptImages.manifestPath,
+        directory: singleFile ? join(work, "aot", "scripts") : work,
+      },
     );
     if (warning) warnings.push(warning);
   }
@@ -1052,6 +1073,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     trimmed = trimHost({
       config,
       host: trimmable,
+      embeddedScripts: singleFile && scriptImages ? scriptImages.images.length : 0,
       script: { name: basename(jsOut), code: script.toString("utf8"), map: { map, dir: dirname(sourceMap) } },
       assets: collected.files,
       warn: (line) => warnings.push(line),
@@ -1105,12 +1127,20 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   if (native && packaged) {
     const written = await imageSymbols(native.compiler.path, join(work, "aot"));
     const holder = container ?? packaged.exe;
-    const bytes = new Uint8Array(readFileSync(holder));
-    const address = container ? machOImageAddress(bytes) : imageSectionsAddress(bytes, APP_SECTIONS);
+    const address = packaged.elf
+      ? 0
+      : container
+        ? machOImageAddress(readFileSync(container))
+        : imageSectionsAddress(readFileSync(holder), APP_SECTIONS);
     if ("problem" in written)
       warnings.push(`sk symbolicate will not name the functions of the native image: ${written.problem}`);
     else if (address !== null)
-      image = { symbols: written.path, module: basename(holder), address, lineOffset: native.lineOffset };
+      image = {
+        symbols: written.path,
+        module: packaged.elf ? "app.image" : basename(holder),
+        address,
+        lineOffset: native.lineOffset,
+      };
   }
   const about = {
     app: { name: config.name, version: config.version, build: payloadHash },
@@ -1162,7 +1192,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       scripts: scriptImages && {
         manifest: scriptImages.manifestPath,
         imageBytes: scriptImages.imageBytes,
-        containers: scriptImages.images.map(({ file }) => join(libraryDir, file)),
+        containers: singleFile ? [] : scriptImages.images.map(({ id }) => join(libraryDir, id)),
       },
     },
     payloadBytes: workPayload.length,
@@ -1250,14 +1280,11 @@ export function summary(r: BuildResult, color = false): string {
       ),
     );
     const scripts = r.native.scripts;
-    if (scripts?.containers.length) {
-      lines.push(
-        row(
-          "",
-          `${mib(scripts.imageBytes)} in ${scripts.containers.length} worker/worklet image(s), each in its own container beside the app's ` +
-            p.dim(scripts.manifest),
-        ),
-      );
+    if (scripts) {
+      const location = scripts.containers.length
+        ? `${scripts.containers.length} worker/worklet libraries`
+        : "embedded worker/worklet images";
+      lines.push(row("", `${mib(scripts.imageBytes)} in ${location} ` + p.dim(scripts.manifest)));
     }
   }
   for (const pk of r.packs)

@@ -8,7 +8,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodePng, iconImagesFrom } from "../cli/icon";
-import { APP_SECTIONS, readImageSections } from "../cli/image-sections";
+import { APP_SECTIONS, readImageSections, scriptSections } from "../cli/image-sections";
 import {
   fixedFileVersion,
   loadResourceCopy,
@@ -173,11 +173,16 @@ describe.skipIf(!isWindows)("stamping a real PE", () => {
     header.setBigUint64(40, BigInt(PAGE), true);
     header.setBigUint64(64, BigInt(PAGE), true);
     const kernels = new Uint8Array(PAGE + 73).map((_, i) => (i * 43) & 255);
+    const scripts = ["0000", "0001", "0002"].map((id, i) => {
+      const script = image.slice();
+      script[PAGE] = i + 1;
+      return { names: scriptSections(id), image: script };
+    });
     stamp({
       host: WHOAMI,
       out: path,
       payload: (skew) => writeSkpk(payloadInputs("kernels"), { skew }),
-      images: [{ image, names: APP_SECTIONS, kernels }],
+      images: [{ image, names: APP_SECTIONS, kernels }, ...scripts],
     });
     const bytes = readFileSync(path);
     const sections = readPe(path).sections;
@@ -192,6 +197,7 @@ describe.skipIf(!isWindows)("stamping a real PE", () => {
     const table = pe + 24 + bytes.readUInt16LE(pe + 20);
     expect(bytes.readUInt32LE(table + 40 * sections.indexOf(section) + 36)).toBe(0x60000020);
     expect(readImageSections(bytes, APP_SECTIONS)).toEqual(image);
+    for (const script of scripts) expect(readImageSections(bytes, script.names)).toEqual(script.image);
   });
 
   test("re-stamping a stamped exe replaces the payload and keeps the identity", () => {

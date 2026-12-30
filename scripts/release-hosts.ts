@@ -144,7 +144,7 @@ const variants = values.variant ?? [
   DEV_HOST,
 ];
 if (compilerDir && (edition !== DESKTOP || !platformVariants(platform).includes("mini"))) {
-  throw new Error("--native-aot requires a desktop Windows x64 or macOS arm64 build");
+  throw new Error("--native-aot requires a desktop Windows x64, Linux x64 or macOS arm64 build");
 }
 if (!compilerDir && variants.some(miniVariant)) {
   throw new Error("Mini workloads require --native-aot <directory containing sk-aot>");
@@ -245,7 +245,7 @@ for (const variant of variants) {
     if (!existsSync(icu)) throw new Error(`${exe} links only the root ICU locale, but cargo left no ${icu} beside it`);
     entry.icu = besideAsset(icuAssetName(platform, arch), new Uint8Array(readFileSync(icu)));
   }
-  if (info.aot) {
+  if (info.aot && platform !== "linux") {
     const template = new Uint8Array(readFileSync(imageTemplatePath({ exe })));
     entry.imageTemplate = besideAsset(imageTemplateAssetName(platform, arch), template);
   }

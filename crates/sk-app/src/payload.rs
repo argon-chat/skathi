@@ -134,6 +134,10 @@ impl AppPayload {
     pub fn scripts_native_manifest(&self) -> Option<&str> {
         self.0.borrow_dependent().scripts_native_manifest()
     }
+    #[cfg(all(feature = "mini", target_os = "linux"))]
+    pub fn native_image(&self, name: &str) -> Option<&[u8]> {
+        self.0.borrow_dependent().native_image_named(name)
+    }
     pub fn effects(&self) -> Vec<(&str, &[u8])> {
         self.0.borrow_dependent().effects().collect()
     }

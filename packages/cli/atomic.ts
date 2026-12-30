@@ -5,9 +5,9 @@ const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
 const RETRY_MS = 1000;
 
 /** Replaces `path` as a whole: a reader, or another builder of the same folder, never meets a part of it. */
-export function writeAtomic(path: string, text: string) {
+export function writeAtomic(path: string, data: string | Uint8Array) {
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
+  writeFileSync(tmp, data);
   for (const end = Date.now() + RETRY_MS; ; Bun.sleepSync(5)) {
     try {
       renameSync(tmp, path);

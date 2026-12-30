@@ -26,7 +26,7 @@ createApp(App).use(createPinia()).mount();
 
 ## Running the script
 
-The application’s JavaScript executes in JavaScriptCore by default. On Windows x64 and macOS arm64, [AOT builds](/guides/aot/) use Mini to run the compiled application without JavaScriptCore. Browser globals and APIs are available only where the SDK implements them.
+The application’s JavaScript executes in JavaScriptCore by default. On Windows x64, Linux x64 and macOS arm64, [AOT builds](/guides/aot/) use Mini to run the compiled application without JavaScriptCore. Browser globals and APIs are available only where the SDK implements them.
 
 A package that works with Vue is not automatically compatible if it assumes a complete browser DOM. Check what it accesses and run `sk check` when evaluating it. [Vue support](/guides/vue-support/) and [Svelte support](/guides/svelte-support/) list which framework features work, which work with limits and which do not.
 

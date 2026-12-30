@@ -63,7 +63,7 @@ With every default feature on, the exe is **101.5 MB** and the graph **460 crate
 | `sockets`         | off     | [`TcpSocket`](/std/tcp-socket-connect/) of `skathi:network`: the hosts `Builder::allow_network` lists                             | `TcpSocket.connect()` rejects with `NotSupportedError`; no socket code is linked        |         |        | none                                                                                  |
 | `runtime-shaders` | off     | Compatibility flag. The renderer loads a precompiled shader set.                                                                  | The renderer loads the same precompiled shader set.                                     |         |        | none                                                                                  |
 
-[Mini AOT](/guides/aot/) requires a standalone build on Windows x64 or macOS arm64. To ship a payload with your own host, see [Shipping an embedded app](/embedding/shipping/#aot-for-your-own-executable).
+[Mini AOT](/guides/aot/) requires a standalone build on Windows x64, Linux x64 or macOS arm64. To ship a payload with your own host, see [Shipping an embedded app](/embedding/shipping/#aot-for-your-own-executable).
 
 Removed together, the optional features save 16.5 MB, a little less than the column adds up to: some code serves more than one of them.
 

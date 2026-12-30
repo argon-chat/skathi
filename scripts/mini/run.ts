@@ -2,16 +2,16 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadPin, verifyCompilerInfo } from "../aot/toolchain";
+import { currentPlatform, hostsFor } from "../../packages/cli/cli/platform";
+import { repoSkAot } from "../../packages/cli/aot/native";
 import { generate } from "./generate";
 import { checkout, test262, type Variant } from "./test262";
 
 const root = resolve(import.meta.dir, "../..");
-const mac = process.platform === "darwin" && process.arch === "arm64";
-const target = mac ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
-const compiler = resolve(
-  process.env.SK_AOT_COMPILER ??
-    join(root, "tools/sk-aot/target", target, mac ? "release/sk-aot" : "release/sk-aot.exe"),
-);
+const referenceOption =
+  process.platform === "darwin" ? "references=wide" : process.platform === "linux" ? "image-form=absolute" : null;
+const target = hostsFor(currentPlatform()).triple;
+const compiler = resolve(process.env.SK_AOT_COMPILER ?? repoSkAot(root));
 const cache = join(root, ".sk-test-artifacts");
 
 export function buildMiniProbe(release: boolean): string {
@@ -42,7 +42,7 @@ export function buildMiniProbe(release: boolean): string {
       typeof artifact === "object" &&
       "executable" in artifact &&
       typeof artifact.executable === "string" &&
-      artifact.executable.endsWith(mac ? "/mini-probe" : "mini-probe.exe")
+      artifact.executable.endsWith(process.platform === "win32" ? "mini-probe.exe" : "/mini-probe")
     )
       return artifact.executable;
   }
@@ -117,17 +117,17 @@ async function execute(dir: string, trial: Trial, mini: string, timeout: number)
   writeFileSync(join(dir, entry), trial.source);
   const built = await run(dir, [compiler, "compile", entry, "entry.ir", "entry.image"], timeout);
   if ("error" in built) return { status: "compile", error: built.error };
-  if (mac) {
-    // macOS JSC needs a wide-reference image to execute the same source.
-    const wide = await run(
+  if (referenceOption) {
+    // JSC requires wide references on macOS and fixed-address code on Linux.
+    const reference = await run(
       dir,
-      [compiler, "compile", entry, "wide.ir", "wide.image", "--option", "references=wide"],
+      [compiler, "compile", entry, "reference.ir", "reference.image", "--option", referenceOption],
       timeout,
     );
-    if ("error" in wide) return { status: "jsc", jsc: wide.error };
+    if ("error" in reference) return { status: "jsc", jsc: reference.error };
   }
   const [reference, candidate, control] = await Promise.all([
-    run(dir, [compiler, "run", mac ? "wide.image" : "entry.image"], timeout),
+    run(dir, [compiler, "run", referenceOption ? "reference.image" : "entry.image"], timeout),
     run(dir, [mini], timeout),
     trial.count === undefined
       ? undefined
@@ -172,7 +172,7 @@ async function main() {
     console.log(
       [
         "bun run test:mini [--suite all|generated|test262|expanded] [--seed 1] [--cases 1024] [--jobs 4] [--timeout 30000] [--release]",
-        "  Windows x64 or macOS arm64. Set SK_AOT_COMPILER to the SDK's sk-aot or build it in tools/sk-aot. Timeout is per process in ms.",
+        "  Windows x64, Linux x64 or macOS arm64. Set SK_AOT_COMPILER to the SDK's sk-aot or build it in tools/sk-aot. Timeout is per process in ms.",
         "  Each batch of up to 256 generated cases uses the next unsigned 32-bit seed.",
         "  Compares Mini and JSC on the same source, plus uncompiled Bun for generated cases.",
         "  The first Test262 run fetches a pinned checkout. Set TEST262_DIR to reuse a trusted local copy.",

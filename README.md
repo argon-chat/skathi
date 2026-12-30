@@ -5,9 +5,11 @@
 # Skathi
 
 Desktop apps from Vue 3 and Svelte 5 components, without a browser. GPU-rendered UI with shader
-effects from CSS. Apps use JavaScriptCore by default. Windows x64 and macOS arm64 apps can use
+effects from CSS. Apps use JavaScriptCore by default. Windows x64, Linux x64 and macOS arm64 apps can use
 [Mini AOT](https://skathi.land/guides/aot/) to run compiled code without JavaScriptCore.
-Build on the target platform. Apple silicon requires a [local toolchain](https://skathi.land/guides/aot/#building-on-apple-silicon).
+Build on the target platform. Set up the local toolchain first on
+[Linux x64](https://skathi.land/guides/aot/#building-on-linux-x64) or
+[Apple silicon](https://skathi.land/guides/aot/#building-on-apple-silicon).
 
 Documentation: [skathi.land](https://skathi.land)
 

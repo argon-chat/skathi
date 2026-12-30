@@ -4,8 +4,9 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_MINI").is_some() {
         let target = match std::env::var("TARGET").unwrap().as_str() {
             "x86_64-pc-windows-msvc" => "x86_64-windows",
+            "x86_64-unknown-linux-gnu" => "x86_64-linux",
             "aarch64-apple-darwin" => "aarch64-macos",
-            _ => panic!("Mini requires x86_64-pc-windows-msvc or aarch64-apple-darwin"),
+            _ => panic!("Mini requires x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu or aarch64-apple-darwin"),
         };
         println!("cargo:rustc-env=SK_AOT_TARGET={target}");
         println!("cargo:rustc-env=SK_MINI_PROFILE={}", profile_dir().unwrap());

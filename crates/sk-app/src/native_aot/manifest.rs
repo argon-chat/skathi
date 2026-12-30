@@ -20,6 +20,11 @@ pub(crate) fn compiler() -> [&'static str; 4] {
             "x86_64;references=narrow;image=pic;threads=1;default-options@",
             env!("SK_JSC_PIN")
         ),
+        #[cfg(target_os = "linux")]
+        concat!(
+            "x86_64;os=linux;references=narrow;image=pic;threads=1;default-options@",
+            env!("SK_JSC_PIN")
+        ),
         #[cfg(target_os = "macos")]
         concat!(
             "aarch64;os=macos;references=narrow;image=pic;threads=1;default-options@",

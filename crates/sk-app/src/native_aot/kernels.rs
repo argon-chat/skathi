@@ -34,6 +34,8 @@ pub(super) fn prepare(expected: &str, bytes: &'static [u8]) -> Result<(), String
     if manifest::digest_hex(section) != expected {
         return Err("the SIMD kernels differ from the ones built with the app".into());
     }
+    #[cfg(target_os = "linux")]
+    container::enable_kernels(section)?;
     // SAFETY: the same trusted manifest as the main image covers these bytes, in the same
     // permanently mapped module. The section must be executable and read-only.
     let kernels =

@@ -33,7 +33,7 @@ export const TRIM_FORMAT = 1;
 /** Section headers a later step may add: a native image, its kernels and its unwind table ("publishSingleFile"). */
 const SPARE_SECTIONS = 6;
 /** The Windows loader takes 96. */
-const MAX_SECTIONS = 96 - SPARE_SECTIONS;
+const MAX_SECTIONS = 96;
 const SECTION_HEADER = 40;
 const UNINITIALIZED_READ = 0x40000080;
 
@@ -124,7 +124,12 @@ interface Piece {
 }
 
 /** A copy of `host` without the parts of `table` that `removed` names. */
-export function cutHost(host: Uint8Array, table: TrimTable, removed: readonly TrimPart[]): Uint8Array {
+export function cutHost(
+  host: Uint8Array,
+  table: TrimTable,
+  removed: readonly TrimPart[],
+  embeddedScripts = 0,
+): Uint8Array {
   if (table.format !== TRIM_FORMAT) throw new Error(`the host's trim table has format ${String(table.format)}`);
   const pe = imagePe(host.slice());
   if (pe.directory(4)?.size) throw new Error("the host is signed; a cut would break its signature");
@@ -152,8 +157,8 @@ export function cutHost(host: Uint8Array, table: TrimTable, removed: readonly Tr
     const hole = { from: alignUp(range.from, PAGE), to: Math.floor(range.to / PAGE) * PAGE };
     if (hole.to > hole.from) candidates.push({ section, hole, cost: code ? 2 : 1 });
   }
-  const headerRoom = Math.floor((pe.list[0]!.virtualAddress - pe.table) / SECTION_HEADER) - SPARE_SECTIONS;
-  let budget = Math.min(MAX_SECTIONS, headerRoom) - pe.list.length;
+  const headerRoom = Math.floor((pe.list[0]!.virtualAddress - pe.table) / SECTION_HEADER);
+  let budget = Math.min(MAX_SECTIONS, headerRoom) - SPARE_SECTIONS - 3 * embeddedScripts - pe.list.length;
   candidates.sort((a, b) => b.hole.to - b.hole.from - (a.hole.to - a.hole.from));
   for (const { section, hole, cost } of candidates) {
     if (cost > budget) continue;

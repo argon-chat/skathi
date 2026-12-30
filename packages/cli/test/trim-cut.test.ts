@@ -155,6 +155,16 @@ for (const [removed, gone] of [
   });
 }
 
+test("trimming reserves PE section headers for embedded workers and worklets", () => {
+  const whole = executable();
+  const before = imagePe(whole);
+  const room = Math.floor((TEXT - before.table) / 40);
+  const count = Math.floor((room - before.list.length - 6) / 3);
+  const trimmed = imagePe(cutHost(whole, table, [A!], count));
+  expect(trimmed.list.length + 3 * count + 6).toBeLessThanOrEqual(room);
+  expect(trimmed.list.length).toBeLessThan(imagePe(cutHost(whole, table, [A!])).list.length);
+});
+
 test("cuts nothing out of a signed executable", () => {
   const signed = executable();
   new DataView(signed.buffer).setUint32(0x40 + 24 + 112 + 8 * 4 + 4, 8, true);

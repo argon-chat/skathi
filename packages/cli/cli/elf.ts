@@ -18,12 +18,26 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isSkBank, readSkBank } from "./skbank";
-import { PAGE, readHeader, skewFor } from "./skpk";
+import { KIND, NAMES, PAGE, readHeader, skewFor, type SkpkInput } from "./skpk";
+import { imageLayout } from "./image-sections";
 
 export const TRAILER_MAGIC = "SKPKTAIL";
 export const TRAILER_SIZE = 24;
 
 const MACHINE: Record<number, string> = { 0x3e: "x86_64", 0xb7: "aarch64" };
+
+export function elfApplication(data: Uint8Array, name: string = NAMES.NATIVE_IMAGE): SkpkInput {
+  imageLayout(data);
+  return { name, kind: KIND.NATIVE_IMAGE, data, alignLog2: 12 };
+}
+
+/** Isolate executable pages from the next bank record. The trailer keeps padding out of the kernel table. */
+export function elfKernels(kernels: Uint8Array): SkpkInput {
+  const data = new Uint8Array(Math.ceil((kernels.length + 4) / PAGE) * PAGE);
+  data.set(kernels);
+  new DataView(data.buffer).setUint32(data.length - 4, kernels.length, true);
+  return { name: "sk/kernels.image", kind: KIND.NATIVE_IMAGE, data, alignLog2: 12 };
+}
 
 /** The CPU of a 64-bit little-endian ELF, or null when `head` is not one. */
 export function elfMachine(head: Uint8Array): string | null {

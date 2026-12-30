@@ -334,15 +334,16 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: "iot",
   },
   aot: {
-    platforms: "Desktop apps built natively on Windows x64 or macOS arm64.",
+    platforms: "Desktop apps built natively on Windows x64, Linux x64 or macOS arm64.",
     notes: [
-      "[Mini AOT](/guides/aot/) runs a native image without JavaScriptCore. Apple silicon requires a [local toolchain](/guides/aot/#building-on-apple-silicon). Use `--no-aot` for other targets and embedded hosts.",
+      "[Mini AOT](/guides/aot/) runs a native image without JavaScriptCore. [Linux x64](/guides/aot/#building-on-linux-x64) and [Apple silicon](/guides/aot/#building-on-apple-silicon) require a local toolchain. Use `--no-aot` for other targets and embedded hosts.",
       "`sk dev` always runs the JavaScript with hot reload.",
     ],
     example: true,
   },
   intl: {
-    platforms: "Windows and Linux. macOS apps use the system's ICU and always have every locale.",
+    platforms:
+      "Windows and Linux JIT builds. Mini on Windows also honors this setting. macOS apps and Mini on Linux use the system ICU.",
     notes: [
       "`sk dev` always has every locale.",
       'With `"full"`, Mini AOT and single-file builds embed the locale data. Other builds ship `icu.skpk` beside the executable. If the file is missing, the app runs as if `"invariant"` and says so on stderr.',
@@ -366,10 +367,10 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   keep: { since: "0.15.0", default: "`[]`", example: ["webgpu"] },
   remove: { since: "0.15.0", default: "`[]`", example: ["lottie"] },
   publishSingleFile: {
-    platforms: "Windows and Linux. A macOS app is a bundle: `sk publish` refuses the option for macOS.",
+    platforms: "Windows and Linux. On macOS, omit this option and ship the signed `.app` bundle.",
     notes: [
-      "For JavaScriptCore releases, this setting puts asset packs and any ICU data inside the executable. It has no effect on debug builds.",
-      "On Windows, [Mini AOT](/guides/aot/#what-you-ship) always embeds the main image, assets and ICU data. Worker and audio worklet images still ship beside the executable.",
+      "This setting applies only to release builds. With JavaScriptCore, it puts asset packs and any required ICU data inside the executable.",
+      "[Mini AOT](/guides/aot/#what-you-ship) always embeds the main image and assets. Set this option to `true` to embed all worker and audio worklet images too. By default, each module ships in a separate library beside the executable.",
     ],
     example: true,
     since: "0.6.0",

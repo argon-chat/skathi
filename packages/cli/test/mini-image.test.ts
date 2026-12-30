@@ -27,6 +27,7 @@ const repo = resolve(import.meta.dir, "../../..");
 const compiler = repoSkAot(repo);
 const pin = pinnedCompilerInfo(loadPin());
 const mac = currentPlatform() === "macos";
+const linux = currentPlatform() === "linux";
 const template = REPO_RELEASE_EXE && imageTemplatePath({ exe: REPO_RELEASE_EXE });
 const sha = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 const preludes = ["globalThis.first = 1;", "globalThis.second = 2;"] as const;
@@ -63,7 +64,7 @@ test.skipIf(
     const root = mkdtempSync(join(tmpdir(), "sk-mini-image-"));
     try {
       const source = join(root, "host.ts");
-      const host = join(root, mac ? "host" : "host.exe");
+      const host = join(root, mac || linux ? "host" : "host.exe");
       const reply = join(root, "host.json");
       const checked = join(root, "checked.json");
       writeFileSync(reply, JSON.stringify(info));
@@ -100,7 +101,7 @@ test.skipIf(
       const sk = resolve(import.meta.dir, "../cli/sk.ts");
       const out = join(root, "dist");
       const contents = join(out, "minimal.app", "Contents");
-      const exe = mac ? join(contents, "MacOS", "minimal") : join(out, "minimal.exe");
+      const exe = mac ? join(contents, "MacOS", "minimal") : join(out, linux ? "minimal" : "minimal.exe");
       const container = mac ? join(contents, "Frameworks", "app.image.dylib") : null;
       const work = join(out, ".sk");
       const image = join(work, "aot", "app.image");
@@ -136,7 +137,13 @@ test.skipIf(
         meta: { entry: "src/main.ts", host: { variant: "mini" }, publishDevtools: true },
       });
       expect(payload.entries.map((entry) => entry.name).sort()).toEqual(
-        [NAMES.META, NAMES.WINDOW, NAMES.NATIVE_MANIFEST, "assets/hello.txt"].sort(),
+        [
+          NAMES.META,
+          NAMES.WINDOW,
+          NAMES.NATIVE_MANIFEST,
+          ...(linux ? [NAMES.NATIVE_IMAGE] : []),
+          "assets/hello.txt",
+        ].sort(),
       );
       const packed = payload.bytes(payload.find(KIND.NATIVE_MANIFEST, NAMES.NATIVE_MANIFEST)!);
       expect(Buffer.from(packed)).toEqual(readFileSync(manifest));
@@ -154,6 +161,10 @@ test.skipIf(
         expect(readFileSync(join(work, "entitlements.plist"), "utf8")).not.toContain("allow-jit");
         const signed = Bun.spawnSync(["codesign", "--verify", "--deep", "--strict", join(out, "minimal.app")]);
         expect(signed.exitCode, signed.stderr.toString()).toBe(0);
+      } else if (linux) {
+        const entry = payload.find(KIND.NATIVE_IMAGE, NAMES.NATIVE_IMAGE)!;
+        expect(entry.start % 4096).toBe(0);
+        expect(sha(payload.bytes(entry))).toBe(sha(readFileSync(image)));
       } else {
         expect(readPe(exe).sections.map((s) => s.name)).toEqual(expect.arrayContaining(Object.values(APP_SECTIONS)));
         expect(sha(readImageSections(readFileSync(exe), APP_SECTIONS)!)).toBe(sha(readFileSync(image)));

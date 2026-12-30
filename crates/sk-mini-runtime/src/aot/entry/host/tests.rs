@@ -90,7 +90,7 @@ fn native_host_deferred_registration_preserves_intrinsics_and_lazy_accessors() {
         sync::atomic::{AtomicUsize, Ordering},
     };
     static READS: AtomicUsize = AtomicUsize::new(0);
-    #[skathi_macros::aot_fn]
+    #[redjs::host_fn]
     unsafe fn line(_: *mut c_void, _: *mut c_void) -> u64 {
         READS.fetch_add(1, Ordering::Relaxed);
         enc_i32(42)

@@ -21,7 +21,7 @@ harness = false
 # Runtime-typed module callbacks used by the separate sk-capi library.
 c_api = []
 battery = ["sk-runtime/battery"]
-# Native-image host for Windows x64 and macOS arm64, built with --no-default-features.
+# Native-image host for Windows x64, Linux x64 and macOS arm64, built with --no-default-features.
 mini = ["prod", "sk-mini-runtime/mini"]
 # Compatibility with embedders that still select this feature.
 runtime-shaders = ["gpui_platform/runtime_shaders"]

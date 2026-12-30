@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { groupIcon, type IconImage } from "./icon";
-import { appendImageSections, withUnwindTable, type ImageSectionNames } from "./image-sections";
+import { appendImages, withUnwindTable, type PeImage } from "./image-sections";
 import {
   ERROR_LOCK_VIOLATION,
   ERROR_SHARING_VIOLATION,
@@ -50,7 +50,7 @@ export interface StampOptions {
   versionInfo?: Uint8Array;
   subsystem?: "gui" | "console" | "keep";
   /** Native images to append as sections of the exe ("publishSingleFile"), after the resources. */
-  images?: { image: Uint8Array; names: ImageSectionNames; kernels?: Uint8Array | undefined }[];
+  images?: PeImage[];
   log?: (line: string) => void;
 }
 
@@ -200,10 +200,8 @@ export function stamp(options: StampOptions): StampResult {
     }
     // Last: a resource update rewrites the sections behind .rsrc.
     if (options.images?.length) {
-      let bytes: Uint8Array = new Uint8Array(readFileSync(partial));
-      for (const { image, names, kernels } of options.images) bytes = appendImageSections(bytes, image, names, kernels);
-      bytes = withUnwindTable(
-        bytes,
+      const bytes = withUnwindTable(
+        appendImages(new Uint8Array(readFileSync(partial)), options.images),
         options.images.map((i) => i.names),
       );
       writeFileSync(partial, bytes);

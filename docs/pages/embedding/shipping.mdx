@@ -56,7 +56,7 @@ sk payload info app.skpk --expect-version 2.1.0 --workload target/release/player
 
 ## AOT for your own executable
 
-[Mini AOT](/guides/aot/) requires a standalone host for Windows x64 or macOS arm64. Rust embedders use JavaScriptCore. If the app sets `"aot": true`, pass `--no-aot` when you build its payload.
+[Mini AOT](/guides/aot/) requires a standalone host for Windows x64, Linux x64 or macOS arm64. Rust embedders use JavaScriptCore. If the app sets `"aot": true`, pass `--no-aot` when you build its payload.
 
 ```sh
 sk publish ./app --payload-only --no-aot

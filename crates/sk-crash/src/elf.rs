@@ -106,6 +106,15 @@ unsafe fn gnu_build_id(mut at: usize, size: usize) -> Option<[u8; 16]> {
 }
 
 pub fn module_at(pc: usize) -> Option<Module> {
+    if let Some(image) = crate::NATIVE_IMAGE.get()
+        && pc.wrapping_sub(image.as_ptr().addr()) < image.len()
+    {
+        let mut module = Module::new(image.as_ptr().addr());
+        for ch in "app.image".chars() {
+            module.push_name(ch);
+        }
+        return Some(module);
+    }
     let loaded = find(pc)?;
     let mut module = Module::new(loaded.base);
     // SAFETY: the loader's names and this process's own link are NUL-terminated.

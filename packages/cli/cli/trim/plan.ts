@@ -93,13 +93,14 @@ export function openTrimmable(host: ResolvedHost): Trimmable {
 export interface TrimInput {
   config: AppConfig;
   host: Trimmable;
+  embeddedScripts?: number;
   /** The app's bundle. */
   script: AppScript;
   assets: readonly AssetFile[];
   warn: (line: string) => void;
 }
 
-export function trimHost({ config, host, script, assets, warn }: TrimInput): Trimmed {
+export function trimHost({ config, host, script, assets, warn, embeddedScripts }: TrimInput): Trimmed {
   const { exe: whole, table } = host;
   const files = assets.filter(({ key }) => CODE_FILE.test(key));
   const usage = readUsage(
@@ -117,7 +118,7 @@ export function trimHost({ config, host, script, assets, warn }: TrimInput): Tri
   const { removed, kept, forced } = chooseParts(table.parts, usage, config);
   for (const { part, why } of forced)
     warn(`"remove" in sk.config.json takes ${part.shown} out, but the app uses it: ${why}`);
-  const exe = removed.length ? cutHost(whole, table, removed) : whole;
+  const exe = removed.length ? cutHost(whole, table, removed, embeddedScripts) : whole;
   return {
     exe,
     removed: removed.map(({ name, shown }) => ({

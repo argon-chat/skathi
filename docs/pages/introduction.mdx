@@ -41,7 +41,7 @@ mount(App);
 
 ## What happens under the hood
 
-The Vue or Svelte renderer connects your components to a native element tree. Rust handles layout, drawing, windows, and platform services. JavaScriptCore runs the application’s JavaScript during development and in standard builds. On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/) runs a compiled image without JavaScriptCore.
+The Vue or Svelte renderer connects your components to a native element tree. Rust handles layout, drawing, windows, and platform services. JavaScriptCore runs the application’s JavaScript during development and in standard builds. On Windows x64, Linux x64 and macOS arm64, [Mini AOT](/guides/aot/) runs a compiled image without JavaScriptCore.
 
 There is no WebView in this rendering path. CSS and web-compatible APIs are implemented by the SDK, which means their support has explicit boundaries. Check [CSS coverage](/css/) and [web platform coverage](/web-platform/) when bringing an existing component over.
 

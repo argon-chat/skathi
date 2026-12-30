@@ -75,11 +75,7 @@ const EXTERNAL_BOXED_CALLS: usize = if cfg!(target_arch = "aarch64") {
     0
 };
 const ENTRY_SAVES: usize = if cfg!(target_arch = "aarch64") { 18 } else { 6 };
-const REGEXP_MATCH_OUTPUT: usize = if cfg!(target_os = "macos") {
-    0x98a0 / 8
-} else {
-    0x9890 / 8
-};
+const REGEXP_MATCH_OUTPUT: usize = if cfg!(unix) { 0x98a0 / 8 } else { 0x9890 / 8 };
 const NO_SHAPE: u64 = 0x8000_000e;
 // Equal cursor and limit force the large-array write barrier through RememberElement.
 static EMPTY_STORE_LOG: [u64; 2] = [0; 2];
