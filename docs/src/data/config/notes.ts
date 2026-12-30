@@ -342,11 +342,10 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: true,
   },
   intl: {
-    platforms:
-      "Windows and Linux JIT builds. Mini on Windows also honors this setting. macOS apps and Mini on Linux use the system ICU.",
+    platforms: "Windows and Linux JIT builds, plus Mini AOT on Windows. macOS apps use the system ICU.",
     notes: [
-      "`sk dev` always has every locale.",
-      'With `"full"`, Mini AOT and single-file builds embed the locale data. Other builds ship `icu.skpk` beside the executable. If the file is missing, the app runs as if `"invariant"` and says so on stderr.',
+      'With `"full"`, Mini AOT on Windows and single-file JIT builds embed the locale data. If a JIT build needs `icu.skpk` and the file is missing, the app falls back to `"invariant"` and says so on stderr.',
+      "On Linux, Mini ignores `intl` even in single-file builds. The available locales depend on the target system's ICU data.",
       "[Best practices](/guides/best-practices/#choose-how-much-locale-data-to-ship) shows what changes in invariant mode.",
     ],
     example: "invariant",
@@ -370,7 +369,8 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     platforms: "Windows and Linux. On macOS, omit this option and ship the signed `.app` bundle.",
     notes: [
       "This setting applies only to release builds. With JavaScriptCore, it puts asset packs and any required ICU data inside the executable.",
-      "[Mini AOT](/guides/aot/#what-you-ship) always embeds the main image and assets. Set this option to `true` to embed all worker and audio worklet images too. By default, each module ships in a separate library beside the executable.",
+      "On Windows and Linux, [Mini AOT](/guides/aot/#what-you-ship) always embeds the main image and assets. Set this option to `true` to embed all worker and audio worklet images too. By default, each module ships in a separate library beside the executable.",
+      "On macOS, Mini puts the main image in a signed `.dylib` under `Contents/Frameworks` and any asset packs under `Contents/Resources` in the app bundle.",
     ],
     example: true,
     since: "0.6.0",
