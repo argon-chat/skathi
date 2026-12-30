@@ -11,7 +11,7 @@ use crate::aot::{
 mod tests;
 
 type Ptr = *const *const RuntimeTable;
-const EVAL_DISABLED: &str = "JavaScript source evaluation is disabled in mini. Compile the code ahead of time or use sk build --aot.";
+const EVAL_DISABLED: &str = "JavaScript source evaluation is disabled in Mini AOT. Compile the code ahead of time or use sk build --no-aot.";
 
 fn eval_error(c: &mut Calls<'_>) -> u64 {
     match errors::make(c, builtin::EvalError.id, EVAL_DISABLED) {
@@ -20,12 +20,14 @@ fn eval_error(c: &mut Calls<'_>) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn check_eval(p: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn check_eval(p: Ptr) -> u64 {
     // SAFETY: this operation runs in the current realm.
     eval_error(unsafe { calls(p) })
 }
 
-unsafe extern "sysv64" fn direct_eval(
+#[skathi_macros::aot_fn]
+unsafe fn direct_eval(
     p: Ptr,
     text: u64,
     _request: u32,
@@ -47,7 +49,8 @@ unsafe extern "sysv64" fn direct_eval(
     }
 }
 
-unsafe extern "sysv64" fn reserved<const SLOT: usize>() {
+#[skathi_macros::aot_fn]
+unsafe fn reserved<const SLOT: usize>() {
     // SAFETY: the two trap entries have no argument ABI, only the pinned current instance.
     unsafe { active_calls() }.fail(format!(
         "AOT image called reserved entry {}. Rebuild the image.",
@@ -55,16 +58,14 @@ unsafe extern "sysv64" fn reserved<const SLOT: usize>() {
     ));
 }
 
-unsafe extern "system" {
-    fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
-}
-
 impl super::Instance<'_> {
     pub(crate) fn enable_worker_termination(&mut self) -> Result<(), String> {
-        // AOTInstanceLayout reserves the first 16 KiB of the 1 MiB prefix for loop polls.
         // Align the storage before prepare publishes any pointers into it.
-        const PREFIX: usize = (1 << 20) / 8;
-        const PAGE: usize = 4096;
+        const PAGE: usize = if cfg!(target_arch = "aarch64") {
+            16384
+        } else {
+            4096
+        };
         let layout = &mut self.layout;
         let words = &mut layout.words;
         let end = words.len();
@@ -74,9 +75,13 @@ impl super::Instance<'_> {
         words.copy_within(..end, shift);
         layout.base += shift;
         layout.statics = layout.statics.start + shift..layout.statics.end + shift;
-        let page = layout.base - PREFIX;
+        let page = if cfg!(target_arch = "aarch64") {
+            layout.base + PAGE / 8
+        } else {
+            layout.base - (1 << 20) / 8
+        };
         if page < layout.statics.end
-            || page + PAGE / 8 > layout.base
+            || page + PAGE / 8 > words.len()
             || !words[page..page + PAGE / 8].iter().all(|&word| word == 0)
         {
             return Err("The AOT image has no separate loop poll page.".into());
@@ -99,9 +104,7 @@ fn poll(c: &mut Calls<'_>, stack: usize) -> u64 {
         c.failed = 1;
         return 0;
     }
-    let (mut low, mut high) = (0, 0);
-    // SAFETY: Windows writes two pointer-sized stack limits for the executing thread.
-    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let (low, high) = crate::engine::stack_limits();
     const STACK_RESERVE: usize = 64 * 1024;
     if stack < low.saturating_add(STACK_RESERVE) || stack > high {
         return match errors::make(
@@ -117,12 +120,14 @@ fn poll(c: &mut Calls<'_>, stack: usize) -> u64 {
     0
 }
 
-unsafe extern "sysv64" fn before(p: Ptr, sp: usize) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn before(p: Ptr, sp: usize) -> u64 {
     // SAFETY: the entry stub supplies its caller's stack pointer.
     poll(unsafe { calls(p) }, sp)
 }
 
-unsafe extern "sysv64" fn slow(p: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn slow(p: Ptr) -> u64 {
     let marker = 0usize;
     // SAFETY: this operation runs on the image thread.
     poll(unsafe { calls(p) }, std::ptr::from_ref(&marker) as usize)
@@ -137,7 +142,8 @@ fn prologue(c: &mut Calls<'_>, address: usize) -> Option<(usize, usize, usize)> 
     result
 }
 
-unsafe extern "sysv64" fn resume(p: Ptr, address: usize) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn resume(p: Ptr, address: usize) -> OperationResult {
     // SAFETY: the image owns the return address and code mapping until this call returns.
     let c = unsafe { calls(p) };
     let exception = poll(c, std::ptr::from_ref(&address) as usize);
@@ -149,8 +155,9 @@ unsafe extern "sysv64" fn resume(p: Ptr, address: usize) -> OperationResult {
     OperationResult { value, exception }
 }
 
-unsafe extern "sysv64" fn bytes(p: Ptr, address: usize) -> OperationResult {
-    // SAFETY: the raw pair is returned in rax and rdx, both words describe the frame.
+#[skathi_macros::aot_fn]
+unsafe fn bytes(p: Ptr, address: usize) -> OperationResult {
+    // SAFETY: both words of the returned pair describe the caller's frame.
     let c = unsafe { calls(p) };
     let (_, below, above) = prologue(c, address).unwrap_or_default();
     OperationResult {

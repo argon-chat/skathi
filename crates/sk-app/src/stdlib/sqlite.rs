@@ -49,7 +49,7 @@ mod scope;
 mod statement;
 #[cfg(feature = "sqlite")]
 mod transaction;
-#[cfg(feature = "sqlite")]
+#[cfg(all(feature = "sqlite", not(feature = "mini")))]
 pub(super) use guard::limits;
 #[cfg(all(feature = "sqlite", test))]
 mod tests;

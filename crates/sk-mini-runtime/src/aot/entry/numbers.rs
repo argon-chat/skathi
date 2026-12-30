@@ -533,7 +533,8 @@ pub(super) fn method(
     string(c, value)
 }
 
-unsafe extern "sysv64" fn radix_number(instance: Ptr, n: f64, radix: i32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn radix_number(instance: Ptr, n: f64, radix: i32) -> u64 {
     // SAFETY: the stub keeps the allocating instance live through the call.
     let c = unsafe { calls(instance) };
     radix_string(n, radix)
@@ -541,16 +542,19 @@ unsafe extern "sysv64" fn radix_number(instance: Ptr, n: f64, radix: i32) -> u64
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn radix_i32(instance: Ptr, n: i32, radix: i32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn radix_i32(instance: Ptr, n: i32, radix: i32) -> u64 {
     // SAFETY: the integer variant has the same instance and result.
     unsafe { radix_number(instance, n.into(), radix) }
 }
 
-pub(super) extern "sysv64" fn int32(n: f64) -> usize {
+#[skathi_macros::aot_fn]
+pub(super) fn int32(n: f64) -> usize {
     ((n.trunc() % 4294967296.) as i64 as u32) as usize
 }
 
-unsafe extern "sysv64" fn to_number(instance: Ptr, value: u64) -> f64 {
+#[skathi_macros::aot_fn]
+unsafe fn to_number(instance: Ptr, value: u64) -> f64 {
     // SAFETY: the stub keeps its primitive operand and its instance live.
     let c = unsafe { calls(instance) };
     coerce(c, value).unwrap_or_else(|e| {
@@ -559,7 +563,8 @@ unsafe extern "sysv64" fn to_number(instance: Ptr, value: u64) -> f64 {
     })
 }
 
-unsafe extern "sysv64" fn boxed(instance: Ptr, value: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn boxed(instance: Ptr, value: u64) -> OperationResult {
     // SAFETY: NumberOfAnyValue receives a rooted argument to the Number constructor.
     let c = unsafe { calls(instance) };
     let value = intrinsic(c, js::NUMBER, &[value]).unwrap_or_else(|e| c.fail(e));
@@ -580,17 +585,20 @@ unsafe fn units<T: Copy + Into<u16>>(ptr: *const T, len: u32) -> String {
         .collect()
 }
 
-unsafe extern "sysv64" fn parse<T: Copy + Into<u16>>(ptr: *const T, len: u32, radix: i32) -> f64 {
+#[skathi_macros::aot_fn]
+unsafe fn parse<T: Copy + Into<u16>>(ptr: *const T, len: u32, radix: i32) -> f64 {
     // SAFETY: the operation specifies the element width of the borrowed range.
     parse_int(&unsafe { units(ptr, len) }, radix)
 }
 
-unsafe extern "sysv64" fn convert<T: Copy + Into<u16>>(ptr: *const T, len: u32) -> f64 {
+#[skathi_macros::aot_fn]
+unsafe fn convert<T: Copy + Into<u16>>(ptr: *const T, len: u32) -> f64 {
     // SAFETY: the operation specifies the element width of the borrowed range.
     parse_number(&unsafe { units(ptr, len) })
 }
 
-extern "sysv64" fn parse_numeric(n: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn parse_numeric(n: f64) -> f64 {
     if n == 0. {
         return 0.;
     }
@@ -703,7 +711,8 @@ fn binary(c: &mut Calls<'_>, op: usize, a: u64, b: u64) -> Result<u64, String> {
     }))
 }
 
-unsafe extern "sysv64" fn arithmetic<const OP: usize>(p: Ptr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn arithmetic<const OP: usize>(p: Ptr, a: u64, b: u64) -> OperationResult {
     // SAFETY: the stub keeps both operands alive through JS conversions.
     let c = unsafe { calls(p) };
     let value = binary(c, OP, a, b).unwrap_or_else(|e| c.fail(e));
@@ -733,7 +742,8 @@ fn unary(c: &mut Calls<'_>, op: usize, arg: u64) -> Result<u64, String> {
     .bits)
 }
 
-unsafe extern "sysv64" fn unary_operation<const OP: usize>(p: Ptr, arg: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn unary_operation<const OP: usize>(p: Ptr, arg: u64) -> OperationResult {
     // SAFETY: the current frame roots the converted operand.
     let c = unsafe { calls(p) };
     let value = unary(c, OP, arg).unwrap_or_else(|e| c.fail(e));
@@ -798,7 +808,8 @@ fn compare(c: &mut Calls<'_>, op: usize, a: u64, b: u64) -> Result<bool, String>
     }))
 }
 
-unsafe extern "sysv64" fn comparison<const OP: usize>(p: Ptr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn comparison<const OP: usize>(p: Ptr, a: u64, b: u64) -> OperationResult {
     // SAFETY: the active frame roots both operands until conversions finish.
     let c = unsafe { calls(p) };
     let value = compare(c, OP, a, b)
@@ -810,7 +821,8 @@ unsafe extern "sysv64" fn comparison<const OP: usize>(p: Ptr, a: u64, b: u64) ->
     }
 }
 
-extern "sysv64" fn checked_sum(word: i64, addend: i64) -> i64 {
+#[skathi_macros::aot_fn]
+fn checked_sum(word: i64, addend: i64) -> i64 {
     // A checked sum is biased by 2^52, with overflowing integers carried as doubles.
     const BIAS: i64 = 1 << 52;
     let carried = word.wrapping_sub(BIAS);
@@ -829,13 +841,15 @@ extern "sysv64" fn checked_sum(word: i64, addend: i64) -> i64 {
 
 const MAX_TRACKED: i64 = (1 << 62) - 1;
 
-extern "sysv64" fn try_integer(value: u64) -> i64 {
+#[skathi_macros::aot_fn]
+fn try_integer(value: u64) -> i64 {
     dec_f64(value)
         .filter(|n| n.abs() <= MAX_TRACKED as f64 && n.fract() == 0.)
         .map_or(i64::MIN, |n| n as i64)
 }
 
-extern "sysv64" fn round_bound(n: f64, flags: u32) -> i64 {
+#[skathi_macros::aot_fn]
+fn round_bound(n: f64, flags: u32) -> i64 {
     if n.is_nan() {
         if flags & 2 != 0 {
             MAX_TRACKED
@@ -848,7 +862,8 @@ extern "sysv64" fn round_bound(n: f64, flags: u32) -> i64 {
     }
 }
 
-unsafe extern "sysv64" fn mixed<const OP: usize>(p: Ptr, value: u64, flags: u32, n: f64) -> f64 {
+#[skathi_macros::aot_fn]
+unsafe fn mixed<const OP: usize>(p: Ptr, value: u64, flags: u32, n: f64) -> f64 {
     // SAFETY: the active frame supplies one rooted operand and one unboxed double.
     let c = unsafe { calls(p) };
     let other = coerce(c, value).unwrap_or_else(|e| {
@@ -868,7 +883,8 @@ unsafe extern "sysv64" fn mixed<const OP: usize>(p: Ptr, value: u64, flags: u32,
     }
 }
 
-unsafe extern "sysv64" fn to_length(p: Ptr, value: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn to_length(p: Ptr, value: u64) -> OperationResult {
     // SAFETY: the stub holds the operand across any user-defined conversion.
     let c = unsafe { calls(p) };
     let value = coerce(c, value)

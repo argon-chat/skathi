@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { create } from "../../cli/cli/create";
 import { launch } from "../src/index";
 import { until } from "./_edited-app";
-import { build, miniHost, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
+import { build, miniHost, miniPlatform, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
 
 test.skipIf(!miniHost)(
   "the Vue and Svelte starters fetch their packaged greeting, count clicks and reset",
@@ -15,7 +15,7 @@ test.skipIf(!miniHost)(
         ["svelte", "svelte-starter", "Svelte Starter"],
       ] as const) {
         const source = join(work, "source", template);
-        create(source, { name, template, platforms: ["windows"], agents: "none" });
+        create(source, { name, template, platforms: [miniPlatform], agents: "none" });
         const { out: exe } = await build(work, name, source, "debug");
         const app = await launch({ app: name, exe, packaged: name });
         try {

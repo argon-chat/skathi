@@ -1,5 +1,5 @@
 ---
-import { checkGroups, codeUrl, retiredCodes } from "../../lib/check";
+import { checkGroups, codeUrl, retiredCodes, severityLabel } from "../../lib/check";
 import { inline } from "../../lib/reference";
 ---
 
@@ -43,7 +43,7 @@ import { inline } from "../../lib/reference";
                 </td>
                 <td>
                   <span class="check-severity" data-severity={info.severity}>
-                    {info.severity}
+                    {severityLabel(info)}
                   </span>
                 </td>
                 <td set:html={inline(info.title.charAt(0).toUpperCase() + info.title.slice(1))} />

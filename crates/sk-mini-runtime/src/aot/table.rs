@@ -47,17 +47,20 @@ pub struct RuntimeTable {
 macro_rules! unary {
     ($slots:ident, $($index:expr => $method:ident),+ $(,)?) => {
         $(
-            extern "sysv64" fn $method(x: f64) -> f64 { x.$method() }
+            #[skathi_macros::aot_fn]
+            fn $method(x: f64) -> f64 { x.$method() }
             $slots[$index] = $method as *const ();
         )+
     };
 }
 
-extern "sysv64" fn fmod(x: f64, y: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn fmod(x: f64, y: f64) -> f64 {
     x % y
 }
 
-pub(super) extern "sysv64" fn pow(x: f64, y: f64) -> f64 {
+#[skathi_macros::aot_fn]
+pub(super) fn pow(x: f64, y: f64) -> f64 {
     if y.is_nan() || x.abs() == 1. && y.is_infinite() {
         f64::NAN
     } else {
@@ -65,15 +68,18 @@ pub(super) extern "sysv64" fn pow(x: f64, y: f64) -> f64 {
     }
 }
 
-extern "sysv64" fn atan2(y: f64, x: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn atan2(y: f64, x: f64) -> f64 {
     y.atan2(x)
 }
 
-extern "sysv64" fn hypot(x: f64, y: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn hypot(x: f64, y: f64) -> f64 {
     x.hypot(y)
 }
 
-extern "sysv64" fn hypot3(x: f64, y: f64, z: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn hypot3(x: f64, y: f64, z: f64) -> f64 {
     x.hypot(y).hypot(z)
 }
 
@@ -91,7 +97,6 @@ impl Default for RuntimeTable {
         slots[op::MATH_HYPOT] = hypot as *const ();
         slots[op::MATH_HYPOT3] = hypot3 as *const ();
         super::string::install(&mut slots);
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         super::entry::install(&mut slots);
         for &(raw, operation) in super::abi::RAW_ENTRIES {
             slots[raw] = slots[operation];
@@ -137,7 +142,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     fn pinned_table_has_no_unbound_entries() {
         let table = RuntimeTable::default();
         let missing: Vec<_> = table

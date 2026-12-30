@@ -246,14 +246,16 @@ impl Calls<'_> {
 
 type Ptr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn create(p: Ptr, proto: u64, _small: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn create(p: Ptr, proto: u64, _small: u32) -> u64 {
     // SAFETY: the stub holds an active instance and rooted prototype.
     let c = unsafe { calls(p) };
     c.new_object(if proto == 0 { NULL } else { proto })
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn strict_eq(p: Ptr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn strict_eq(p: Ptr, a: u64, b: u64) -> OperationResult {
     // SAFETY: both operands are rooted by the active frame.
     let c = unsafe { calls(p) };
     OperationResult {
@@ -262,24 +264,28 @@ unsafe extern "sysv64" fn strict_eq(p: Ptr, a: u64, b: u64) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn to_boolean(p: Ptr, value: u64) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn to_boolean(p: Ptr, value: u64) -> usize {
     // SAFETY: the active frame owns the boxed operand.
     let c = unsafe { calls(p) };
     usize::from(c.truthy(value))
 }
 
-unsafe extern "sysv64" fn type_of(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn type_of(p: Ptr, value: u64) -> u64 {
     // SAFETY: the instance owns all eight canonical type strings.
     let c = unsafe { calls(p) };
     c.layout.words[c.layout.base + 0x88 / 8 + c.type_index(value)]
 }
 
-unsafe extern "sysv64" fn is_callable(p: Ptr, value: u64) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn is_callable(p: Ptr, value: u64) -> usize {
     // SAFETY: the active frame owns the boxed operand.
     usize::from(unsafe { calls(p) }.callable(value))
 }
 
-unsafe extern "sysv64" fn require_callable(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn require_callable(p: Ptr, value: u64) -> u64 {
     // SAFETY: the active frame owns the boxed operand.
     let c = unsafe { calls(p) };
     if !c.callable(value) {

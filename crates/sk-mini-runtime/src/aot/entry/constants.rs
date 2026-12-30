@@ -330,7 +330,9 @@ impl Calls<'_> {
             .alloc_native(NativeCell::Array(super::Array::new(&raw)?))?;
         let cooked = self
             .vm
-            .alloc_native(NativeCell::Array(super::Array::new(&cooked)?))?;
+            .alloc_native(NativeCell::Array(super::Array::template(
+                &cooked, raw.bits,
+            )?))?;
         super::descriptors::freeze(self, &[raw.bits])?;
         let key = self.layout.intern(&self.image, "raw")?;
         super::objects::store(self, cooked.bits, key, raw.bits)?;
@@ -383,7 +385,8 @@ pub(super) fn compare_literal(
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn literal(instance: InstancePtr, base: u64, id: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn literal(instance: InstancePtr, base: u64, id: u32) -> u64 {
     // SAFETY: this operation receives a rooted cell from the active instance.
     let c = unsafe { calls(instance) };
     let Some(NativeCell::String(s)) = c.vm.native_cell(base) else {
@@ -397,18 +400,27 @@ unsafe extern "sysv64" fn literal(instance: InstancePtr, base: u64, id: u32) -> 
     .unwrap_or_else(|| c.fail(format!("Invalid AOT string literal {id}.")))
 }
 
-// Leaf calls omit Instance. AOTConvention keeps it in r13 on Windows x64.
+// Leaf calls omit Instance.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn impl_leaf() {
+unsafe fn impl_leaf() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!("mov x2, x26","b {compare}",compare=sym impl_literal);
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!("mov rdx, r13","jmp {compare}",compare=sym impl_literal);
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn chars_leaf() {
+unsafe fn chars_leaf() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!("mov x3, x26","b {compare}",compare=sym chars_literal);
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!("mov rcx, r13","jmp {compare}",compare=sym chars_literal);
 }
 
-unsafe extern "sysv64" fn impl_literal(header: *const u8, id: u32, instance: InstancePtr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn impl_literal(header: *const u8, id: u32, instance: InstancePtr) -> u64 {
     // SAFETY: the stub resolves ropes before this leaf. StringImpl's length, character
     // pointer and flags occupy offsets 4, 8 and 16 for both native and image strings.
     let (len, data, flags) = unsafe {
@@ -431,12 +443,8 @@ unsafe extern "sysv64" fn impl_literal(header: *const u8, id: u32, instance: Ins
     }
 }
 
-unsafe extern "sysv64" fn chars_literal(
-    data: *const u8,
-    len: u32,
-    id: u32,
-    instance: InstancePtr,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn chars_literal(data: *const u8, len: u32, id: u32, instance: InstancePtr) -> u64 {
     // SAFETY: the leaf's first two arguments designate a live Latin-1 range.
     let (c, bytes) = unsafe {
         (
@@ -448,12 +456,8 @@ unsafe extern "sysv64" fn chars_literal(
         .unwrap_or_else(|| c.fail(format!("Invalid AOT string literal {id}.")))
 }
 
-unsafe extern "sysv64" fn template(
-    p: InstancePtr,
-    request: u32,
-    module: u32,
-    cell: u32,
-) -> super::OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn template(p: InstancePtr, request: u32, module: u32, cell: u32) -> super::OperationResult {
     // SAFETY: the immutable template request belongs to this image.
     let c = unsafe { calls(p) };
     let value = c
@@ -468,10 +472,8 @@ unsafe extern "sysv64" fn template(
 pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     macro_rules! op {
         ($slot:expr,$name:ident) => {
-            unsafe extern "sysv64" fn $name(
-                instance: *const *const RuntimeTable,
-                number: u32,
-            ) -> u64 {
+            #[skathi_macros::aot_fn]
+            unsafe fn $name(instance: *const *const RuntimeTable, number: u32) -> u64 {
                 // SAFETY: the stub holds the active instance and the constant's image.
                 let c = unsafe { calls(instance) };
                 c.$name(number).unwrap_or_else(|e| c.fail(e))

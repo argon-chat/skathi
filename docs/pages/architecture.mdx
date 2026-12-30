@@ -9,9 +9,9 @@ since: "0.7"
 
 import ArchitectureDiagram from "../src/components/ArchitectureDiagram.astro";
 
-A Skathi app is one process. Your components run in JavaScriptCore, and everything they produce,
-from the element tree to the pixels, is native code in the same process. There is no WebView and no
-second process to talk to.
+Your components, the element tree and the renderer run in one process. JavaScriptCore runs
+the components by default. On Windows x64 and macOS arm64, [AOT builds](/guides/aot/) use Mini to run a native
+image without JavaScriptCore. Neither runtime needs a WebView.
 
 <ArchitectureDiagram caption="One process: a UI thread that runs the app and draws it, platform services in Rust beside it, and other threads for work that must not hold a frame." />
 
@@ -22,8 +22,8 @@ runs and what crosses between them.
 
 A click, a timer or a network answer starts the same path, and all of it runs on the UI thread:
 
-1. **Input.** The window's event reaches the element under the pointer, and the handlers your
-   components attached run in JavaScriptCore.
+1. **Input.** The window's event reaches the element under the pointer, and the runtime calls
+   the handlers your components attached.
 2. **Your code.** The handler changes state. Vue or Svelte works out what that changes and tells the
    renderer.
 3. **The element tree.** The renderer's operations (make an element, set an attribute, change a
@@ -91,12 +91,11 @@ behind an import, and [`skathi:ffi`](/std/dlopen/) calls a C library the app shi
 | ---------------- | ---------------------------------------------------------------------------------------------------- |
 | `sk dev`         | Builds the app, starts the development host and replaces changed modules while the window stays open |
 | `sk check`       | Reads the app as a production build does and [reports](/sk-check/) what will not work                |
-| `sk build`       | Bundles scripts, styles and assets into the **payload** and stamps it into a copy of the host exe    |
-| `sk build --aot` | Also compiles the bundle to a native **image** that the host loads instead of compiling JavaScript   |
+| `sk build`       | Packages the **payload** with the host executable or inside a macOS app bundle                       |
+| `sk build --aot` | Compiles the bundle and startup scripts into a native **image** for Windows x64 or macOS arm64       |
 | `sk publish`     | Makes the release build you hand to users, signed where the platform asks for it                     |
 
-The host is the same program for every app, and you never build it: `sk` downloads the one that
-matches its version. An app differs from another only by its payload. [AOT](/guides/aot/) explains
+`sk` selects a host that matches its version, the runtime and the devtools setting. [AOT](/guides/aot/) explains
 the image, and [Embedding](/embedding/overview/) is the other arrangement, where the host is a
 library inside a program of yours.
 
@@ -109,7 +108,8 @@ For reading the source, and for embedders who pick features:
 | `@skathi-native/runtime` | What the app imports: the renderer glue for Vue and Svelte, the types           |
 | `@skathi-native/cli`     | `sk`: the compilers for components, the bundler, the check, devtools            |
 | redjs                    | JavaScriptCore with the web APIs that need no window: fetch, streams, Web Audio |
-| `sk-runtime`             | The engine inside the host, and the bridge between it and the tree              |
+| `sk-runtime`             | The bridge between the JavaScript engine and the element tree                   |
+| `sk-mini-runtime`        | The Rust runtime for native images on Windows x64 and macOS arm64               |
 | `sk-tree`, `sk-elements` | The element tree and the built-in elements                                      |
 | `sk-css`                 | The CSS engine: parsing, the cascade, computed values                           |
 | skathi-taffy             | Layout                                                                          |

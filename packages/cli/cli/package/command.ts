@@ -130,6 +130,8 @@ export async function packageApp(options: PackageOptions): Promise<PackageResult
     windowsSigningHook(platform, app.windows.sign, signingOptions);
   const prebuilt = options.from !== undefined || options.build === false;
   if (prebuilt) {
+    if (options.aot !== undefined)
+      throw new ConfigError("Selecting --aot or --no-aot requires a build. Remove --no-build or --from.");
     if (options.prebuiltEffects !== undefined)
       throw new ConfigError("--prebuilt-effects requires a build. Remove --no-build or --from.");
     ({ buildDir, exe } = locate(app, platform, options));

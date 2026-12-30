@@ -28,14 +28,14 @@ F12 in an app with devtools off prints why nothing opened, once, to the terminal
 
 `appDevtools` still exists in that build, so code that calls it does not need a check. `appDevtools.available` is `false`, `isEnabled()` returns `false`, and `open()` returns `false` and prints an advisory.
 
-On Windows x64 and macOS arm64, `sk publish --aot` with `"publishJit": false` and `"publishDevtools": true` uses the `aot-nojit-devtools` workload. The native inspector runs from the app's executable. Console expressions run in the app's interpreter, and the [debugger](/devtools/debugger/#where-it-does-not-work) does not work there. See [Ship without the JIT](/guides/aot/#ship-without-the-jit).
+On Windows x64 and macOS arm64, `sk publish --aot` with `"publishDevtools": true` includes the native inspector. You can inspect the tree, styles and logs. [Mini](/guides/aot/#debugging) cannot evaluate console expressions, take JavaScript heap snapshots or stop at JavaScript breakpoints. Use `sk dev` for those features.
 
 ### Embedded hosts
 
-An app [embedded in your own executable](/embedding/dev-loop/#devtools) runs on whatever host you build. Its devtools are compiled in unless you turn on the `no-devtools` feature of the `skathi` crate. Such a host still honours a payload published without devtools: they start off, as with `"devtools": false`, and no port is opened. On a host with a JIT, `SK_DEVTOOLS=1` or a call to `appDevtools.enable()` can turn them on. A no-JIT host requires the payload to allow devtools. Build the release exe with `no-devtools` to leave them out entirely.
+An app [embedded in your own executable](/embedding/dev-loop/#devtools) runs on whatever host you build. Its devtools are compiled in unless you turn on the `no-devtools` feature of the `skathi` crate. Such a host still honours a payload published without devtools: they start off, as with `"devtools": false`, and no port is opened. `SK_DEVTOOLS=1` or a call to `appDevtools.enable()` can turn them on. Build the release exe with `no-devtools` to leave them out entirely.
 
 ## Why to keep it off for users
 
-The inspector's connection can evaluate JavaScript in your app. It listens on `127.0.0.1` only and requires a token the app writes into a handshake file, but a published build with devtools still lets a program on the same machine that can read that file drive the app. Keep `publishDevtools` off for apps you ship to users.
+On a JavaScriptCore host, the inspector's connection can evaluate JavaScript in your app. It listens on `127.0.0.1` only and requires a token the app writes into a handshake file, but a published build with devtools still lets a program on the same machine that can read that file drive the app. Keep `publishDevtools` off for apps you ship to users.
 
 To inspect a release-like build yourself, use `sk build` (a debug build of the same app, with devtools) or a separate `sk publish` with `publishDevtools` turned on that you do not distribute.

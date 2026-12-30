@@ -1,0 +1,2 @@
+{"app":"runtime-aot","run":2,"attempt":1,"reason":"System CPU averaged 25.58% during sample"}
+{"app":"runtime-mini","run":3,"attempt":1,"reason":"System CPU averaged 58.94% during sample"}

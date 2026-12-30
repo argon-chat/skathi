@@ -1,6 +1,12 @@
 import type english from "../i18n/en/charts";
 import type { Measurement } from "./measurements";
 
+export const runtimeMemory = [
+  { engine: "jit", resident: 89.3, total: 158.4, commit: 213.8 },
+  { engine: "aot", resident: 82.9, total: 148.7, commit: 187.4 },
+  { engine: "mini", resident: 99.5, total: 157.8, commit: 179.5 },
+] as const;
+
 export function comparisonCharts(labels: typeof english) {
   return {
     comparisonSize: {
@@ -25,6 +31,21 @@ export function comparisonCharts(labels: typeof english) {
           ],
         },
       ],
+    },
+    comparisonRuntimes: {
+      title: labels.runtimes.title,
+      labels,
+      unit: "MiB",
+      scale: "group",
+      groups: (["resident", "total", "commit"] as const).map((metric) => ({
+        label: labels.runtimes[metric],
+        bars: runtimeMemory.map((row) => ({
+          label: labels.runtimes[row.engine],
+          value: row[metric],
+          text: row[metric].toFixed(1),
+          highlight: row.engine === "mini",
+        })),
+      })),
     },
     comparisonCalls: {
       title: labels.calls.title,

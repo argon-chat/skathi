@@ -50,12 +50,12 @@ describe("native AOT build provenance", () => {
     const apple = {
       ...info(),
       target: "aarch64-macos",
-      compileOptions: `aarch64;os=macos;references=wide;image=pic;threads=1;default-options@${pin.engine.revision}`,
+      compileOptions: `aarch64;os=macos;references=narrow;image=pic;threads=1;default-options@${pin.engine.revision}`,
     };
     verifyCompilerInfo(apple, pin, apple.target);
     expect(() =>
       verifyCompilerInfo(
-        { ...apple, compileOptions: apple.compileOptions.replace("wide", "narrow") },
+        { ...apple, compileOptions: apple.compileOptions.replace("narrow", "wide") },
         pin,
         apple.target,
       ),

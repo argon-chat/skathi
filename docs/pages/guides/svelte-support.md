@@ -16,7 +16,7 @@ A Skathi app uses its own Svelte 5 compiler and client runtime. By default Svelt
 
 Existing applications and new templates use the **DOM renderer**. It implements the feature table below, including form bindings, transitions and global events. The optional **native renderer** uses Svelte's experimental renderer API and the same native node operations as Skathi's Vue renderer. Both paths draw into the Skathi window.
 
-To try the native renderer, install Svelte 5.59 or later in major 5 and set this option in `sk.config.json`. Keep the existing `mount(App)` entry. Development, hot reload, production bundles and Windows native AOT builds use the setting.
+To try the native renderer, install Svelte 5.59 or later in major 5 and set this option in `sk.config.json`. Keep the existing `mount(App)` entry. Development, hot reload, production bundles and [Mini AOT builds](/guides/aot/) use the setting.
 
 ```json
 { "svelte": { "renderer": "native" } }

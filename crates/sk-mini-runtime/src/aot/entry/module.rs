@@ -122,10 +122,8 @@ fn binding(image: &Image<'_>, index: u32) -> Result<u32, String> {
     Ok(word(record, 0))
 }
 
-unsafe extern "sysv64" fn read(
-    instance: *const *const RuntimeTable,
-    index: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn read(instance: *const *const RuntimeTable, index: u32) -> OperationResult {
     // SAFETY: this operation is synchronous on the active image.
     let c = unsafe { calls(instance) };
     let value = binding(&c.image, index)
@@ -144,7 +142,8 @@ unsafe extern "sysv64" fn read(
     }
 }
 
-unsafe extern "sysv64" fn write<const SLOPPY: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn write<const SLOPPY: bool>(
     instance: *const *const RuntimeTable,
     index: u32,
     value: u64,
@@ -163,7 +162,8 @@ unsafe extern "sysv64" fn write<const SLOPPY: bool>(
     0
 }
 
-unsafe extern "sysv64" fn scope_has_binding(
+#[skathi_macros::aot_fn]
+unsafe fn scope_has_binding(
     instance: *const *const RuntimeTable,
     scope: u64,
     key: u32,
@@ -195,7 +195,8 @@ unsafe extern "sysv64" fn scope_has_binding(
     }
 }
 
-unsafe extern "sysv64" fn enter_once(instance: *const *const RuntimeTable, function: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn enter_once(instance: *const *const RuntimeTable, function: u32) {
     // SAFETY: this operation runs synchronously on the owning instance.
     let c = unsafe { calls(instance) };
     if !c.globals.entered.insert(function) {

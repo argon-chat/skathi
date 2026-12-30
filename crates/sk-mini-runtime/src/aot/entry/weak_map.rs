@@ -148,19 +148,22 @@ pub(super) fn call(
     Ok(map)
 }
 
-unsafe extern "sysv64" fn new_weak_map(instance: *const *const RuntimeTable) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new_weak_map(instance: *const *const RuntimeTable) -> u64 {
     // SAFETY: this is the current image's synchronous allocation stub.
     let c = unsafe { calls(instance) };
     create(c, WeakKind::Map).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn new_weak_set(instance: *const *const RuntimeTable) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new_weak_set(instance: *const *const RuntimeTable) -> u64 {
     // SAFETY: this is the current image's synchronous allocation stub.
     let c = unsafe { calls(instance) };
     create(c, WeakKind::Set).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn weak_set_add(
+#[skathi_macros::aot_fn]
+unsafe fn weak_set_add(
     instance: *const *const RuntimeTable,
     set: u64,
     key: u64,
@@ -174,7 +177,8 @@ unsafe extern "sysv64" fn weak_set_add(
     }
 }
 
-unsafe extern "sysv64" fn weak_map_set(
+#[skathi_macros::aot_fn]
+unsafe fn weak_map_set(
     instance: *const *const RuntimeTable,
     map: u64,
     key: u64,

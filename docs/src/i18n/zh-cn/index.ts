@@ -79,7 +79,7 @@ export default {
   hero: {
     release: "查看更新日志（英文）",
     heading: "用 Vue 写桌面应用**无需浏览器**",
-    lead: "用 TypeScript 编写 Vue 3 或 Svelte 5 组件。Skathi 采用 [GPU 渲染](/architecture/)，无需 Electron 或 WebView。脚本可以在 JavaScriptCore 中运行，也可以[提前编译](/guides/aot/)成机器码。一套代码，分别打包成 Windows、macOS 和 Linux 原生应用。",
+    lead: "用 TypeScript 编写 Vue 3 或 Svelte 5 组件。Skathi 采用 [GPU 渲染](/architecture/)，无需 Electron 或 WebView。默认使用 JavaScriptCore 运行脚本，在 Windows x64 和 macOS arm64 上还可以将脚本[提前编译](/guides/aot/)成机器码。一套代码，分别打包成 Windows、macOS 和 Linux 原生应用。",
   },
   bench: {
     label: "Skathi、Electron 和 Tauri 性能实测",
@@ -110,6 +110,16 @@ export default {
       electron: "4 个进程",
       tauri: "7 个进程",
     },
+    runtimes: {
+      gain: "1,000 行",
+      tab: "AOT",
+      title: "Skathi 空闲时的内存占用",
+      unit: "专用工作集（MiB）· 越低越好",
+      jsc: "JavaScriptCore",
+      legacy: "JavaScriptCore（旧版）",
+      mini: "Rust 运行时",
+      setup: "同一款 Vue 应用 · Windows 11 x64，Ryzen 9 9950X · 取 3 次测试的中位数 · 2026 年 12 月 29 日",
+    },
     setup: "三个框架运行同一款 Vue 应用 · Windows 11 x64，Ryzen 9 9950X · 取 5 次测试的中位数 · 2026 年 11 月 22 日",
     method: "测试方法",
     reproduce: "复现测试",
@@ -128,7 +138,7 @@ export default {
     },
     web: {
       title: "用 Rust 实现的 Web API",
-      text: "脚本在 JavaScriptCore 中运行。fetch、IndexedDB、Web 动画、指针锁定和视图过渡都由原生代码实现。",
+      text: "脚本默认在 JavaScriptCore 中运行。fetch、IndexedDB、Web 动画、指针锁定和视图过渡都由原生代码实现。",
     },
     devtools: {
       title: "热重载与开发者工具",

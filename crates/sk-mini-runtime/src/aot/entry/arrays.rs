@@ -115,7 +115,7 @@ fn given(value: u64) -> Result<Array, String> {
 }
 
 fn make(c: &mut Calls<'_>, array: Array) -> Result<u64, String> {
-    c.vm.alloc_image_array(array)
+    c.vm.alloc_image_cell(NativeCell::Array(array))
 }
 
 fn read<'a>(c: &'a Calls<'_>, address: u64) -> Result<&'a Array, String> {
@@ -696,17 +696,19 @@ fn run(c: &mut Calls<'_>, f: impl FnOnce(&mut Calls<'_>) -> Result<u64, String>)
     f(c).unwrap_or_else(|e| c.fail(e))
 }
 
-// Throwing operations return the exception in rdx for a value, rax for void.
+// Throwing operations return the exception in the second word for a value, the first for void.
 macro_rules! op {
     (value $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> OperationResult {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> OperationResult {
             // SAFETY: the executing image owns this callback context until the stub returns.
             let value = run(unsafe { calls(instance) }, |$c| $body);
             OperationResult { value, exception: 0 }
         }
     };
     (word $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> u64 {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> u64 {
             // SAFETY: the executing image owns this callback context until the stub returns.
             run(unsafe { calls(instance) }, |$c| $body)
         }

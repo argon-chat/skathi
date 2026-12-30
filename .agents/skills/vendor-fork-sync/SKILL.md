@@ -28,18 +28,11 @@ Skathi's root `Cargo.toml` pins taffy for gpui and patches it by path.
 2. Update redjs (`vendor/redjs`) to that engine and its prebuilt hashes; PR there. Then push a tag
    `webkit-slim-<first 12 of the engine>-1` in redjs and set `slim.*` in `pins.txt` from the release's
    `SHA256SUMS`; until then embedders download the full archives.
-3. No-JIT inventories: `bun scripts/aot/no-jit.ts --write` (with `--remove JIT,WebAssembly,Interpreter`)
-   for Windows. macOS inventories can be produced from Windows with `--platform macos-arm64` after the
-   new macOS AOT prebuilt is placed in `vendor/redjs/prebuilt/bun-webkit-macos-arm64`.
-4. ICU: the `icu.root.*` pins change whenever Bun recompresses its ICU data, even with identical
+3. ICU: the `icu.root.*` pins change whenever Bun recompresses its ICU data, even with identical
    content. Decompress the items (zstd frame + `bun_icu_zstd_dict`) and compare before re-pinning.
    Linux `libicudata.a` can be streamed out of the tarball with `tar --wildcards`.
-5. sk-aot's `unlinked.rs` is regenerated from the MSVC link's unresolved-symbol list. Bun's
-   `extern "Rust"` symbols appear as `<crate>.<name>` (the macro takes `name @ crate`). macOS may need
-   extra ones (weak definitions ld64 skips), which only the dispatched sk-aot workflow shows:
-   `gh workflow run sk-aot.yml -R argon-chat/skathi --ref <branch>`.
-6. Worker/worklet AOT images that "cannot be placed beside the app's image" point at a placement bug;
-   a fresh `SK_AOT_CACHE_DIR` per launch reproduces those.
+4. sk-aot's `unlinked.rs` is regenerated from the MSVC link's unresolved-symbol list. Bun's
+   `extern "Rust"` symbols appear as `<crate>.<name>` (the macro takes `name @ crate`).
 
 ### Mini runtime on Windows x64
 

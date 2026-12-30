@@ -219,13 +219,11 @@ export function removedFeatureProblem(
   );
   return (
     `${script ? `the native image of ${script.label}` : "this app's native image"} ${removed.includes("Interpreter") ? "can reach" : "uses"} ${features}, which the ${workload} workload leaves out:\n${shown.join("\n")}\n` +
-    (removed.includes("Interpreter")
-      ? "Use a workload that includes the interpreter, or compile an image with no interpreter dependencies."
-      : `Drop that use, or publish on the workload with the JIT: remove "publishJit": false from sk.config.json.`)
+    "Remove that use or build with --no-aot."
   );
 }
 
-/** The manifest the host checks before it loads `image` (crates/sk-app/src/native_aot.rs). */
+/** The manifest the host checks before it loads `image` (crates/sk-app/src/mini.rs). */
 export function nativeManifest(
   info: CompilerInfo,
   native: NativeImage,

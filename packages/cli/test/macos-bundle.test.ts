@@ -210,10 +210,11 @@ describe("Info.plist", () => {
     expect(() => plistXml({ n: Number.NaN })).toThrow();
   });
 
-  test("entitlements: the JIT always, the microphone and camera only with a usage description", () => {
+  test("Mini omits the JIT entitlement and preserves the requested camera and microphone access", () => {
     expect(entitlements({})).toEqual({ "com.apple.security.cs.allow-jit": true });
     expect(entitlements({}, false)).toEqual({});
-    expect(entitlements({ cameraUsageDescription: "video" }, false)).toEqual({
+    expect(entitlements({ microphoneUsageDescription: "mic", cameraUsageDescription: "video" }, false)).toEqual({
+      "com.apple.security.device.audio-input": true,
       "com.apple.security.device.camera": true,
     });
     expect(entitlements({ microphoneUsageDescription: "m", cameraUsageDescription: "c" })).toEqual({

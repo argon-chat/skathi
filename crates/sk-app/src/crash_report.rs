@@ -7,16 +7,14 @@ use std::sync::OnceLock;
 pub(crate) type Details = (String, Vec<String>);
 
 fn variant() -> &'static str {
-    match (
-        cfg!(feature = "prod"),
-        cfg!(feature = "no-jit"),
-        cfg!(feature = "no-devtools"),
-    ) {
-        (false, ..) => "dev",
-        (true, true, true) => "aot-nojit",
-        (true, true, false) => "aot-nojit-devtools",
-        (true, false, true) => "no-devtools",
-        (true, false, false) => "standard",
+    if !cfg!(feature = "prod") {
+        "dev"
+    } else if cfg!(feature = "mini") {
+        crate::host_info::MINI_VARIANT
+    } else if cfg!(sk_devtools) {
+        "standard"
+    } else {
+        "no-devtools"
     }
 }
 

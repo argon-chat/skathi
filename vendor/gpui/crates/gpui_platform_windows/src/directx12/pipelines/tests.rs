@@ -538,6 +538,29 @@ fn native_renderer_reload_replaces_cached_and_pending_pipelines() -> Result<()> 
 
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_on_demand_pipelines_cache_only_the_requested_primitive() -> Result<()> {
+    let device = super::super::device::Device::new()?;
+    let mut pipelines = Pipelines::new(&device)?;
+    pipelines.prewarm_builtins = false;
+    let format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    pipelines.prewarm(format);
+    assert_eq!(pipelines.app_warm.lock().formats.as_slice(), &[format]);
+    let first = pipelines.pipeline(ShaderModule::Quad, format, 1)?;
+    let again = pipelines.pipeline(ShaderModule::Quad, format, 1)?;
+    assert_eq!(first.as_raw(), again.as_raw());
+    assert_eq!(pipelines.cache.len(), 1);
+    assert!(
+        pipelines
+            .warmed
+            .lock()
+            .iter()
+            .all(|pipeline| { !matches!(pipeline.key.kind, PipelineKind::Primitive(_)) })
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
 fn native_prewarmed_pipelines_serve_their_first_use() -> Result<()> {
     let device = super::super::device::Device::new()?;
     let mut pipelines = Pipelines::new(&device)?;
@@ -756,6 +779,7 @@ fn native_app_effects_are_warmed_only_as_the_prewarm_setting_says() -> Result<()
         );
         let device = super::super::device::Device::new()?;
         let mut pipelines = Pipelines::new(&device)?;
+        pipelines.prewarm_builtins = false;
         pipelines.prewarm(format);
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         while !pipelines.app_warmup.is_idle() {

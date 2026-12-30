@@ -728,7 +728,8 @@ fn host_reads_activation_defined_by_the_image() {
     };
     use redjs::webapi::util::{call, define, get, is_cell, make_fn, FALSE, TRUE, UNDEF};
 
-    unsafe extern "sysv64" fn active(g: G, _: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn active(g: G, _: G) -> u64 {
         let activation = get(g, rjs_global(g), "__SK_ACTIVATION__");
         if !is_cell(activation) {
             return UNDEF;

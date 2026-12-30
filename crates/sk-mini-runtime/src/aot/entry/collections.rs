@@ -196,7 +196,8 @@ fn text_hash(units: impl Iterator<Item = u16>) -> u32 {
     (h & 0xff_ffff).max(1)
 }
 
-unsafe extern "sysv64" fn hash_impl(ptr: *const u8) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn hash_impl(ptr: *const u8) -> u64 {
     // SAFETY: the stub supplies a resolved StringImpl with readable characters.
     unsafe {
         let len = ptr.add(4).cast::<u32>().read() as usize;
@@ -336,7 +337,8 @@ fn build(c: &mut Calls<'_>, owner: u64, map: bool, entries: &[(u64, u64)]) -> Re
     build_with_capacity(c, owner, map, entries, entries.len())
 }
 
-unsafe extern "sysv64" fn reserve(p: InstancePtr, owner: u64, source: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn reserve(p: InstancePtr, owner: u64, source: u64) {
     // SAFETY: the calling stub holds the table and source array live.
     let c = unsafe { calls(p) };
     let Some(NativeCell::Array(a)) = c.vm.native_cell(source) else {
@@ -588,13 +590,15 @@ pub(super) fn method(
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn new<const MAP: bool>(instance: InstancePtr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new<const MAP: bool>(instance: InstancePtr) -> u64 {
     // SAFETY: the allocation belongs to the active image.
     let c = unsafe { calls(instance) };
     create(c, MAP).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn from_iterable<const MAP: bool, const TRY: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn from_iterable<const MAP: bool, const TRY: bool>(
     instance: InstancePtr,
     input: u64,
 ) -> OperationResult {
@@ -613,7 +617,8 @@ unsafe extern "sysv64" fn from_iterable<const MAP: bool, const TRY: bool>(
 
 macro_rules! op {
     ($name:ident,$method:literal $(,$arg:ident)*)=>{
-        unsafe extern "sysv64" fn $name(instance:InstancePtr,owner:u64,$($arg:u64),*)->OperationResult {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(instance:InstancePtr,owner:u64,$($arg:u64),*)->OperationResult {
             // SAFETY: all operands are live in the active frame.
             let c=unsafe{calls(instance)};
             let value=method(c,owner,$method,&[$($arg),*]).unwrap_or_else(|e|c.fail(e));
@@ -628,7 +633,8 @@ op!(add, "add", key);
 op!(delete, "delete", key);
 op!(clear_generic, "clear");
 
-unsafe extern "sysv64" fn clear(instance: InstancePtr, owner: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn clear(instance: InstancePtr, owner: u64) -> u64 {
     // SAFETY: the void variant receives the same receiver as its generic counterpart.
     unsafe { clear_generic(instance, owner) }.exception
 }

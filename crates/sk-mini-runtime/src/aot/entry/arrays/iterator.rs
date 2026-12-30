@@ -320,7 +320,8 @@ pub(super) struct StepResult {
     value: u64,
 }
 
-pub(super) unsafe extern "sysv64" fn straight_step(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn straight_step(
     instance: *const *const RuntimeTable,
     receiver: u64,
 ) -> StepResult {

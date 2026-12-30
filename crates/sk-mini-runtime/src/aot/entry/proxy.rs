@@ -116,7 +116,8 @@ pub(super) fn constructible(c: &Calls<'_>, target: u64) -> bool {
     }
 }
 
-pub(super) unsafe extern "sysv64" fn is_constructor(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn is_constructor(
     instance: *const *const super::RuntimeTable,
     value: u64,
 ) -> usize {

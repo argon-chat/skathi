@@ -20,7 +20,7 @@ Here are a few ways to use isolates.
 
 <Uses />
 
-Everything lives in [`skathi:isolator`](/std/#skathiisolator). Isolates are experimental: what is described here works, and the API and the limits below may move.
+Everything lives in [`skathi:isolator`](/std/#skathiisolator). This module needs JavaScriptCore. Build with `--no-aot` if your app uses isolates. Isolates are experimental: what is described here works, and the API and the limits below may move.
 
 ## A first isolate
 
@@ -78,9 +78,7 @@ if (!support.available) console.warn(support.reason);
 
 `supports(level)` also reports `jit`, `wasm`, `taskTime` and `memoryLimit`: `"hard"`, `"polled"`, `"soft"` or `"none"`. A few cases to know:
 
-- An app running from a [native image](/guides/aot/) has no Low level: its VM runs no other source. Use Moderate there.
 - Max needs Linux 5.11 or later. On macOS it is unavailable inside App Sandbox, and an app embedded through the C interface reports it unavailable.
-- A host built with `no-interpreter` reports every level unavailable.
 - A custom host has to [route the helper](#the-helper-in-your-own-host) for Max.
 
 ## Load code
@@ -517,7 +515,7 @@ A Low isolate is a second global object in the app's VM, with its own built-in p
 
 ## More about Max
 
-The helper is another copy of the host executable. It loads its source independently of the app's AOT image, and its JIT is off: `supports("process").jit` is `false`. Pass `jit: true` to turn it on. A host built without a JIT rejects that with `unsupported`.
+The helper is another copy of the host executable. Its JIT is off by default, so `supports("process").jit` is `false`. Pass `jit: true` to turn it on.
 
 The helper makes its own file calls and connections, under the same grants and per-isolate limits. The app resolves the grants before the helper starts. The shares the app keeps for itself do not apply to a helper.
 

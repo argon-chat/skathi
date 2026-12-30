@@ -26,9 +26,9 @@ export default {
     intro:
       "A release build can skip the JavaScript engine's warm-up. `sk publish --aot` takes the production bundle through Bun's frontend into an intermediate representation, compiles that to native code, and stamps the image into the app. The host runs it instead of parsing and interpreting the bundle.",
     check:
-      "The compiler does best with typed code. `sk check` lists what in your code and your dependencies would break or slow down under AOT, and how much of it is typed.",
+      "`sk check` looks for code that could break or slow down under AOT. It checks your dependencies too and reports how much of the code has types.",
     support:
-      "Windows x64 and Apple silicon for now, and experimental. Without `--aot`, the same app runs on JavaScriptCore.",
+      "[Mini AOT](/guides/aot/) runs native images without shipping JavaScriptCore. Build on Windows x64 or use the local toolchain on Apple silicon.",
     pipeline: {
       label: "How an AOT build is made",
       components: "Components and TypeScript",
@@ -49,7 +49,7 @@ export default {
   simd: {
     title: "SIMD, from JavaScript",
     intro:
-      "`skathi:intrinsics` hands a whole typed array to a native loop. A kernel fuses several operations into one pass, and an AOT build can compile your own formula to an AVX2 or NEON loop.",
+      "`skathi:intrinsics` hands a whole typed array to a native loop. A kernel fuses several operations into one pass. AOT can compile your formula to AVX2 on Windows x64 or NEON on Apple silicon.",
     formula: "`√(x² + y²)` over a million pairs",
     loop: {
       name: "A JavaScript loop",

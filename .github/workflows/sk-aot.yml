@@ -3,8 +3,8 @@ name: sk-aot
 on:
   workflow_call:
     inputs:
-      source_realm_test:
-        description: Run the Windows closed-image integration test
+      check_only:
+        description: Verify the compiler and Mini ABI without uploading an artifact
         type: boolean
         default: false
       ref:
@@ -27,17 +27,12 @@ env:
 
 jobs:
   build:
-    name: sk-aot (${{ matrix.target }})
-    runs-on: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-2025' || 'macos-15' }}
+    name: sk-aot (x86_64-pc-windows-msvc)
+    runs-on: windows-2025
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(inputs.source_realm_test && '["x86_64-pc-windows-msvc"]' || '["x86_64-pc-windows-msvc","aarch64-apple-darwin"]') }}
     env:
-      SK_AOT_TARGET: ${{ matrix.target }}
-      SK_AOT_ASSET: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'sk-aot-windows-x64' || 'sk-aot-macos-arm64' }}
-      SK_AOT_EXT: ${{ matrix.target == 'x86_64-pc-windows-msvc' && '.exe' || '' }}
+      SK_AOT_TARGET: x86_64-pc-windows-msvc
+      SK_AOT_ASSET: sk-aot-windows-x64
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -48,13 +43,8 @@ jobs:
         run: git submodule update --init --depth 1 -- vendor/redjs
       - uses: ./.github/actions/native
         with:
-          target: ${{ matrix.target }}
+          target: ${{ env.SK_AOT_TARGET }}
           cache: sk-aot
-      # The aot-nojit workload redirects the JIT and WebAssembly entry points these inventories list; a
-      # new engine pin fails here until they are reviewed (bun scripts/aot/no-jit.ts --write).
-      - if: runner.os == 'Windows'
-        name: Removed entry points match the pinned engine
-        run: bun scripts/aot/no-jit.ts --check
       - name: Pinned nightly
         shell: bash
         working-directory: tools/sk-aot
@@ -70,7 +60,7 @@ jobs:
             tools/sk-aot/.cache/bun
             tools/sk-aot/.cache/table
             tools/sk-aot/.cache/home
-          key: native-aot-setup-${{ matrix.target }}-${{ hashFiles('packages/cli/aot/toolchain.lock.json', 'tools/sk-aot/setup.ts', 'scripts/aot/generate-table.ts', 'scripts/aot/toolchain.ts', 'vendor/redjs/redjs/pins.txt') }}
+          key: native-aot-setup-${{ env.SK_AOT_TARGET }}-${{ hashFiles('packages/cli/aot/toolchain.lock.json', 'tools/sk-aot/setup.ts', 'scripts/aot/generate-table.ts', 'scripts/aot/toolchain.ts', 'vendor/redjs/redjs/pins.txt') }}
       # Takes a free drive letter with subst for Bun's codegen and removes it before it exits.
       - if: steps.setup-cache.outputs.cache-hit != 'true'
         name: Set up (Bun sources at the pin, C dependencies, table, codegen)
@@ -88,12 +78,13 @@ jobs:
       - name: Build
         shell: pwsh
         working-directory: tools/sk-aot
-        run: cargo fmt --check && cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo fmt --check && cargo build --release --locked --target $env:SK_AOT_TARGET
 
       - name: Check
         shell: bash
         run: |
-          exe="$PWD/tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot$SK_AOT_EXT"
+          bun scripts/aot/mini-abi.ts --check
+          exe="$PWD/tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot.exe"
           "$exe" info | tee "$RUNNER_TEMP/sk-aot-info.json"
           bun -e "
             import { loadPin, verifyCompilerInfo } from './packages/cli/aot/pin';
@@ -106,8 +97,7 @@ jobs:
           "$exe" compile probe.js probe.ir probe.image
           bun -e '
             const image = new Uint8Array(await Bun.file("probe.image").arrayBuffer());
-            const expectedWidth = process.platform === "darwin" ? 0 : 1;
-            if (image[91] !== expectedWidth) throw Error("AOT image reference width differs from the target pin");
+            if (image[91] !== 1) throw Error("AOT image reference width differs from the target pin");
           '
           "$exe" run probe.image | tee run.txt
           grep -q 'aot_active=true probe=42' run.txt
@@ -124,64 +114,18 @@ jobs:
           expect_symbol 'function inner on line 1' '$1 == "F" && $4 == 1 && $6 == "inner"'
           expect_symbol 'call in outer on line 2' '$1 == "C" && $3 == 2 && $5 == "outer"'
 
-      - if: runner.os == 'Windows'
-        name: Closed image permits source in a dedicated VM
-        shell: pwsh
-        env:
-          REDJS_AOT_BUILTIN_TABLE_DIR: ${{ github.workspace }}/tools/sk-aot/.cache/table
-        run: |
-          $probe = Join-Path $env:RUNNER_TEMP probe
-          $env:REDJS_TEST_CLOSED_IMAGE = Join-Path $probe closed.image
-          Push-Location $probe
-          & "${{ github.workspace }}/tools/sk-aot/target/$env:SK_AOT_TARGET/release/sk-aot.exe" compile probe.js closed.ir closed.image --include-builtins --option "exclude=LibraryText,EvaluatedText,HostEvaluatedText,CodeOutsideImage"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Pop-Location
-          cargo test --manifest-path vendor/redjs/redjs/Cargo.toml --target $env:SK_AOT_TARGET --features native-aot --test source_realm -- --ignored
-
       - uses: ./.github/actions/save-compiler-cache
-      - if: ${{ !inputs.source_realm_test }}
+      - if: ${{ !inputs.check_only }}
         name: Package
         shell: bash
         run: |
           mkdir -p sk-aot-out
-          tar -czf sk-aot-out/table.tar.gz -C tools/sk-aot/.cache table
-          gzip -9 -c "tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot$SK_AOT_EXT" > "sk-aot-out/$SK_AOT_ASSET$SK_AOT_EXT.gz"
+          gzip -9 -c "tools/sk-aot/target/$SK_AOT_TARGET/release/sk-aot.exe" > "sk-aot-out/$SK_AOT_ASSET.exe.gz"
           cp "$RUNNER_TEMP/sk-aot-info.json" "sk-aot-out/$SK_AOT_ASSET.info.json"
           ls -l sk-aot-out
-      - if: ${{ !inputs.source_realm_test }}
+      - if: ${{ !inputs.check_only }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.SK_AOT_ASSET }}
           path: sk-aot-out/
           if-no-files-found: error
-
-  macos-apps:
-    if: github.event_name == 'workflow_dispatch' && github.workflow == 'sk-aot'
-    needs: build
-    name: Publish macOS AOT applications
-    runs-on: macos-15
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-          submodules: recursive
-      - uses: ./.github/actions/native
-        with:
-          target: aarch64-apple-darwin
-      - uses: actions/download-artifact@v4
-        with:
-          name: sk-aot-macos-arm64
-          path: .tools/sk-aot
-      - uses: ./.github/actions/macos-aot
-        with:
-          benchmarks: "true"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: macos-aot-measurements
-          path: |
-            target/mac-aot-qualification/*.zip
-            target/mac-aot-qualification/measurements.json
-          if-no-files-found: ignore

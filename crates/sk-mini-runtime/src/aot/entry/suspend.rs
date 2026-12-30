@@ -13,13 +13,15 @@ fn run(c: &mut Calls<'_>, f: impl FnOnce(&mut Calls<'_>) -> Result<u64, String>)
 
 macro_rules! operation {
     (word $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> u64 {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> u64 {
             // SAFETY: the calling stub holds all operands in this active image.
             $crate::aot::entry::suspend::run(unsafe { calls(instance) }, |$c| $body)
         }
     };
     (value $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> OperationResult {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(instance: *const *const RuntimeTable, $($arg: $ty),*) -> OperationResult {
             // SAFETY: the calling stub holds all operands in this active image.
             let value = $crate::aot::entry::suspend::run(unsafe { calls(instance) }, |$c| $body);
             OperationResult { value, exception: 0 }
@@ -36,6 +38,14 @@ const AT_YIELD: u64 = 2 << 56;
 const THROW_INTO_AWAIT: u32 = 1 << 8;
 const COROUTINES: usize = 0x24f0 / 8;
 pub(super) const LAST_RESOLVED: usize = COROUTINES + 5;
+
+fn saved_words(mask: u64) -> usize {
+    if cfg!(target_arch = "aarch64") {
+        2 * mask as usize
+    } else {
+        mask.count_ones() as usize
+    }
+}
 
 fn heap_words(count: usize, pc: u64) -> Result<Words, String> {
     if count > u16::MAX as usize {
@@ -73,7 +83,7 @@ impl Frame {
             .words
             .len()
             .checked_sub(location)
-            .filter(|&i| i >= self.skip && location > self.mask.count_ones() as usize)
+            .filter(|&i| i >= self.skip && location > saved_words(self.mask))
             .ok_or("Invalid AOT suspension map location.")?;
         Ok(self.words[index].as_ptr())
     }
@@ -100,6 +110,29 @@ impl Frame {
         Ok(roots)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn enter(&self, instance: *mut u64, pc: *mut u8, value: u64, mode: u32) -> u64 {
+        // SAFETY: the saved frame is aligned to register pairs and belongs to this image.
+        unsafe {
+            let handler = if mode & THROW_INTO_AWAIT != 0 {
+                (**instance.cast::<*const RuntimeTable>()).slots[op::HANDLE_EXCEPTION]
+            } else {
+                std::ptr::null()
+            };
+            super::arm64::resume(
+                pc,
+                instance,
+                value,
+                mode,
+                self.words.as_ptr(),
+                self.words.len() / 2,
+                cage::base(),
+                handler,
+            )
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     unsafe fn enter(&self, instance: *mut u64, pc: *mut u8, value: u64, mode: u32) -> u64 {
         let result;
         // SAFETY: the image suspended at pc with this stack layout. Recreate the
@@ -188,12 +221,21 @@ unsafe fn capture(
     if pc == 0
         || pc >= c.image.executable().len()
         || bytes > u16::MAX as usize * 8
-        || !bytes.is_multiple_of(8)
+        || !bytes.is_multiple_of(if cfg!(target_arch = "aarch64") { 16 } else { 8 })
     {
         return Err("Invalid suspended AOT frame.".into());
     }
-    // SAFETY: the suspension stub supplies the site word and preserved RBX.
-    let (site, register) = unsafe { (*site, *site.add(1)) };
+    // SAFETY: the suspension stub supplies the site word and, on x64, preserved RBX.
+    let (site, register) = unsafe {
+        (
+            *site,
+            if cfg!(target_arch = "x86_64") {
+                *site.add(1)
+            } else {
+                0
+            },
+        )
+    };
     let mask = (site >> 18) & 3;
     let pairs = (site >> 20) as usize & 15;
     let skip = 2 * if pairs == 15 {
@@ -202,7 +244,7 @@ unsafe fn capture(
         pairs
     };
     let count = bytes / 8;
-    let saved = mask.count_ones() as usize;
+    let saved = saved_words(mask);
     if skip + saved > count {
         return Err("Invalid AOT suspension layout.".into());
     }
@@ -302,7 +344,8 @@ pub(crate) fn resume(vm: &mut Vm, owner: V, input: Result<V, V>) -> Result<(), S
     })
 }
 
-unsafe extern "sysv64" fn save_and_await(
+#[skathi_macros::aot_fn]
+unsafe fn save_and_await(
     instance: *const *const RuntimeTable,
     awaited: u64,
     top: *const u64,
@@ -337,7 +380,7 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 
 impl Frame {
     fn encoded(&self, c: &Calls<'_>, site: u64, asynchronous: bool) -> Words {
-        let skip_top = if self.mask == 3 { 2 } else { 0 };
+        let skip_top = saved_words(self.mask) & !1;
         let count = self.words.len() - self.skip - skip_top;
         let mut words = Words::new(PREFIX + count);
         words[0] = Header::enumerator().bits();
@@ -351,11 +394,27 @@ impl Frame {
         // SAFETY: the two disjoint buffers hold count whole words. Use the same
         // machine copy as the AOT stubs, including the inactive stack padding.
         unsafe {
+            #[cfg(target_arch = "x86_64")]
             asm!("rep movsq",
                 inout("rsi") self.words.as_ptr().add(self.skip)=>_,
                 inout("rdi") words.as_mut_ptr().add(PREFIX)=>_,
                 inout("rcx") count=>_,
                 options(nostack,preserves_flags),
+            );
+            #[cfg(target_arch = "aarch64")]
+            asm!(
+                "cbz {pairs}, 3f",
+                "2:",
+                "ldr q0, [{src}], #16",
+                "str q0, [{dst}], #16",
+                "sub {pairs}, {pairs}, #1",
+                "cbnz {pairs}, 2b",
+                "3:",
+                src = inout(reg) self.words.as_ptr().add(self.skip) => _,
+                dst = inout(reg) words.as_mut_ptr().add(PREFIX) => _,
+                pairs = inout(reg) count / 2 => _,
+                out("v0") _,
+                options(nostack, preserves_flags),
             );
         }
         // Subsequent yields overwrite the same frame directly. Any half-slot can
@@ -376,11 +435,11 @@ impl Frame {
         let mask = (o[3] >> 48) & 3;
         let pc = (o[4] as usize).wrapping_sub(c.vm.code.0 as usize);
         let count = o.len() - PREFIX;
-        let len = count + skip + if mask == 3 { 2 } else { 0 };
+        let len = count + skip + (saved_words(mask) & !1);
         if !(1..c.image.executable().len()).contains(&pc)
             || len > u16::MAX as usize
             || !len.is_multiple_of(2)
-            || mask.count_ones() as usize > len - skip
+            || saved_words(mask) > len - skip
         {
             return Err("Invalid AOT frame resume location.".into());
         }

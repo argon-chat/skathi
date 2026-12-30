@@ -66,7 +66,8 @@ fn check(c: &mut Calls<'_>, value: u64, constructor: u64) -> Result<bool, String
     ordinary(c, constructor, value)
 }
 
-unsafe extern "sysv64" fn test<const MODE: u8>(p: InstancePtr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn test<const MODE: u8>(p: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: the stub holds the value and the constructor or prototype live.
     let c = unsafe { calls(p) };
     let result = match MODE {

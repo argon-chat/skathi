@@ -21,7 +21,7 @@ enum Style {
 }
 
 unsafe extern "C" {
-    #[link_name = concat!("ucal_open_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_open")]
     fn calendar_open(
         zone: *const u16,
         len: i32,
@@ -29,13 +29,13 @@ unsafe extern "C" {
         kind: i32,
         status: *mut i32,
     ) -> Handle;
-    #[link_name = concat!("ucal_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_close")]
     fn calendar_close(cal: Handle);
-    #[link_name = concat!("ucal_setMillis_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_setMillis")]
     fn set_millis(cal: Handle, ms: f64, status: *mut i32);
-    #[link_name = concat!("ucal_get_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_get")]
     fn field(cal: Handle, index: i32, status: *mut i32) -> i32;
-    #[link_name = concat!("ucal_getTimeZoneOffsetFromLocal_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_getTimeZoneOffsetFromLocal")]
     fn local_offset(
         cal: Handle,
         gap: i32,
@@ -44,23 +44,23 @@ unsafe extern "C" {
         dst: *mut i32,
         status: *mut i32,
     );
-    #[link_name = concat!("ucal_openTimeZones_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_openTimeZones")]
     fn zones_open(status: *mut i32) -> Handle;
-    #[link_name = concat!("uenum_next_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uenum_next")]
     fn zones_next(zones: Handle, len: *mut i32, status: *mut i32) -> *const c_char;
-    #[link_name = concat!("uenum_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uenum_close")]
     fn zones_close(zones: Handle);
-    #[link_name = concat!("ucal_clone_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_clone")]
     fn calendar_clone(calendar: Handle, status: *mut i32) -> Handle;
-    #[link_name = concat!("ucal_getType_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_getType")]
     fn calendar_type(calendar: Handle, status: *mut i32) -> *const c_char;
-    #[link_name = concat!("ucal_setGregorianChange_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucal_setGregorianChange")]
     fn gregorian_change(calendar: Handle, ms: f64, status: *mut i32);
-    #[link_name = concat!("udatpg_open_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udatpg_open")]
     fn patterns_open(locale: *const c_char, status: *mut i32) -> Handle;
-    #[link_name = concat!("udatpg_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udatpg_close")]
     fn patterns_close(patterns: Handle);
-    #[link_name = concat!("udatpg_getBestPatternWithOptions_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udatpg_getBestPatternWithOptions")]
     fn best(
         patterns: Handle,
         spec: *const u16,
@@ -70,7 +70,7 @@ unsafe extern "C" {
         size: i32,
         status: *mut i32,
     ) -> i32;
-    #[link_name = concat!("udat_open_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udat_open")]
     fn format_open(
         time: Style,
         date: Style,
@@ -81,13 +81,13 @@ unsafe extern "C" {
         plen: i32,
         status: *mut i32,
     ) -> Handle;
-    #[link_name = concat!("udat_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udat_close")]
     fn format_close(fmt: Handle);
-    #[link_name = concat!("udat_getCalendar_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udat_getCalendar")]
     fn get_calendar(fmt: Handle) -> Handle;
-    #[link_name = concat!("udat_setCalendar_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udat_setCalendar")]
     fn set_calendar(fmt: Handle, calendar: Handle);
-    #[link_name = concat!("udat_format_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("udat_format")]
     fn format(
         fmt: Handle,
         ms: f64,
@@ -433,6 +433,7 @@ mod tests {
 
     #[test]
     fn time_zone_names_ignore_case_and_offsets_are_minute_aligned() {
+        #[cfg(windows)]
         redjs::icu::initialize().unwrap();
         for (zone, minutes) in [
             ("aSIa/kATHManDU", 330),
@@ -503,6 +504,7 @@ mod tests {
 
     #[test]
     fn new_york_gap_and_overlap_use_the_earlier_offset() {
+        #[cfg(windows)]
         redjs::icu::initialize().unwrap();
         let ny = "America/New_York".encode_utf16().collect::<Vec<_>>();
         let hour = 3_600_000;

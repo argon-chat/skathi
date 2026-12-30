@@ -33,6 +33,7 @@ function layout(image: Uint8Array) {
     header.getBigUint64(0, true) !== 0x3130544f414e5542n ||
     header.getUint32(72, true) !== 6 ||
     header.getUint8(90) !== 0 ||
+    header.getUint8(91) !== 1 ||
     header.getUint8(93) !== 1 ||
     size !== image.length ||
     size % PAGE ||
@@ -42,7 +43,9 @@ function layout(image: Uint8Array) {
     executable % PAGE ||
     code + executable > size
   ) {
-    throw new Error("the native AOT image is not a page-aligned position-independent ARM64 image from this sk-aot");
+    throw new Error(
+      "Mini requires a page-aligned position-independent ARM64 image with narrow references. Rebuild with the matching sk-aot.",
+    );
   }
   return { code, executable };
 }

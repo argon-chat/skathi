@@ -543,7 +543,8 @@ fn result(c: &mut Calls<'_>, r: Result<u64, String>) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn new(instance: Ptr, ty: u32, len: f64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn new(instance: Ptr, ty: u32, len: f64) -> OperationResult {
     // SAFETY: the allocating image owns this call context.
     let c = unsafe { calls(instance) };
     let r = kind(ty).and_then(|k| allocate(c, k, &[num(len)]));
@@ -561,7 +562,8 @@ fn from_array(c: &mut Calls<'_>, k: u32, source: u64) -> Result<u64, String> {
     from_source(c, k, &[source])
 }
 
-unsafe extern "sysv64" fn plain_array(instance: Ptr, source: u64, ty: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn plain_array(instance: Ptr, source: u64, ty: u32) -> OperationResult {
     // SAFETY: the active image keeps its source array live.
     let c = unsafe { calls(instance) };
     let r = if matches!(c.vm.native_cell(source), Some(NativeCell::Array(_))) {
@@ -572,12 +574,8 @@ unsafe extern "sysv64" fn plain_array(instance: Ptr, source: u64, ty: u32) -> Op
     result(c, r)
 }
 
-unsafe extern "sysv64" fn copy_literal(
-    instance: Ptr,
-    data: *const u8,
-    len: u32,
-    buffer: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn copy_literal(instance: Ptr, data: *const u8, len: u32, buffer: u32) -> OperationResult {
     // SAFETY: the active image keeps literal bytes live throughout the call.
     let c = unsafe { calls(instance) };
     let r = if buffer != 0 {
@@ -599,7 +597,8 @@ unsafe extern "sysv64" fn copy_literal(
     result(c, r)
 }
 
-unsafe extern "sysv64" fn put(instance: Ptr, address: u64, index: u64, value: f64) {
+#[skathi_macros::aot_fn]
+unsafe fn put(instance: Ptr, address: u64, index: u64, value: f64) {
     // SAFETY: the view is rooted by the current AOT frame.
     let c = unsafe { calls(instance) };
     if let Some(handle) = view(c, address) {
@@ -609,7 +608,8 @@ unsafe extern "sysv64" fn put(instance: Ptr, address: u64, index: u64, value: f6
     }
 }
 
-unsafe extern "sysv64" fn length(view: *const u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn length(view: *const u64) -> u64 {
     // SAFETY: this leaf operation receives a live JSArrayBufferView without an instance.
     unsafe { view.add(3).read() }
 }

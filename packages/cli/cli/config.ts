@@ -14,9 +14,8 @@
 //   "define", "aliases"          Vite's `define`; a bare module name -> the app's own stand-in file
 //   "edition": "iot"             the host the app is built for (default "desktop"; "mobile" is not buildable yet)
 //   "publishDevtools": true      sk publish keeps devtools (the standard host instead of no-devtools)
-//   "aot": true                  sk build and sk publish compile the app to a native image (Windows x64)
-//   "publishJit": false          an AOT sk publish for Windows uses a host without the JIT or WebAssembly
-//   "publishSingleFile": true    sk publish writes one exe: the native images, the ICU data and the packs go inside it
+//   "aot": true                  compile the app for Mini (Windows x64 or macOS arm64)
+//   "publishSingleFile": true    sk publish embeds the ICU data and packs (automatic with Windows AOT)
 //   "trim": true                 sk publish cuts the features the app does not use out of the exe (Windows x64)
 //   "keep": ["webgpu"], "remove": ["lottie"]  what "trim" leaves in or takes out whatever the code shows
 //   "intl": "invariant"          ship no ICU locale data beside the app (default "full": icu.skpk)
@@ -51,21 +50,20 @@ import { parseRule } from "../network-rules";
 import { currentPlatform, type Platform } from "./platform";
 import { numericVersion } from "./versioninfo";
 
-/** A prod host's name, the key the host cache and the release find it by: the whole engine, with or without devtools, or without the JIT. */
+/** A production workload's name in the release manifest and cache. */
 export type Variant = string;
-export const NO_JIT_VARIANT: Variant = "aot-nojit";
-export const NO_JIT_DEVTOOLS_VARIANT: Variant = "aot-nojit-devtools";
-export const VARIANTS: readonly Variant[] = ["standard", "no-devtools", NO_JIT_VARIANT, NO_JIT_DEVTOOLS_VARIANT];
+export const VARIANTS: readonly Variant[] = ["standard", "no-devtools", "mini", "mini-no-devtools"];
 
-export const noJitVariant = (variant: Variant): boolean =>
-  variant === NO_JIT_VARIANT || variant === NO_JIT_DEVTOOLS_VARIANT;
+export const miniVariant = (variant: Variant): boolean => variant === "mini" || variant === "mini-no-devtools";
 
 export const variantList = (variants: readonly Variant[]): string =>
   `${variants.slice(0, -1).join(", ")} or ${variants.at(-1)}`;
 
 /** The prod variants a release has for `platform`. */
-export const platformVariants = (platform: Platform, arch: string = process.arch): Variant[] =>
-  VARIANTS.filter((v) => !noJitVariant(v) || platform === "windows" || (platform === "macos" && arch === "arm64"));
+export const platformVariants = (platform: Platform, arch: string = process.arch): Variant[] => {
+  const mini = (platform === "windows" && arch === "x64") || (platform === "macos" && arch === "arm64");
+  return VARIANTS.filter((v) => mini || !miniVariant(v));
+};
 
 /** The cargo features of sk-app every published desktop host carries (crates/sk-app/src/payload.rs `OPTIONAL`, after devtools). */
 export const ENGINE_FEATURES = ["audio", "clipboard", "storages", "indexeddb", "webgpu"] as const;
@@ -99,8 +97,8 @@ export function parseVariant(v: unknown, where: string): Variant {
 const CARGO_FEATURES: Record<Variant, string> = {
   standard: "prod,icu-root",
   "no-devtools": "prod,no-devtools,icu-root",
-  [NO_JIT_VARIANT]: "prod,no-devtools,icu-root,native-aot,no-jit,no-wasm",
-  [NO_JIT_DEVTOOLS_VARIANT]: "prod,icu-root,native-aot,no-jit,no-wasm",
+  mini: "mini",
+  "mini-no-devtools": "mini,no-devtools",
 };
 
 /** A published host links only the root ICU locale; `sk build` ships the rest beside the app (`"intl"`). */
@@ -236,9 +234,7 @@ export interface AppConfig {
   aot: boolean;
   /** Whether `sk publish` includes devtools. */
   publishDevtools: boolean;
-  /** False: `sk publish` uses a Windows AOT workload without the JIT or WebAssembly. */
-  publishJit: boolean;
-  /** True: `sk publish` puts what it would write beside the exe (native images, ICU data, packs) inside it. */
+  /** Embed ICU data and packs in the executable. */
   publishSingleFile: boolean;
   /** True: `sk publish` cuts the features the app does not use out of the executable. */
   trim: boolean;
@@ -333,7 +329,6 @@ export const TOP_LEVEL: ReadonlySet<string> = new Set([
   "window",
   "devtools",
   "publishDevtools",
-  "publishJit",
   "publishSingleFile",
   "trim",
   "keep",
@@ -1274,7 +1269,11 @@ export function loadAppConfig(
 
   for (const key of Object.keys(raw)) {
     if (key.startsWith("$") || TOP_LEVEL.has(key)) continue;
-    warnings.push(`sk.config.json: unknown key ${JSON.stringify(key)} (ignored by sk build)`);
+    if (key === "publishJit")
+      warnings.push(
+        'Remove "publishJit" from sk.config.json. AOT always uses Mini and builds without AOT keep the JIT.',
+      );
+    else warnings.push(`sk.config.json: unknown key ${JSON.stringify(key)} (ignored by sk build)`);
   }
 
   const name = str(raw.name, where('"name"')) ?? basename(appRoot);
@@ -1319,10 +1318,6 @@ export function loadAppConfig(
     throw new ConfigError('sk.config.json "publishDevtools" must be true or false');
   }
   const publishDevtools = raw.publishDevtools === true;
-  if (raw.publishJit !== undefined && typeof raw.publishJit !== "boolean") {
-    throw new ConfigError('sk.config.json "publishJit" must be true or false');
-  }
-  const publishJit = raw.publishJit !== false;
   if (raw.publishSingleFile !== undefined && typeof raw.publishSingleFile !== "boolean") {
     throw new ConfigError('sk.config.json "publishSingleFile" must be true or false');
   }
@@ -1502,7 +1497,6 @@ export function loadAppConfig(
     publicDir,
     packs,
     publishDevtools,
-    publishJit,
     publishSingleFile: raw.publishSingleFile === true,
     trim: raw.trim === true,
     keep,

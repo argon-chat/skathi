@@ -9,12 +9,39 @@
 #include <JavaScriptCore/AOTStackTrace.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/JSLock.h>
+#include <JavaScriptCore/Options.h>
 #include <JavaScriptCore/VM.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
 using namespace JSC;
+
+#if OS(DARWIN)
+// Symbol inspection only reads tables. JSC's macOS VM cannot execute Mini's Cell32 image.
+extern "C" void sk_aot_prepare_inspection()
+{
+    Options::initialize([] {
+        Options::useAOT() = true;
+        Options::useJIT() = false;
+    });
+}
+
+extern "C" int32_t sk_aot_inspect_image(const uint8_t* bytes, size_t length, const uint8_t* identity)
+{
+    std::array<uint8_t, 16> expected;
+    memcpy(expected.data(), identity, expected.size());
+    std::span<const uint8_t> data { bytes, length };
+    if (auto verdict = AOT::Image::check(data, expected); verdict != AOT::Wire::ImageVerdict::Accepted)
+        return static_cast<int32_t>(verdict);
+    const auto& header = *reinterpret_cast<const AOT::ImageHeader*>(bytes);
+    auto image = AOT::Image::create(data, bytes + header.codeOffset);
+    if (!image)
+        return -1;
+    AOT::Image::publish(std::move(image));
+    return 0;
+}
+#endif
 
 // Reading every offset as a return address would decode the tables of a function once a byte.
 static bool endsInCall(const uint8_t* code, uint32_t at)

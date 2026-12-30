@@ -110,6 +110,12 @@ impl Arena {
         self.chunks.len() * self.chunk_size.get()
     }
 
+    pub(crate) fn trim_if_idle(&mut self) {
+        if self.scope_depth == 0 && self.elements.is_empty() && self.current_chunk_index == 0 {
+            self.chunks.truncate(1);
+        }
+    }
+
     /// Marks the start of a scope (e.g. a window draw) whose allocations must stay
     /// live until the scope ends, even if `clear` is called by a nested scope in
     /// the meantime.
@@ -309,6 +315,37 @@ mod tests {
         arena.alloc(|| 4u32);
 
         assert_eq!(arena.capacity(), 24);
+    }
+
+    #[test]
+    fn trim_keeps_live_allocations_until_the_draw_is_cleared() {
+        let mut arena = Arena::new(8);
+        arena.begin_scope();
+        let outer = arena.alloc(|| [1u8; 8]);
+        arena.begin_scope();
+        let inner = arena.alloc(|| [2u8; 8]);
+        arena.end_scope();
+        arena.clear();
+        arena.trim_if_idle();
+        assert_eq!(arena.capacity(), 16);
+        arena.end_scope();
+        arena.trim_if_idle();
+        assert_eq!(arena.capacity(), 16);
+        assert_eq!(*outer, [1; 8]);
+        assert_eq!(*inner, [2; 8]);
+
+        arena.clear();
+        arena.begin_scope();
+        arena.trim_if_idle();
+        assert_eq!(arena.capacity(), 16);
+        arena.end_scope();
+        arena.trim_if_idle();
+        assert_eq!(arena.capacity(), 8);
+        let first = arena.alloc(|| [3u8; 8]);
+        let second = arena.alloc(|| [4u8; 8]);
+        assert_eq!(arena.capacity(), 16);
+        assert_eq!(*first, [3; 8]);
+        assert_eq!(*second, [4; 8]);
     }
 
     #[test]

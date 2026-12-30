@@ -21,16 +21,8 @@ harness = false
 # Runtime-typed module callbacks used by the separate sk-capi library.
 c_api = []
 battery = ["sk-runtime/battery"]
-native-aot = ["sk-runtime/native-aot"]
-# Windows x64 native-image host, built with --no-default-features.
+# Native-image host for Windows x64 and macOS arm64, built with --no-default-features.
 mini = ["prod", "sk-mini-runtime/mini"]
-# With `prod`: the aot-nojit workloads on Windows x64 and macOS arm64. The engine has no JIT, so the
-# host runs only apps with a native image (redjs `no-jit` needs REDJS_NO_JIT_DIR).
-no-jit = ["native-aot", "sk-runtime/no-jit"]
-# With no-jit: no WebAssembly either; `WebAssembly` is undefined (the aot-nojit workload).
-no-wasm = ["no-jit", "sk-runtime/no-wasm"]
-# Experimental Windows x64 host for qualifying runtime dependencies on the interpreter.
-no-interpreter = ["no-wasm", "sk-runtime/no-interpreter"]
 # Compatibility with embedders that still select this feature.
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 webgpu = ["sk-runtime/webgpu", "sk-tree/webgpu", "dep:wgpu", "dep:pollster"]

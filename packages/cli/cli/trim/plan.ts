@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import type { AssetFile } from "../assets";
-import { type AppConfig, ConfigError } from "../config";
+import { type AppConfig, ConfigError, miniVariant } from "../config";
 import { HostError, type ResolvedHost, trimTablePath } from "../host";
 import type { Platform } from "../platform";
 import { cutHost, deadRanges, type TrimPart, type TrimTable } from "./cut";
@@ -21,6 +21,7 @@ export interface Trimmed {
 export function cannotTrim(host: ResolvedHost, platform: Platform, release: boolean): string | null {
   if (!release) return "sk build keeps every feature; sk publish trims";
   if (platform !== "windows") return "every feature stays: trimming works on Windows x64 only so far";
+  if (miniVariant(host.info.variant)) return "Mini AOT workloads do not support trimming";
   if (host.info.devtools) return "every feature stays: a workload with devtools is not trimmed";
   if (!existsSync(trimTablePath(host)))
     return "every feature stays: this workload was not made for trimming (it has no trim.json beside it)";

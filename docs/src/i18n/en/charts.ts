@@ -15,6 +15,15 @@ export default {
     electron: "A folder with 73 files",
     tauri: "One exe and WebView2",
   },
+  runtimes: {
+    title: "Skathi memory on Windows x64, median of 3 launches",
+    resident: "Private working set at idle",
+    total: "Total working set at idle",
+    commit: "Private commit at idle",
+    jit: "JavaScriptCore JIT",
+    aot: "JavaScriptCore AOT (legacy)",
+    mini: "Mini AOT",
+  },
   calls: {
     title: "Native call, median of 5",
     add: "`add(a, b)`, per call",

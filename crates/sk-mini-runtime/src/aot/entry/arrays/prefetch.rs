@@ -1,6 +1,7 @@
 use super::super::objects;
 use super::{calls, read, ty, Calls, Header, NativeCell, RuntimeTable};
 use crate::aot::word;
+#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
 const REQUESTS: usize = 58;
@@ -51,7 +52,12 @@ fn follow(c: &Calls<'_>, paths: &[Path], path: Path, root: u64, depth: usize) ->
 fn lines(start: *const u8, size: usize, count: u8) {
     for offset in (0..size.min(usize::from(count) * CACHE_LINE)).step_by(CACHE_LINE) {
         // SAFETY: the cell or its backing storage remains live, and the hint stays in bounds.
-        unsafe { _mm_prefetch::<_MM_HINT_T0>(start.add(offset).cast()) }
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            _mm_prefetch::<_MM_HINT_T0>(start.add(offset).cast());
+            #[cfg(target_arch = "aarch64")]
+            core::arch::asm!("prfm pldl1keep, [{addr}]", addr = in(reg) start.add(offset), options(nostack, readonly, preserves_flags));
+        }
     }
 }
 
@@ -116,7 +122,8 @@ fn visit(
     }
 }
 
-pub(super) unsafe extern "sysv64" fn prefetch(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn prefetch(
     array: u64,
     position: usize,
     request: u32,

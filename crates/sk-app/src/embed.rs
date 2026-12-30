@@ -61,7 +61,7 @@ pub use partition::{
     isolate_partition, isolate_partitions, IsolateLocal, IsolatePartition, PartitionKind,
     PartitionUsage,
 };
-#[cfg(feature = "storages")]
+#[cfg(all(feature = "storages", not(feature = "mini")))]
 pub(crate) use partition::{Disk, Folders, Quotas, RemoteStorage, StorageOp, StorageReply};
 pub use serde;
 pub use serde_json;
@@ -762,7 +762,7 @@ impl Builder {
     #[cfg(feature = "c_api")]
     #[doc(hidden)]
     pub fn page_loader(mut self, create: Loader) -> Result<Self, &'static str> {
-        if cfg!(feature = "native-aot") || !sk_runtime::redjs::module_loader::source_available() {
+        if cfg!(feature = "mini") || !sk_runtime::redjs::module_loader::source_available() {
             return Err("Use a source-capable Skathi engine to load managed ES modules");
         }
         self.page_loader = Some(create);
@@ -1263,8 +1263,6 @@ impl Builder {
 
     fn answer_host_query(&self) {
         self.publish_identity();
-        #[cfg(sk_aot_kernels)]
-        crate::native_aot::kernels::answer_query();
         let Some(arg) = std::env::args_os().nth(1) else {
             return;
         };

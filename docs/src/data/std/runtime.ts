@@ -15,7 +15,7 @@ export const runtime = section("skathi:runtime", inWorker, [
     notes: [
       '`runtime.version` is the version of Skathi the host was built from, for example `"0.7.0"`. It is not the app\'s own version, which is [`app.getVersion()`](/std/app-get-version/).',
       '`runtime.edition` is the set of APIs the host was built for: `"desktop"`, `"iot"` or `"mobile"`. It is the `edition` in the app\'s sk.config.json, `"desktop"` unless set; [Editions](/guides/editions/) says what each one carries.',
-      "`runtime.features` names the optional parts this host has: `audio`, `spatial-audio`, `storages`, `clipboard`, `indexeddb`, `webgpu`, `lottie`, `video`, `hotkeys`, `gamepad`, `webview`, `battery`, `ffi`, `fs`, `process`, `serial`, `hid`, `usb`, `sockets`, `tray`, `notifications`, `dialogs`, `share`, `webauthn`, `media-session`, `capture`, `network`, `badge`, `power`, `x11`, `xdg-portal`, `keyring`, `devtools`, `native-aot`, `no-jit`, `no-wasm`. A name is in the set only when the host was built with that part.",
+      "`runtime.features` names the optional parts this host has: `audio`, `spatial-audio`, `storages`, `clipboard`, `indexeddb`, `webgpu`, `lottie`, `video`, `hotkeys`, `gamepad`, `webview`, `battery`, `ffi`, `fs`, `sqlite`, `process`, `serial`, `hid`, `usb`, `sockets`, `tray`, `notifications`, `dialogs`, `share`, `webauthn`, `media-session`, `capture`, `network`, `badge`, `power`, `xdg-portal`, `keyring`, `devtools`, `native-aot`, `no-jsc`, `no-jit`, `no-wasm`. A name is in the set only when the host was built with that part.",
       "An embedder chooses the features ([Features](/embedding/features/)). The desktop hosts `sk build` uses have the default set, and the iot hosts the set of their [edition](/guides/editions/).",
       "Use `features` for diagnostics and bug reports. To decide whether to call an API, test the API itself (`typeof localStorage`, `appHotkeys.available`), as on the web.",
       "`Runtime` is the class of `runtime`. It has no constructor to call; it carries the static methods [`Runtime.isAot()`](/std/runtime-is-aot/) and [`Runtime.isSingleFile()`](/std/runtime-is-single-file/).",
@@ -70,9 +70,8 @@ export function describeMissingVideo(): string {
     returns: "`true` while the app's code runs from its [native image](/guides/aot/), else `false`.",
     notes: [
       "The result is available as soon as the entry module starts, before the app mounts or awaits a promise.",
-      "It is `false` under `sk dev`, in a build without `--aot`, and with the environment variable `SK_APP_ENGINE=jit`.",
-      "It is `false` after a reload, which runs the bundle. The native entry runs once per process.",
-      "The `native-aot` name in [`runtime.features`](/std/runtime/) says the host can load a native image. `isAot()` says the app is running from one now.",
+      "It is `false` under `sk dev` and in a build made with `--no-aot`.",
+      "A Mini build also reports `native-aot`, `no-jsc`, `no-jit` and `no-wasm` in [`runtime.features`](/std/runtime/).",
     ],
     examples: [
       {
@@ -84,7 +83,7 @@ console.info(Runtime.isAot() ? "Running from the native image" : "Running the bu
       },
     ],
     related: ["runtime", "runtime-is-single-file"],
-    aliases: ["Runtime.isAot", "isAot", "AOT", "native image", "SK_APP_ENGINE"],
+    aliases: ["Runtime.isAot", "isAot", "AOT", "Mini", "native image"],
   },
   {
     slug: "runtime-is-single-file",
@@ -95,8 +94,8 @@ console.info(Runtime.isAot() ? "Running from the native image" : "Running the bu
     returns:
       "`true` when the payload is inside the executable and there are no asset packs, no `icu.skpk` and no native image file to load.",
     notes: [
-      "A macOS `.app` bundle counts as one file.",
-      "It is `false` under `sk dev` and for a payload read from a file.",
+      "A macOS `.app` bundle counts as one file, including the signed Mini image libraries in `Contents/Frameworks`.",
+      "It is `false` under `sk dev`, for a payload read from a file, or when Mini needs worker or worklet image DLLs beside the executable.",
     ],
     examples: [
       {

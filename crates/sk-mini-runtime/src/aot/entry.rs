@@ -1,5 +1,4 @@
-//! Value entries of the Windows x64 Bun AOT v6 image.
-#![cfg(all(target_os = "windows", target_arch = "x86_64"))]
+//! Value entries of the Bun AOT v6 image.
 
 use super::array::Array;
 use super::cell::{Header, NativeCell};
@@ -8,7 +7,12 @@ use super::layout::Layout;
 use super::{Image, RuntimeTable, Value, ENTRY_COUNT};
 use crate::Vm;
 use redjs::webapi::util::UNDEF;
+#[cfg(target_arch = "x86_64")]
 use std::arch::asm;
+#[cfg(target_arch = "aarch64")]
+mod arm64;
+#[cfg(target_arch = "aarch64")]
+use arm64::invoke;
 mod builder;
 pub(crate) use builder::Storage as StringBuilder;
 pub(crate) mod builtin;
@@ -72,7 +76,7 @@ pub fn value_entries<'a>(image: &Image<'a>) -> impl Iterator<Item = ValueEntry> 
         .chunks_exact(8)
         .filter_map(move |bytes| {
             let word = u64::from_le_bytes(bytes.try_into().unwrap());
-            let offset = word as u32 as usize;
+            let offset = super::closure::entry_offset(word);
             // AOTClosureWord.h encodes arity inverted and carries new.target separately.
             if word >> 62 != 1 || !(1..code_len).contains(&offset) {
                 return None;
@@ -85,6 +89,7 @@ pub fn value_entries<'a>(image: &Image<'a>) -> impl Iterator<Item = ValueEntry> 
         })
 }
 
+#[cfg(target_arch = "x86_64")]
 unsafe fn invoke(
     pc: *mut u8,
     instance: *mut u64,
@@ -160,6 +165,7 @@ pub struct Instance<'a> {
 
 impl<'a> Instance<'a> {
     pub fn new(image: &Image<'a>) -> Result<Self, String> {
+        #[cfg(windows)]
         redjs::icu::initialize()?;
         let mut layout = Layout::new(image)?;
         let code = crate::engine::Image::map(image.code(), image.executable().len())?;
@@ -346,7 +352,7 @@ impl Calls<'_> {
             return Err("Expected a callable image closure.".into());
         };
         let word = constructor.unwrap_or_else(|| closure.word());
-        let pc = word as u32 as usize;
+        let pc = super::closure::entry_offset(word);
         let argc = args.len();
         if word & (1 << 62) == 0
             || (constructor.is_none() && word >> 63 != 0)

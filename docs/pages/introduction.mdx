@@ -9,7 +9,7 @@ order: 0
 
 import Sample from "../src/components/Sample.astro";
 
-Skathi brings Vue to the desktop, with a native GPU renderer and JavaScriptCore running your code. Write Vue single-file components and TypeScript. Ship an application that runs without a browser engine.
+Skathi brings Vue to the desktop, with a native GPU renderer and JavaScriptCore running your code by default. Write Vue single-file components and TypeScript. Ship an application that runs without a browser engine.
 
 Your components, reactivity, and familiar development workflow come with you. The pixels are native.
 
@@ -41,7 +41,7 @@ mount(App);
 
 ## What happens under the hood
 
-The Vue or Svelte renderer connects your components to a native element tree. Rust handles layout, drawing, windows, and platform services. JavaScriptCore runs the application’s JavaScript.
+The Vue or Svelte renderer connects your components to a native element tree. Rust handles layout, drawing, windows, and platform services. JavaScriptCore runs the application’s JavaScript during development and in standard builds. On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/) runs a compiled image without JavaScriptCore.
 
 There is no WebView in this rendering path. CSS and web-compatible APIs are implemented by the SDK, which means their support has explicit boundaries. Check [CSS coverage](/css/) and [web platform coverage](/web-platform/) when bringing an existing component over.
 

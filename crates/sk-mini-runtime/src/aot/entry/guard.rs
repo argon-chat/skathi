@@ -4,8 +4,17 @@ use std::arch::naked_asm;
 use std::mem::offset_of;
 
 // Preserve all argument registers, including the floating-point arguments.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn dispatch<const SLOT: usize>() {
+unsafe fn dispatch<const SLOT: usize>() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!(
+        "mov x16, #{slot}",
+        "b {check}",
+        slot = const SLOT,
+        check = sym checked,
+    );
+    #[cfg(target_arch = "x86_64")]
     naked_asm!(
         "mov r11d, {slot}",
         "jmp {check}",
@@ -14,10 +23,12 @@ unsafe extern "sysv64" fn dispatch<const SLOT: usize>() {
     );
 }
 
-// r13 is pinned by AOTConvention. Only the image's own frames may be discarded.
+// Only the image's own frames may be discarded.
 // A Rust callback always returns normally, including on failure.
+#[cfg(target_arch = "x86_64")]
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn checked() {
+unsafe fn checked() {
     naked_asm!(
         "mov rax, [r13]",
         "mov rax, [rax + r11 * 8 + {handlers}]",
@@ -53,6 +64,60 @@ unsafe extern "sysv64" fn checked() {
         "pop r11",
         "xor eax, eax",
         "jmp r11",
+        handlers = const offset_of!(RuntimeTable, handlers),
+        context = const offset_of!(RuntimeTable, context),
+        missing = const offset_of!(RuntimeTable, missing_slot),
+        failure_pc = const offset_of!(RuntimeTable, failure_pc),
+        saved = const offset_of!(RuntimeTable, return_stack),
+        failed = const offset_of!(Calls, failed),
+        translate = sym super::errors::translate,
+    );
+}
+
+// Apple Clang's preserve_most leaves keep x9..x15 live across a call. The
+// emitted stub can reuse them immediately after the operation returns.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn checked() {
+    naked_asm!(
+        "ldr x17, [x26]",
+        "add x17, x17, x16, lsl #3",
+        "ldr x17, [x17, #{handlers}]",
+        "cbz x17, 2f",
+        "stp x9, x10, [sp, #-16]!",
+        "stp x11, x12, [sp, #-16]!",
+        "stp x13, x14, [sp, #-16]!",
+        "stp x15, xzr, [sp, #-16]!",
+        "stp x16, x30, [sp, #-16]!",
+        "blr x17",
+        "ldr x17, [x26]",
+        "ldr x17, [x17, #{context}]",
+        "ldr x17, [x17, #{failed}]",
+        "cbz x17, 4f",
+        "mov x0, x26",
+        "ldr x1, [sp]",
+        "bl {translate}",
+        "ldr x30, [sp, #8]",
+        "cbz x0, 3f",
+        "mov x1, x0",
+        "4:",
+        "ldp x16, x30, [sp], #16",
+        "ldp x15, xzr, [sp], #16",
+        "ldp x13, x14, [sp], #16",
+        "ldp x11, x12, [sp], #16",
+        "ldp x9, x10, [sp], #16",
+        "ret",
+        "2:",
+        "ldr x17, [x26]",
+        "str x16, [x17, #{missing}]",
+        "3:",
+        "ldr x17, [x26]",
+        "str x30, [x17, #{failure_pc}]",
+        "ldr x17, [x17, #{saved}]",
+        "mov sp, x17",
+        "ldr x17, [sp]",
+        "mov x0, #0",
+        "br x17",
         handlers = const offset_of!(RuntimeTable, handlers),
         context = const offset_of!(RuntimeTable, context),
         missing = const offset_of!(RuntimeTable, missing_slot),

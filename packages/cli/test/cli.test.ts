@@ -42,7 +42,9 @@ describe("help", () => {
     expect(flag.stdout).toMatch(
       /\nAdvanced\n {2}--workload <exe> +Target this workload when stamping an executable or building a standalone payload/,
     );
-    for (const hiddenFlag of ["--host", "--variant", "--no-aot", "--without", "--allow-"])
+    expect(flag.stdout).toMatch(/--aot +Compile for Mini without JavaScriptCore/);
+    expect(flag.stdout).toContain("--no-aot");
+    for (const hiddenFlag of ["--host", "--variant", "--mini", "--without", "--allow-"])
       expect(flag.stdout).not.toMatch(new RegExp(`^ {2}${hiddenFlag}`, "m"));
     expect(sk(["workload", "prune", "--help"]).stdout).toContain("Usage  sk workload prune [options]");
   });

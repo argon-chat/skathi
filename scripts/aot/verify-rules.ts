@@ -1,5 +1,4 @@
-// Runs the bad example of every SK1xxx/SK2xxx check code through sk-aot (compiled to an image and
-// run the way a host runs it) and, for contrast, through bun, and records what each does.
+// Run each SK1xxx/SK2xxx example on Mini and Bun.
 //
 // Usage: bun scripts/aot/verify-rules.ts [--compiler <sk-aot.exe>] [--out <report.json>]
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compilerInfo, repoSkAot } from "../../packages/cli/aot/native";
 import { ALL_CODES } from "../../packages/cli/check/codes";
+import { buildMiniProbe } from "../mini/run";
 import { loadPin, verifyCompilerInfo } from "./toolchain";
 
 const SDK = resolve(import.meta.dir, "../..");
@@ -26,7 +26,7 @@ interface Run {
   outcome: string;
 }
 
-// No top-level await: `sk-aot run` has no event loop, so the outcome is settled in microtasks.
+// The probe has no event loop, so the outcome is settled in microtasks.
 function probe(example: string): string {
   return [
     "const report = (outcome: string) => {",
@@ -50,8 +50,8 @@ const firstError = (text: string) =>
     .find((l) => /Error|error:/.test(l))
     ?.trim() ?? "";
 
-function aot(compiler: string, dir: string, source: string): Run {
-  const image = join(dir, "probe.image");
+function aot(compiler: string, mini: string, dir: string, source: string): Run {
+  const image = join(dir, "entry.image");
   const built = Bun.spawnSync([compiler, "compile", source, join(dir, "probe.ir"), image], {
     cwd: dir,
     stderr: "pipe",
@@ -60,10 +60,10 @@ function aot(compiler: string, dir: string, source: string): Run {
   const log = `${built.stdout.toString()}${built.stderr.toString()}`;
   const warnings = [...log.matchAll(/(?:warn|error): (TS\d+: [^\n]*)/g)].map((m) => m[1]!.trim());
   if (built.exitCode !== 0 || !existsSync(image)) return { build: { ok: false, warnings }, outcome: "build failed" };
-  const ran = Bun.spawnSync([compiler, "run", image], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
-  const line = /probe=(.*)$/m.exec(ran.stdout.toString());
-  const outcome =
-    ran.exitCode === 0 && line ? line[1]!.trim() : `exited ${ran.exitCode}: ${firstError(ran.stderr.toString())}`;
+  const ran = Bun.spawnSync([mini], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const outcome = ran.success
+    ? ran.stdout.toString().trimEnd().split(/\r?\n/).pop() || "missing probe"
+    : `exited ${ran.exitCode}: ${firstError(ran.stderr.toString())}`;
   return { build: { ok: true, warnings }, outcome };
 }
 
@@ -85,6 +85,7 @@ if (!existsSync(compiler))
     `No sk-aot at ${compiler}; build it (bun tools/sk-aot/setup.ts, then cargo build --release in tools/sk-aot) or pass --compiler`,
   );
 verifyCompilerInfo({ ...(await compilerInfo(compiler)) }, PIN);
+const mini = buildMiniProbe(false);
 const work = mkdtempSync(join(tmpdir(), "sk-verify-rules-"));
 const results = [];
 try {
@@ -95,7 +96,7 @@ try {
     writeFileSync(join(dir, "pages", "home.ts"), "export const home = 1;\n");
     const source = join(dir, "probe.ts");
     writeFileSync(source, probe(info.example));
-    const native = aot(compiler, dir, source);
+    const native = aot(compiler, mini, dir, source);
     const contrast = jit(dir, source);
     results.push({ code: info.code, severity: info.severity, example: info.example, aot: native, jit: contrast });
     console.error(

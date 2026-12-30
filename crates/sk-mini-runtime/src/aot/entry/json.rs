@@ -366,7 +366,8 @@ impl Json {
     }
 }
 
-unsafe extern "sysv64" fn primitive(p: *const *const RuntimeTable, value: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn primitive(p: *const *const RuntimeTable, value: u64) -> OperationResult {
     // SAFETY: the stub roots its primitive input and expects a boxed string.
     let c = unsafe { calls(p) };
     OperationResult {

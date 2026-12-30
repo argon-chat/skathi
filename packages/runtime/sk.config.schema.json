@@ -157,18 +157,13 @@
       "type": "boolean",
       "default": false
     },
-    "publishJit": {
-      "description": "false: an AOT sk publish for Windows x64 stamps the aot-nojit workload, whose engine has no JIT and no WebAssembly (about 14 MB smaller, no devtools). The app runs only from its native image, as an AOT app does anyway; SK_APP_ENGINE=jit is refused, and sk publish refuses an image that names WebAssembly. Default true. Since 0.6.",
-      "type": "boolean",
-      "default": true
-    },
     "publishSingleFile": {
-      "description": "true: sk publish writes one exe and nothing beside it. The ICU data and every asset (packs included) go into its payload, and with AOT (Windows x64) the native images become sections of the exe, mapped where they lie. Windows and Linux; a macOS app is a bundle and refuses it. Default false: they ship beside the exe. Since 0.6.",
+      "description": "Embed ICU data and packs in the published executable on Windows or Linux. On Windows, Mini AOT always embeds the main image and these assets. Worker and worklet DLLs ship beside the executable. On macOS, omit this option and distribute the .app bundle with its signed image libraries.",
       "type": "boolean",
       "default": false
     },
     "trim": {
-      "description": "Experimental. true: sk publish cuts WebGPU, Web Audio and Lottie out of the exe, each only when it finds no use of it in the app's code, and prints what left and why the rest stays. Windows x64, without publishDevtools; elsewhere every feature stays. Default false. --trim and --no-trim override it.",
+      "description": "Experimental. true: sk publish cuts WebGPU, Web Audio and Lottie out of the exe, each only when it finds no use of it in the app's code, and prints what left and why the rest stays. Windows x64 JIT builds without publishDevtools. Other builds keep every feature. Default false. --trim and --no-trim override it.",
       "type": "boolean",
       "default": false
     },
@@ -183,7 +178,7 @@
       "items": { "type": "string" }
     },
     "aot": {
-      "description": "true: sk build and sk publish compile the app's JavaScript to a native image the exe runs instead of interpreting it (Windows x64 only for now). sk check errors refuse the build. --aot and --no-aot override it; sk dev always runs the JavaScript.",
+      "description": "Compile the app to a native image for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop). --aot and --no-aot override this setting. sk dev always uses JavaScriptCore.",
       "type": "boolean",
       "default": false
     },
@@ -193,12 +188,12 @@
       "default": "desktop"
     },
     "intl": {
-      "description": "The ICU locale data sk build and sk publish ship on Windows and Linux. \"full\": every locale, as icu.skpk (about 12 MB) beside the app. \"invariant\": the root locale only: Intl and toLocale* format dates, numbers and lists the root way (\"2024 M01 15\", \"1,234.5\") whatever locale is asked for, localeCompare and Intl.Collator sort by the root order, Intl.DisplayNames returns the codes it is given, and Intl.Segmenter finds no words in Chinese, Japanese, Thai, Khmer, Lao or Burmese text. Nothing throws. sk dev and macOS always have every locale.",
+      "description": "The ICU locale data sk build and sk publish ship on Windows and Linux. \"full\": every locale, embedded with Mini AOT or publishSingleFile and otherwise shipped as icu.skpk beside the app. \"invariant\": the root locale only: Intl and toLocale* format dates, numbers and lists the root way (\"2024 M01 15\", \"1,234.5\") whatever locale is asked for, localeCompare and Intl.Collator sort by the root order, Intl.DisplayNames returns the codes it is given, and Intl.Segmenter finds no words in Chinese, Japanese, Thai, Khmer, Lao or Burmese text. Nothing throws. sk dev and macOS always have every locale.",
       "enum": ["full", "invariant"],
       "default": "full"
     },
     "memory": {
-      "description": "How much memory the allocators in the process keep in reserve. \"default\": freed memory is held for a moment to be reused, and a page is committed whole when it is taken. \"low\": a page is committed as it fills and freed memory goes back to the system at once, in the JS engine's allocator and in a GPU driver's that reads the same settings (NVIDIA's does). Less memory, slower bursts of allocation. The SK_MEMORY environment variable, set to low or default, decides over this.",
+      "description": "In low mode, JavaScriptCore and compatible GPU drivers commit pages as they fill and release freed memory immediately. Bursts of allocation can be slower. On Windows, low mode also creates common D3D12 pipelines on first use, including with Mini. The first frame using a pipeline can take longer. SK_MEMORY overrides this setting with low or default.",
       "enum": ["default", "low"],
       "default": "default"
     },

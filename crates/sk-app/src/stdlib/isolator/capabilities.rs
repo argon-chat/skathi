@@ -16,8 +16,8 @@ pub(super) fn support(level: &str) -> Support {
     let features = unsafe { glue::rjs_source_features() };
     Support {
         unavailable,
-        jit: available && level != "process" && !cfg!(feature = "no-jit") && features & 1 != 0,
-        wasm: available && level == "process" && !cfg!(feature = "no-wasm") && features & 2 != 0,
+        jit: available && level != "process" && features & 1 != 0,
+        wasm: available && level == "process" && features & 2 != 0,
         memory: if !available || level == "realm" {
             "none"
         } else if level == "process" {
@@ -47,12 +47,10 @@ pub(super) fn backend(
 
 fn unavailable(level: &str) -> Option<&'static str> {
     if !redjs::module_loader::source_available() {
-        return Some("This host was built without an interpreter and cannot run source loaded at run time. Build it without no-interpreter to use isolates.");
+        return Some("This host was built without an interpreter and cannot run source loaded at run time. Build the app without AOT to use isolates.");
     }
     match level {
-        "vm" => None,
-        "realm" if native_image() => Some("The app runs from a native image, whose VM runs no other source beside it. Use the \"vm\" level, which gives the isolate a VM of its own."),
-        "realm" => None,
+        "vm" | "realm" => None,
         "process" if !crate::isolator::enabled() => Some(if cfg!(feature = "c_api") {
             "Call skathi_run_isolate_helper_if_requested() first in main to enable process isolates."
         } else {
@@ -61,13 +59,6 @@ fn unavailable(level: &str) -> Option<&'static str> {
         "process" => sk_isolate::process::unavailable(),
         _ => Some("Unknown isolation level."),
     }
-}
-
-fn native_image() -> bool {
-    #[cfg(feature = "native-aot")]
-    return redjs::aot::is_active();
-    #[cfg(not(feature = "native-aot"))]
-    false
 }
 
 pub(super) struct Options {
@@ -412,9 +403,6 @@ pub(super) unsafe fn options(g: G, id: u64, v: u64) -> Result<Options, u64> {
                         "unsupported",
                         "Only process isolates support the jit option",
                     ))
-                }
-                TRUE if cfg!(feature = "no-jit") => {
-                    return Err(fail("unsupported", "This host was built without a JIT"))
                 }
                 TRUE => true,
                 FALSE => false,

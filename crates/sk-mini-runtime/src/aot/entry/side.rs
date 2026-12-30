@@ -1,6 +1,6 @@
 use super::constants::coded::Reader;
 use crate::aot::abi::side_byte;
-use crate::aot::{range, word, Image, PROGRAM_TABLES};
+use crate::aot::{range, word, Image, CODE_OFFSET_UNIT, PROGRAM_TABLES};
 
 const GROUP: usize = 32;
 const CODE_COUNT: usize = side_byte::CONTINUATION + 1;
@@ -116,8 +116,12 @@ const HAS_HANDLERS: u8 = 1 << 1;
 const HAS_CALL_SITES: u8 = 1 << 3;
 const SPILLS_ARGUMENTS: u8 = 1 << 5;
 const HAS_CONSTRUCTED_CALLEES: u8 = 1 << 7;
-const SPILLED_ARGUMENT_BYTES: usize = 4 * 8;
-const NEAR_CALL_BYTES: usize = 5;
+pub(super) const SPILLED_ARGUMENT_BYTES: usize = if cfg!(target_arch = "aarch64") {
+    8 * 8
+} else {
+    4 * 8
+};
+const NEAR_CALL_BYTES: usize = if cfg!(target_arch = "aarch64") { 4 } else { 5 };
 
 #[derive(Default)]
 pub(super) struct Frame {
@@ -179,7 +183,7 @@ fn read<'a>(image: &Image<'a>, pc: usize) -> Option<Function<'a>> {
                 shift += 7;
                 continue;
             }
-            boundary = boundary.checked_add(delta)?;
+            boundary = boundary.checked_add(delta.checked_mul(CODE_OFFSET_UNIT)?)?;
             in_frame ^= pc > boundary;
             delta = 0;
             shift = 0;
@@ -258,8 +262,9 @@ fn head(f: &mut Function<'_>, pc: usize) -> Option<Head> {
                 reader,
                 side_byte::PROLOGUE_CALL,
                 side_byte::PROLOGUE_CALL_CONTINUATION,
-            )?;
-            let resume = varint(reader, side_byte::PROLOGUE_RESUME, side_byte::CONTINUATION)?;
+            )? * CODE_OFFSET_UNIT;
+            let resume = varint(reader, side_byte::PROLOGUE_RESUME, side_byte::CONTINUATION)?
+                * CODE_OFFSET_UNIT;
             if f.start + call + NEAR_CALL_BYTES == pc && f.start + resume < f.end {
                 prologue_resume = Some(f.start + resume);
             }
@@ -412,7 +417,7 @@ fn call_site(f: &mut Function<'_>, pc: usize) -> Option<(Option<usize>, bool)> {
         let mut after_details = false;
         let remaining = head.sites - block * CHECKPOINT_SITES;
         for entry in details.into_iter().take(remaining) {
-            address += if after_details {
+            let distance = if after_details {
                 varint(
                     &mut r,
                     side_byte::DISTANCE_AFTER_DETAILS,
@@ -425,6 +430,7 @@ fn call_site(f: &mut Function<'_>, pc: usize) -> Option<(Option<usize>, bool)> {
                     side_byte::DISTANCE_CONTINUATION,
                 )?
             };
+            address += distance * CODE_OFFSET_UNIT;
             after_details = entry.is_some();
             if address > pc {
                 break;
@@ -499,9 +505,15 @@ pub(super) fn return_site(image: &Image<'_>, pc: usize) -> Option<ReturnSite> {
     let mut f = read(image, pc)?;
     let site = call_site(&mut f, pc);
     let (handler, awaited) = site.unwrap_or_default();
-    let in_frame = if pc >= f.start + NEAR_CALL_BYTES
-        && image.executable().get(pc - NEAR_CALL_BYTES) != Some(&0xe8)
-    {
+    let is_call = |at| {
+        let code = image.executable();
+        if cfg!(target_arch = "aarch64") {
+            u32_at(code, at / 4).is_some_and(|op| op >> 26 == 0b100101)
+        } else {
+            code.get(at) == Some(&0xe8)
+        }
+    };
+    let in_frame = if pc >= f.start + NEAR_CALL_BYTES && !is_call(pc - NEAR_CALL_BYTES) {
         fault_site(image, pc).map_or(f.in_frame, |(_, _, has_frame)| has_frame)
     } else {
         f.in_frame

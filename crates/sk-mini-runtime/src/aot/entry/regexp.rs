@@ -154,12 +154,8 @@ fn require_global(c: &mut Calls<'_>, pattern: u64) -> Result<(), String> {
     Ok(())
 }
 
-unsafe extern "sysv64" fn new(
-    instance: InstancePtr,
-    id: u32,
-    flags: u32,
-    _cache: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn new(instance: InstancePtr, id: u32, flags: u32, _cache: u32) -> OperationResult {
     // SAFETY: the literal and flags refer to the current image's immutable record.
     let c = unsafe { calls(instance) };
     let value = literal(c, id, flags).unwrap_or_else(|e| c.fail(e));
@@ -169,12 +165,14 @@ unsafe extern "sysv64" fn new(
     }
 }
 
-unsafe extern "sysv64" fn shared(instance: InstancePtr, cache: u32, id: u32, flags: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn shared(instance: InstancePtr, cache: u32, id: u32, flags: u32) -> u64 {
     // SAFETY: an empty shared cache may always materialize a fresh literal.
     unsafe { new(instance, id, flags, cache) }.value
 }
 
-unsafe extern "sysv64" fn copy(instance: InstancePtr, base: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn copy(instance: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: the stub keeps its shared literal live until this operation returns.
     let c = unsafe { calls(instance) };
     let value = match c.vm.native_cell(base) {
@@ -191,10 +189,8 @@ unsafe extern "sysv64" fn copy(instance: InstancePtr, base: u64) -> OperationRes
     }
 }
 
-unsafe extern "sysv64" fn text<const INDEX: usize>(
-    instance: InstancePtr,
-    base: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn text<const INDEX: usize>(instance: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: the image holds the RegExpObject live while retrieving the cached string.
     let c = unsafe { calls(instance) };
     let name = if INDEX == 15 { "flags" } else { "source" };
@@ -433,11 +429,8 @@ fn create_from(c: &mut Calls<'_>, args: &[u64], as_function: bool) -> Result<u64
     compile_dynamic(c, &source, flags)
 }
 
-unsafe extern "sysv64" fn create_dynamic(
-    p: InstancePtr,
-    pattern: u64,
-    flags: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn create_dynamic(p: InstancePtr, pattern: u64, flags: u32) -> OperationResult {
     // SAFETY: the stub keeps the pattern string live during allocation.
     let c = unsafe { calls(p) };
     OperationResult {
@@ -446,11 +439,8 @@ unsafe extern "sysv64" fn create_dynamic(
     }
 }
 
-unsafe extern "sysv64" fn test_object<const BOXED: bool>(
-    p: InstancePtr,
-    base: u64,
-    input: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn test_object<const BOXED: bool>(p: InstancePtr, base: u64, input: u64) -> OperationResult {
     // SAFETY: both operands are rooted by the caller until the operation returns.
     let c = unsafe { calls(p) };
     let value = exec::run(c, base, input, exec::TEST).unwrap_or_else(|e| c.fail(e));

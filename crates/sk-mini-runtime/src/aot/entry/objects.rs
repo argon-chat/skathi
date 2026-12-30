@@ -157,7 +157,7 @@ impl Allocation {
 
     fn allocate(self, c: &mut Calls<'_>, body: Option<&[u8]>) -> Result<u64, String> {
         let parent = self.parent;
-        let address = c.vm.alloc_native(self.cell(body)?)?.bits;
+        let address = c.vm.alloc_image_cell(self.cell(body)?)?;
         if let Some(proto) = parent {
             super::classes::set_parent(c, address, proto)?;
         }
@@ -172,7 +172,7 @@ impl Allocation {
             return Closure::uninitialized_full(self.len).map(NativeCell::Closure);
         }
         let first = if self.kind == ENVIRONMENT { 1 } else { 2 };
-        let mut words = Words::with_capacity(self.len, if first == 1 { 0 } else { self.len + 8 });
+        let mut words = Words::new(self.len);
         words[0] = self.header.bits();
         if first == 2 {
             words[1] = self.order_and_shape;
@@ -219,17 +219,15 @@ pub(super) fn set_field(
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn allocate_slow(instance: InstancePtr, number: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn allocate_slow(instance: InstancePtr, number: u32) -> u64 {
     // SAFETY: the allocating stub has stopped the mutator for this instance.
     let c = unsafe { calls(instance) };
     allocate(c, number).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn allocate_template(
-    instance: InstancePtr,
-    number: u32,
-    body: usize,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn allocate_template(instance: InstancePtr, number: u32, body: usize) -> u64 {
     // SAFETY: the instance owns this mapped image for the duration of the request.
     let c = unsafe { calls(instance) };
     let offset = body.wrapping_sub(c.vm.code.0 as usize);
@@ -242,7 +240,8 @@ unsafe extern "sysv64" fn allocate_template(
     result.unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn allocation_header(instance: InstancePtr, number: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn allocation_header(instance: InstancePtr, number: u32) -> u64 {
     // SAFETY: the requesting stub belongs to this instance.
     let c = unsafe { calls(instance) };
     Allocation::read(c, number)
@@ -250,7 +249,8 @@ unsafe extern "sysv64" fn allocation_header(instance: InstancePtr, number: u32) 
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn dictionary(instance: InstancePtr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn dictionary(instance: InstancePtr) -> u64 {
     // SAFETY: the requesting stub belongs to this instance.
     let c = unsafe { calls(instance) };
     c.layout
@@ -767,7 +767,8 @@ pub(super) fn delete(c: &mut Calls<'_>, base: u64, key: u32, strict: bool) -> Re
     Ok(true)
 }
 
-unsafe extern "sysv64" fn get_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the receiver is looked up only in this instance's registry.
     let c = unsafe { calls(instance) };
     let value = get(c, base, key)
@@ -779,17 +780,14 @@ unsafe extern "sysv64" fn get_by_id(instance: InstancePtr, base: u64, key: u32) 
     }
 }
 
-unsafe extern "sysv64" fn get_cached(
-    instance: InstancePtr,
-    base: u64,
-    key: u32,
-    _frame: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get_cached(instance: InstancePtr, base: u64, key: u32, _frame: u32) -> OperationResult {
     // SAFETY: caching is optional, the receiver and key use the same ABI.
     unsafe { get_by_id(instance, base, key) }
 }
 
-unsafe extern "sysv64" fn has_own(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn has_own(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the receiver is looked up only in this instance's registry.
     let c = unsafe { calls(instance) };
     let value = super::boxed::object(c, base)
@@ -802,7 +800,8 @@ unsafe extern "sysv64" fn has_own(instance: InstancePtr, base: u64, key: u32) ->
     }
 }
 
-unsafe extern "sysv64" fn in_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn in_by_id(instance: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the receiver is looked up only in this instance's registry.
     let c = unsafe { calls(instance) };
     let value = if super::numbers::is_object(c, base) {
@@ -817,7 +816,8 @@ unsafe extern "sysv64" fn in_by_id(instance: InstancePtr, base: u64, key: u32) -
         exception: 0,
     }
 }
-unsafe extern "sysv64" fn put_by_id<const MODE: u32>(
+#[skathi_macros::aot_fn]
+unsafe fn put_by_id<const MODE: u32>(
     instance: InstancePtr,
     base: u64,
     key: u32,
@@ -836,7 +836,8 @@ unsafe extern "sysv64" fn put_by_id<const MODE: u32>(
     0
 }
 
-unsafe extern "sysv64" fn delete_by_id<const STRICT: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn delete_by_id<const STRICT: bool>(
     instance: InstancePtr,
     base: u64,
     key: u32,
@@ -901,7 +902,8 @@ unsafe fn uid_text(uid: *const u8) -> Result<String, String> {
     Ok(name)
 }
 
-unsafe extern "sysv64" fn delete_by_name<const STRICT: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn delete_by_name<const STRICT: bool>(
     instance: InstancePtr,
     base: u64,
     uid: *const u8,
@@ -918,7 +920,8 @@ unsafe extern "sysv64" fn delete_by_name<const STRICT: bool>(
     }
 }
 
-unsafe extern "sysv64" fn put_cached(
+#[skathi_macros::aot_fn]
+unsafe fn put_cached(
     instance: InstancePtr,
     base: u64,
     value: u64,
@@ -936,12 +939,8 @@ unsafe extern "sysv64" fn put_cached(
     }
 }
 
-unsafe extern "sysv64" fn define_field(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-    value: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn define_field(instance: InstancePtr, base: u64, property: u64, value: u64) -> u64 {
     // SAFETY: the executing frame roots the receiver, key and value until return.
     let c = unsafe { calls(instance) };
     if let Err(e) = descriptors::property_key(c, property)
@@ -965,11 +964,8 @@ fn created_field_name(fields: &[u8], slot_key: u32) -> Option<u32> {
         .map(|f| word(f, 0) & 0xff_ffff)
 }
 
-unsafe extern "sysv64" fn created<const BY_OFFSET: bool>(
-    instance: InstancePtr,
-    base: u64,
-    requested: u32,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn created<const BY_OFFSET: bool>(instance: InstancePtr, base: u64, requested: u32) {
     // SAFETY: the stub has completed a field write on the suspended image frame.
     let c = unsafe { calls(instance) };
     let key = if BY_OFFSET {
@@ -992,7 +988,8 @@ unsafe extern "sysv64" fn created<const BY_OFFSET: bool>(
     c.vm.native_store(base);
 }
 
-unsafe extern "sysv64" fn try_finish_birth(instance: InstancePtr, base: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn try_finish_birth(instance: InstancePtr, base: u64) {
     // SAFETY: the allocating image has returned from its constructor, keeping the cell live.
     let c = unsafe { calls(instance) };
     finish_birth(c, base);
@@ -1148,6 +1145,39 @@ mod tests {
             drop(read);
             m.collect(true);
             assert!(m.vm.native_cell(child).is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn compiled_record_keeps_its_inline_storage_when_properties_are_added() {
+        let source = "(o:Record<string,unknown>|null, value:unknown) {
+            if (o===null) return {first:value, second:value};
+            if (value===undefined) return o.extra0;
+            for (let i=0; i<16; i++) o['extra'+i]=value;
+            return o;
+        }";
+        fixture(source, |m, f| {
+            // SAFETY: this branch allocates a record with two boxed fields.
+            let record = unsafe { m.call(f, &[Value::NULL, Value::number(1.)]) }.unwrap();
+            let Some(NativeCell::Object(o)) = m.vm.native_cell(record.bits) else {
+                panic!()
+            };
+            assert_eq!(Header::kind(o[0]), ty::COMPILED_OBJECT);
+            assert!(o.bytes() < 2 * size_of_val(&o[..]));
+            let len = o.len();
+            let value = m.string("kept").unwrap();
+            // SAFETY: the image extends its own rooted record.
+            let result = unsafe { m.call(f, &[record.clone(), value]) }.unwrap();
+            assert_eq!(result.bits, record.bits);
+            m.collect(true);
+            let Some(NativeCell::Object(o)) = m.vm.native_cell(record.bits) else {
+                panic!()
+            };
+            assert_eq!((o.address(), o.len()), (record.bits, len));
+            // SAFETY: the read uses the same record after collection.
+            let first = unsafe { m.call(f, &[record, Value::UNDEFINED]) }.unwrap();
+            assert_eq!(m.text(&first).unwrap(), "kept");
         });
     }
 

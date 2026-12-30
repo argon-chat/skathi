@@ -170,10 +170,11 @@ fn update<T>(
     result
 }
 
-unsafe extern "sysv64" fn begin(p: InstancePtr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn begin(p: InstancePtr) -> u64 {
     // SAFETY: the allocating image holds its current instance.
     let c = unsafe { calls(p) };
-    c.vm.alloc_native(NativeCell::StringBuilder(Storage::new()))
+    c.vm.alloc_native(NativeCell::StringBuilder(Box::new(Storage::new())))
         .map(|v| v.bits)
         .unwrap_or_else(|e| c.fail(e))
 }
@@ -185,12 +186,8 @@ fn append_units(c: &mut Calls<'_>, builder: u64, units: Result<Vec<u16>, String>
     0
 }
 
-unsafe extern "sysv64" fn append(
-    p: InstancePtr,
-    builder: u64,
-    count: u32,
-    parts: *const u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn append(p: InstancePtr, builder: u64, count: u32, parts: *const u64) -> u64 {
     // SAFETY: the image spills count boxed primitives in the current frame.
     let c = unsafe { calls(p) };
     let units = unsafe { arrays::arguments(count, parts) }.and_then(|parts| {
@@ -222,32 +219,30 @@ fn range_units(c: &Calls<'_>, value: u64, range: Option<(i32, i32)>) -> Result<V
         .collect())
 }
 
-unsafe extern "sysv64" fn append_string(p: InstancePtr, builder: u64, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn append_string(p: InstancePtr, builder: u64, value: u64) -> u64 {
     // SAFETY: the frame roots the input string and builder.
     let c = unsafe { calls(p) };
     append_units(c, builder, range_units(c, value, None))
 }
 
-unsafe extern "sysv64" fn append_range(
-    p: InstancePtr,
-    builder: u64,
-    value: u64,
-    from: i32,
-    to: i32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn append_range(p: InstancePtr, builder: u64, value: u64, from: i32, to: i32) -> u64 {
     // SAFETY: the frame roots the string while the UTF-16 range is copied.
     let c = unsafe { calls(p) };
     append_units(c, builder, range_units(c, value, Some((from, to))))
 }
 
-unsafe extern "sysv64" fn radix(p: InstancePtr, builder: u64, number: f64, radix: i32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn radix(p: InstancePtr, builder: u64, number: f64, radix: i32) -> u64 {
     // SAFETY: the image supplies an unboxed number and radix.
     let c = unsafe { calls(p) };
     let units = numbers::radix_string(number, radix).map(|s| s.encode_utf16().collect());
     append_units(c, builder, units)
 }
 
-unsafe extern "sysv64" fn reserve(p: InstancePtr, builder: u64, size: usize) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn reserve(p: InstancePtr, builder: u64, size: usize) -> OperationResult {
     // SAFETY: the calling stub commits its writes before making another operation call.
     let c = unsafe { calls(p) };
     let value = update(c, builder, |b| b.reserve(size)).unwrap_or_else(|e| c.fail(e));
@@ -257,7 +252,8 @@ unsafe extern "sysv64" fn reserve(p: InstancePtr, builder: u64, size: usize) -> 
     }
 }
 
-unsafe extern "sysv64" fn roll_back(p: InstancePtr, builder: u64, checkpoint: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn roll_back(p: InstancePtr, builder: u64, checkpoint: u32) {
     // SAFETY: a checkpoint belongs to this live builder.
     let c = unsafe { calls(p) };
     if let Err(e) = update(c, builder, |b| b.roll_back(checkpoint)) {
@@ -265,11 +261,8 @@ unsafe extern "sysv64" fn roll_back(p: InstancePtr, builder: u64, checkpoint: u3
     }
 }
 
-unsafe extern "sysv64" fn string<const FINISH: bool>(
-    p: InstancePtr,
-    builder: u64,
-    _key: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn string<const FINISH: bool>(p: InstancePtr, builder: u64, _key: u32) -> OperationResult {
     // SAFETY: the image roots the builder until this operation returns its independent string.
     let c = unsafe { calls(p) };
     let value = update(c, builder, |b| {
@@ -288,7 +281,8 @@ unsafe extern "sysv64" fn string<const FINISH: bool>(
     }
 }
 
-unsafe extern "sysv64" fn discard(p: InstancePtr, builder: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn discard(p: InstancePtr, builder: u64) {
     // SAFETY: the image releases this builder after its last use.
     let c = unsafe { calls(p) };
     if let Err(e) = update(c, builder, |b| {

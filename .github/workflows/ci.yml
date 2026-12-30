@@ -161,12 +161,6 @@ jobs:
         with:
           target: ${{ matrix.target }}
           cache: rust
-      - if: runner.os == 'macOS'
-        name: Signed Mach-O image unwinds into its caller
-        run: bun scripts/aot/verify-macho.ts
-      - if: runner.os == 'macOS'
-        name: Hardened runtime validates the signed Mach-O image
-        run: bun scripts/aot/verify-macho.ts --verify-hardened
       # sk-video loads GStreamer at runtime: its end-to-end test needs the plugins, not -dev packages.
       - if: runner.os == 'Linux'
         name: GStreamer runtime and CJK fonts
@@ -874,18 +868,18 @@ jobs:
     if: needs.changes.outputs.capi == 'true'
     uses: ./.github/workflows/capi.yml
 
-  source-realm:
+  aot:
     needs: changes
     if: needs.changes.outputs.aot == 'true'
     uses: ./.github/workflows/sk-aot.yml
     with:
-      source_realm_test: true
+      check_only: true
 
   # The repository's caches hold 10 GB, about one set of compiler archives.
   old-caches:
     name: Delete superseded compiler caches
     if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-    needs: [js, packages, rust, renderer, e2e, e2e-windows, source-realm]
+    needs: [js, packages, rust, renderer, e2e, e2e-windows, aot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -918,11 +912,11 @@ jobs:
         e2e-iot,
         rustfmt,
         licenses,
-        source-realm,
+        aot,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # capi, lifetimes and source-realm are skipped when nothing they test changed.
+      # capi, lifetimes and aot are skipped when nothing they test changed.
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1

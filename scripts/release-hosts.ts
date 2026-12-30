@@ -1,21 +1,13 @@
 // The hosts a skathi release carries (.github/workflows/release.yml; read by packages/cli/cli/host-fetch.ts).
 //
 //   bun scripts/release-hosts.ts --out <dir> [--edition <name>] [--variant <name>]... [--native-aot <toolchain-dir>]
-//       [--no-jit <dir>]
 //     on each OS: cargo-build each variant of the edition (default: desktop; every published variant and the dev host),
 //     gzip it into <dir> and describe it in <dir>/hosts-<platform>-<arch>-<edition>.json. The prod hosts link only the
 //     root ICU locale. The full ICU data goes beside them, gzipped, for `sk build` to ship as icu.skpk.
 //     Each host is linked with line tables, which go into <dir> as its symbols (host-symbols.ts) and not into the host.
-//     --native-aot takes the directory containing sk-aot and its builtin table. It ships the
-//     matching compiler and the empty image container for `sk build --aot` with the hosts.
-//     With --no-jit too (the directory of scripts/aot/no-jit.ts --out), the aot-nojit workload is built.
-//     The Windows x64 hosts without devtools are made ready for `"trim": true` (trim/table.ts), each with its table;
-//     one that cannot be is shipped without, with a warning.
-//     Link maps for Windows and macOS AOT hosts enforce exclusion of the image compiler and of the
-//     entry points in the JIT and WebAssembly inventories for the no-JIT workload.
+//     --native-aot adds the Mini workloads, matching sk-aot and native library template.
+//     The Windows x64 no-devtools host is prepared for "trim": true when possible (trim/table.ts).
 //     A full desktop build also packages the shared engine and C header for this architecture.
-//   bun scripts/release-hosts.ts --check-no-interpreter <exe> --map <link.map>
-//     verify a Windows x64 experimental no-interpreter build locally.
 //   bun scripts/release-hosts.ts --merge <dir>
 //     once, over every OS's output: <dir>/hosts.json, desktop hosts in "hosts", the others in "editions"
 //   bun scripts/release-hosts.ts --check-tag <tag>
@@ -35,17 +27,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import {
-  DESKTOP,
-  EDITIONS,
-  isEdition,
-  NO_JIT_DEVTOOLS_VARIANT,
-  NO_JIT_VARIANT,
-  noJitVariant,
-  platformVariants,
-} from "../packages/cli/cli/config";
-import { inventoryPath, REMOVED, TRIMMABLE, type Inventory } from "./aot/no-jit";
-import { loadPin, verifyCompilerInfo, verifyEngine, verifyTable } from "./aot/toolchain";
+import { DESKTOP, EDITIONS, isEdition, miniVariant, platformVariants } from "../packages/cli/cli/config";
+import { loadPin, verifyCompilerInfo } from "./aot/toolchain";
 import { compilerInfo, compilerMismatch } from "../packages/cli/aot/native";
 import {
   aotCompilerAssetName,
@@ -88,26 +71,9 @@ const { values } = parseArgs({
     merge: { type: "string" },
     variant: { type: "string", multiple: true },
     "native-aot": { type: "string" },
-    "no-jit": { type: "string" },
     "check-tag": { type: "string" },
-    "check-no-interpreter": { type: "string" },
-    map: { type: "string" },
   },
 });
-
-if (values["check-no-interpreter"] || values.map) {
-  if (!values["check-no-interpreter"] || !values.map)
-    throw new Error("--check-no-interpreter <exe> needs --map <link.map>");
-  const exe = resolve(values["check-no-interpreter"]);
-  const info = hostInfo(exe);
-  const problem = checkHost(exe, info, NO_JIT_VARIANT, false);
-  if (problem) throw new Error(problem);
-  for (const feature of ["native-aot", "no-jit", "no-wasm", "no-interpreter"]) {
-    if (!info.features.includes(feature)) throw new Error(`${exe} does not declare ${feature}`);
-  }
-  checkLink(NO_JIT_VARIANT, exe, resolve(values.map), true, false);
-  process.exit(0);
-}
 
 if (values["check-tag"] !== undefined) {
   const tag = values["check-tag"];
@@ -170,109 +136,40 @@ const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 const edition = values.edition ?? DESKTOP;
 if (!isEdition(edition)) throw new Error(`--edition: ${edition} is not an edition — ${EDITIONS.join(", ")}`);
-if (edition !== DESKTOP && (values["native-aot"] || values["no-jit"] || values.variant?.some((v) => noJitVariant(v)))) {
-  throw new Error(
-    `the ${edition} hosts are built without the native AOT loader: drop --native-aot, --no-jit and the aot-nojit variants`,
-  );
-}
 const platform = currentPlatform();
 const arch = process.arch;
-async function toolchain(dir: string) {
-  const path = resolve(dir, platform === "windows" ? "sk-aot.exe" : "sk-aot");
-  const table = resolve(dir, "table");
-  const pin = loadPin();
-  verifyEngine(ROOT, pin);
-  await verifyTable(table, ROOT, pin);
-  const info = await compilerInfo(path);
-  verifyCompilerInfo({ ...info }, pin);
-  return { path, table, info };
-}
-
-const aotCompiler = values["native-aot"] ? await toolchain(values["native-aot"]) : null;
-const noJit = values["no-jit"] ? resolve(values["no-jit"]) : null;
+const compilerDir = values["native-aot"];
 const variants = values.variant ?? [
-  ...platformVariants(platform).filter((v) => !noJitVariant(v) || (aotCompiler && noJit)),
+  ...platformVariants(platform).filter((v) => !miniVariant(v) || compilerDir),
   DEV_HOST,
 ];
-if ((noJit && !aotCompiler) || (variants.some(noJitVariant) && !noJit)) {
-  throw new Error("the no-JIT workloads need --native-aot and --no-jit <dir>");
+if (compilerDir && (edition !== DESKTOP || !platformVariants(platform).includes("mini"))) {
+  throw new Error("--native-aot requires a desktop Windows x64 or macOS arm64 build");
+}
+if (!compilerDir && variants.some(miniVariant)) {
+  throw new Error("Mini workloads require --native-aot <directory containing sk-aot>");
 }
 
-const maps =
-  platform === "windows" || (platform === "macos" && aotCompiler) ? mkdtempSync(join(tmpdir(), "sk-host-maps-")) : null;
-const exportsOf = new Map<string, string[]>();
-function checkLink(
-  variant: string,
-  exe: string,
-  map: string,
-  noInterpreter: boolean,
-  verifyFull: boolean,
-  reference?: string[],
-): string[] {
+async function toolchain(dir: string) {
+  const path = resolve(dir, platform === "windows" ? "sk-aot.exe" : "sk-aot");
+  const info = await compilerInfo(path);
+  verifyCompilerInfo({ ...info }, loadPin());
+  return { path, info };
+}
+
+const aotCompiler = compilerDir ? await toolchain(compilerDir) : null;
+const maps = platform === "windows" ? mkdtempSync(join(tmpdir(), "sk-host-maps-")) : null;
+function checkLink(variant: string, exe: string, map: string): void {
   const linked = readFileSync(map, "latin1");
-  const has = (symbol: string) => linked.includes(` ${symbol} `);
   if (/\s\?compileProgram@AOT@JSC@@/.test(linked)) throw new Error(`${variant}: the host links the image compiler`);
-  const entryUse = (noInterpreter ? TRIMMABLE : REMOVED).map((feature) => {
-    const names = Object.keys((JSON.parse(readFileSync(inventoryPath(feature), "utf8")) as Inventory).entries);
-    return { feature, names, kept: names.filter(has) };
-  });
-  for (const { feature, names, kept } of entryUse) {
-    if (noInterpreter) {
-      for (const stub of [feature.abort, feature.throws, feature.skips]) {
-        if (stub && !has(stub)) throw new Error(`${variant}: ${map} does not contain ${stub}`);
-      }
-    }
-    if (noJitVariant(variant) && kept.length) {
-      throw new Error(`${variant}: the host links ${kept.length} ${feature.name} entry points, among them ${kept[0]}`);
-    }
-    if (variant === "no-devtools" && verifyFull && kept.length !== names.length) {
-      throw new Error(
-        `${variant}: ${names.length - kept.length} of scripts/aot/${feature.inventory} are not in the map; it names other symbols than the link`,
-      );
-    }
+  if (miniVariant(variant) && /@JSC@@|JavaScriptCore(?:\.lib)?:/.test(linked)) {
+    throw new Error(`${variant}: the host links JavaScriptCore`);
   }
   const listing = spawnSync("llvm-readobj", ["--coff-exports", exe], { encoding: "utf8" });
   if (listing.status !== 0) throw new Error(`llvm-readobj --coff-exports ${exe} failed: ${listing.stderr}`);
   const names = [...listing.stdout.matchAll(/^\s*Name: (\S+)\s*$/gm)].map((m) => m[1]!).sort();
   if (names.some((n) => n.startsWith("rjs_aot_compil")))
     throw new Error(`${variant}: the host exports the image compiler`);
-  if (reference && reference.join("\n") !== names.join("\n")) {
-    throw new Error(`${variant}: the host exports different symbols than its JIT counterpart: ${names.join(", ")}`);
-  }
-  const counts = entryUse.map(({ feature, names: all, kept }) => `${kept.length} of ${all.length} ${feature.name}`);
-  console.log(`[release] ${variant}: ${counts.join(", ")} entry points linked, ${names.length} exports`);
-  return names;
-}
-
-function checkMacLink(variant: string, map: string): void {
-  const linked = readFileSync(map, "utf8");
-  const live = linked.split(/^# Symbols:[ \t]*\r?\n/m)[1]?.split(/^# Dead Stripped Symbols:/m)[0];
-  if (!live) throw Error(`${variant}: ${map} is missing its live symbol table`);
-  const names = new Set(
-    [...live.matchAll(/^0x[0-9a-f]+\s+0x[0-9a-f]+\s+\[\s*\d+\]\s+(\S+)/gim)].map((entry) => entry[1]!),
-  );
-  if (names.size === 0) throw Error(`${variant}: ${map} contains no live symbol records`);
-  if (
-    [...names].some((name) =>
-      /^(__ZN3JSC3AOT(?:14compileProgram|28compileProgramWithMechanisms)|_rjs_aot_compil)/.test(name),
-    )
-  )
-    throw Error(`${variant}: the host links the image compiler`);
-  for (const feature of REMOVED) {
-    const path = inventoryPath(feature, "macos-arm64");
-    const inventory = JSON.parse(readFileSync(path, "utf8")) as Inventory;
-    const entries = Object.keys(inventory.entries);
-    const kept = entries.filter((name) => names.has(name));
-    if (noJitVariant(variant) && kept.length)
-      throw Error(`${variant}: the host links ${kept.length} ${feature.name} entry points, among them ${kept[0]}`);
-    if (variant === "no-devtools" && kept.length === 0)
-      throw Error(`${variant}: ${map} contains no entry points from ${path}`);
-    if (noJitVariant(variant))
-      for (const stub of [feature.abort, feature.throws, feature.skips]) {
-        if (stub && !names.has(`_${stub}`)) throw Error(`${variant}: ${map} is missing ${stub}`);
-      }
-    console.log(`[release] ${variant}: ${kept.length} of ${entries.length} ${feature.name} entry points linked`);
-  }
 }
 
 /** A file every host of this platform keeps beside it, gzipped into `out` once. */
@@ -289,7 +186,7 @@ function besideAsset(file: string, bytes: Uint8Array): { file: string; sha256: s
 const dumpSyms = requireDumpSyms();
 const symbols = symbolBuild(platform, editionPackage(edition));
 const trims = (variant: string) =>
-  platform === "windows" && arch === "x64" && edition === DESKTOP && ["no-devtools", NO_JIT_VARIANT].includes(variant);
+  platform === "windows" && arch === "x64" && edition === DESKTOP && variant === "no-devtools";
 const entries: HostManifestEntry[] = [];
 for (const variant of variants) {
   const map = maps && join(maps, `${variant}.map`);
@@ -298,12 +195,9 @@ for (const variant of variants) {
     config: symbols.config,
     env: {
       ...symbols.env,
-      ...(aotCompiler ? { REDJS_AOT_BUILTIN_TABLE_DIR: aotCompiler.table } : {}),
-      ...(noJitVariant(variant) && noJit ? { REDJS_NO_JIT_DIR: noJit } : {}),
       ...(map ? { SK_HOST_LINK_MAP: map } : {}),
       ...(reproduce ? { SK_HOST_LINK_REPRODUCE: reproduce } : {}),
     },
-    features: aotCompiler ? ["native-aot"] : [],
     edition,
   });
   const table =
@@ -322,24 +216,12 @@ for (const variant of variants) {
   const linkedSize = statSync(exe).size;
   const taken = takeSymbols(dumpSyms, exe, platform, ROOT, variant === DEV_HOST);
   const info = hostInfo(exe);
-  const counterpart = variant === NO_JIT_DEVTOOLS_VARIANT ? "standard" : "no-devtools";
-  if (map && platform === "macos") checkMacLink(variant, map);
-  if (map && platform === "windows")
-    exportsOf.set(
-      variant,
-      checkLink(
-        variant,
-        exe,
-        map,
-        false,
-        !!aotCompiler,
-        noJitVariant(variant) ? exportsOf.get(counterpart) : undefined,
-      ),
-    );
+  if (map) checkLink(variant, exe, map);
   const problem = checkHost(exe, info, variant, false, edition);
   if (problem) throw new Error(problem);
-  if (aotCompiler) {
-    const mismatch = info.aot ? compilerMismatch(aotCompiler.info, info.aot) : "the host has no native AOT loader";
+  if (miniVariant(variant) !== !!info.aot) throw new Error(`${variant}: only Mini workloads must report AOT support`);
+  if (info.aot && aotCompiler) {
+    const mismatch = compilerMismatch(aotCompiler.info, info.aot);
     if (mismatch) throw new Error(`${exe} (${variant}) and ${aotCompiler.path} disagree: ${mismatch}`);
   }
   const bytes = new Uint8Array(readFileSync(exe));

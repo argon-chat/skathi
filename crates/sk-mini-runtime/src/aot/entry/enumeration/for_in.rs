@@ -65,7 +65,8 @@ pub(in crate::aot::entry) fn advance(
     }
 }
 
-unsafe extern "sysv64" fn enumerate(instance: InstancePtr, base: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn enumerate(instance: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: the stub keeps the source object live during enumeration.
     let c = unsafe { calls(instance) };
     let value = create(c, base).unwrap_or_else(|e| c.fail(e));
@@ -81,12 +82,8 @@ struct Step {
     position: u64,
 }
 
-unsafe extern "sysv64" fn next(
-    instance: InstancePtr,
-    enumerator: u64,
-    base: u64,
-    position: u64,
-) -> Step {
+#[skathi_macros::aot_fn]
+unsafe fn next(instance: InstancePtr, enumerator: u64, base: u64, position: u64) -> Step {
     // SAFETY: the name and the current position are returned in the two result registers.
     let c = unsafe { calls(instance) };
     let (name, position) = advance(c, enumerator, base, position).unwrap_or_else(|e| {
@@ -96,12 +93,8 @@ unsafe extern "sysv64" fn next(
     Step { name, position }
 }
 
-unsafe extern "sysv64" fn get(
-    instance: InstancePtr,
-    base: u64,
-    key: u64,
-    _enumerator: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get(instance: InstancePtr, base: u64, key: u64, _enumerator: u64) -> OperationResult {
     // SAFETY: the name is held by the current enumerator.
     let c = unsafe { calls(instance) };
     let value = super::super::keyed::read(c, base, key).unwrap_or_else(|e| c.fail(e));

@@ -69,7 +69,8 @@ fn round(n: f64) -> f64 {
     }
 }
 
-extern "sysv64" fn f16round(n: f64) -> f64 {
+#[skathi_macros::aot_fn]
+fn f16round(n: f64) -> f64 {
     half::f16::from_f64(n).to_f64()
 }
 

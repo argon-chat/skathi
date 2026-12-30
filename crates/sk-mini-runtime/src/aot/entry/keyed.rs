@@ -267,7 +267,8 @@ fn set_with_receiver(
     objects::set(c, base, id, value, receiver)
 }
 
-unsafe extern "sysv64" fn get_with_this(
+#[skathi_macros::aot_fn]
+unsafe fn get_with_this(
     instance: InstancePtr,
     base: u64,
     receiver: u64,
@@ -279,7 +280,8 @@ unsafe extern "sysv64" fn get_with_this(
     result(c, answer)
 }
 
-unsafe extern "sysv64" fn reflect_set(
+#[skathi_macros::aot_fn]
+unsafe fn reflect_set(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -299,20 +301,16 @@ fn result(c: &mut Calls<'_>, value: Result<u64, String>) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn get(instance: InstancePtr, base: u64, property: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get(instance: InstancePtr, base: u64, property: u64) -> OperationResult {
     // SAFETY: this synchronous stub only resolves cells from its active instance.
     let c = unsafe { calls(instance) };
     let value = read(c, base, property);
     result(c, value)
 }
 
-unsafe extern "sysv64" fn put(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-    value: u64,
-    strict: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn put(instance: InstancePtr, base: u64, property: u64, value: u64, strict: u32) -> u64 {
     // SAFETY: setters run in a nested execution context owned by this VM.
     let c = unsafe { calls(instance) };
     if let Err(e) = write(c, base, property, value, strict != 0) {
@@ -321,7 +319,8 @@ unsafe extern "sysv64" fn put(
     0
 }
 
-unsafe extern "sysv64" fn cached_put<const STRICT: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn cached_put<const STRICT: bool>(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -331,7 +330,8 @@ unsafe extern "sysv64" fn cached_put<const STRICT: bool>(
     unsafe { put(instance, base, property, value, u32::from(STRICT)) }
 }
 
-unsafe extern "sysv64" fn contains<const OWN: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn contains<const OWN: bool>(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -342,7 +342,8 @@ unsafe extern "sysv64" fn contains<const OWN: bool>(
     result(c, value)
 }
 
-unsafe extern "sysv64" fn delete<const STRICT: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn delete<const STRICT: bool>(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -354,11 +355,8 @@ unsafe extern "sysv64" fn delete<const STRICT: bool>(
 }
 
 // A zero leaf result transfers to the checked operation, where allocation is permitted.
-unsafe extern "sysv64" fn leaf_read<const NAMED: bool>(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn leaf_read<const NAMED: bool>(instance: InstancePtr, base: u64, property: u64) -> u64 {
     // SAFETY: own property reads need neither JS allocation nor getters.
     let c = unsafe { calls(instance) };
     let Some(NativeCell::String(s)) = c.vm.native_cell(property) else {
@@ -382,7 +380,8 @@ unsafe extern "sysv64" fn leaf_read<const NAMED: bool>(
     objects::own(c, base, id).ok().flatten().unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn leaf_presence(instance: InstancePtr, base: u64, property: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn leaf_presence(instance: InstancePtr, base: u64, property: u64) -> u64 {
     // SAFETY: only existing own properties yield LeafPresence::Own.
     if unsafe { leaf_read::<false>(instance, base, property) } != 0 {
         3
@@ -391,12 +390,8 @@ unsafe extern "sysv64" fn leaf_presence(instance: InstancePtr, base: u64, proper
     }
 }
 
-unsafe extern "sysv64" fn leaf_write(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-    value: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn leaf_write(instance: InstancePtr, base: u64, property: u64, value: u64) -> u64 {
     // SAFETY: an existing boxed slot takes a value without widening or moving storage.
     let c = unsafe { calls(instance) };
     if let Some(NativeCell::String(s)) = c.vm.native_cell(property)

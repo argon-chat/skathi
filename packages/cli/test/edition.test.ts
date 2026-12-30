@@ -178,7 +178,7 @@ describe.skipIf(!REPO_ROOT)("the dev host in a checkout", () => {
 
   test("a desktop host without devtools leaves the default features out, which have the debugger", () => {
     const features = (variant: "standard" | "no-devtools", edition?: "iot") => {
-      const args = hostCargoArgs(variant, ["native-aot"], edition);
+      const args = hostCargoArgs(variant, [], edition);
       return [
         args.includes("--no-default-features"),
         args[args.indexOf("--features") + 1]!.split(",").includes("full"),

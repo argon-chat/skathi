@@ -9,7 +9,7 @@ order: 6
 
 import Sample from "../../src/components/Sample.astro";
 
-A Skathi app is written like a web app, but nothing runs in a browser. Your Vue or Svelte code runs in JavaScriptCore, every element is a node in a native element tree, and CSS is styled, laid out and painted by Skathi's own engine. Most web habits carry over. The ones in this guide do not, or cost more here than they would in a browser.
+A Skathi app is written like a web app, but nothing runs in a browser. By default your Vue or Svelte code runs in JavaScriptCore, every element is a node in a native element tree, and CSS is styled, laid out and painted by Skathi's own engine. Most web habits carry over. The ones in this guide do not, or cost more here than they would in a browser.
 
 Each section says what to do, what to avoid, and why. Under `sk dev` the runtime also catches several of these mistakes as they happen: see [Performance advisories](/guides/performance-advisories/).
 
@@ -287,7 +287,7 @@ The executable carries WebGPU, Web Audio and Lottie whether the app uses them or
 | `webaudio` | `AudioContext` and its nodes, `MediaStream`, `navigator.mediaDevices`                     | 4.7 MB     |
 | `lottie`   | `<lottie>` and `<sk-sticker>`                                                             | 2.7 MB     |
 
-**Trimming is experimental.** What it finds and cuts may still change between releases, so try the published app before you ship it.
+**Trimming is experimental.** [Mini AOT](/guides/aot/) skips trimming and keeps all features in its workload. For JavaScriptCore builds, what the CLI finds and cuts may still change between releases, so try the published app before you ship it.
 
 `<audio>` and `<video>` stay; they do not go through Web Audio.
 
@@ -314,7 +314,7 @@ A removed feature is not there to feature checks either: `"gpu" in navigator` an
 
 ## Choose how much locale data to ship
 
-On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. A published app carries only the root locale in its exe, and `sk build` and `sk publish` put the rest beside it as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that file out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.
+On Windows and Linux, `Intl`, `toLocaleString()`, `localeCompare()` and `Intl.Segmenter` read ICU's locale data. The root locale is part of the executable. Mini AOT and single-file builds embed the remaining locale data too. Other builds ship it beside the executable as `icu.skpk`, about 12 MB. An app that shows no locale-formatted text, or formats it itself, can leave that data out with `"intl": "invariant"` in [sk.config.json](/sk-config/#intl). `sk dev` and macOS apps always have every locale.
 
 In invariant mode nothing throws, and anything that does not depend on a locale works as before: time zones, plural rules, `normalize()`, case mapping (`"i".toLocaleUpperCase("tr")` is still `"İ"`) and grapheme segmentation. Everything else answers from the root locale, whatever locale is asked for:
 

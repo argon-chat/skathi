@@ -81,7 +81,8 @@ pub(super) fn grow(image: &Image<'_>, o: &mut Words, requested: u64) -> Result<(
     Ok(())
 }
 
-pub(super) unsafe extern "sysv64" fn ensure(instance: InstancePtr, base: u64, requested: u64) {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn ensure(instance: InstancePtr, base: u64, requested: u64) {
     // SAFETY: the allocating property stub holds this compiled object live.
     let c = unsafe { calls(instance) };
     let result = match c.vm.native_cell_mut(base) {

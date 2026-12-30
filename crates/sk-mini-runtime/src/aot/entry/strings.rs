@@ -53,7 +53,8 @@ unsafe fn pair(
     }
 }
 
-unsafe extern "sysv64" fn find<const REVERSE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn find<const REVERSE: bool>(
     p: InstancePtr,
     a: u64,
     b: u64,
@@ -63,7 +64,8 @@ unsafe extern "sysv64" fn find<const REVERSE: bool>(
     unsafe { pair(p, a, b, |s, n| search(s, n, position, REVERSE)) }
 }
 
-unsafe extern "sysv64" fn has_at(p: InstancePtr, a: u64, b: u64, position: i32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn has_at(p: InstancePtr, a: u64, b: u64, position: i32) -> OperationResult {
     // SAFETY: both strings are live in the lookup stub.
     unsafe {
         pair(p, a, b, |s, n| {
@@ -72,12 +74,14 @@ unsafe extern "sysv64" fn has_at(p: InstancePtr, a: u64, b: u64, position: i32) 
     }
 }
 
-unsafe extern "sysv64" fn includes(p: InstancePtr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn includes(p: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: both strings are live in the lookup stub.
     unsafe { pair(p, a, b, |s, n| enc_bool(search(s, n, 0, false) != u64::MAX)) }
 }
 
-unsafe extern "sysv64" fn ends_with(p: InstancePtr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn ends_with(p: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: both strings are live in the lookup stub.
     unsafe {
         pair(p, a, b, |s, n| {
@@ -90,7 +94,8 @@ unsafe extern "sysv64" fn ends_with(p: InstancePtr, a: u64, b: u64) -> Operation
     }
 }
 
-unsafe extern "sysv64" fn equal(p: InstancePtr, a: u64, b: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn equal(p: InstancePtr, a: u64, b: u64) -> u64 {
     // SAFETY: both strings are live in the lookup stub.
     unsafe {
         pair(p, a, b, |s, n| {
@@ -100,12 +105,8 @@ unsafe extern "sysv64" fn equal(p: InstancePtr, a: u64, b: u64) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn find_character(
-    p: InstancePtr,
-    a: u64,
-    character: u32,
-    position: i32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn find_character(p: InstancePtr, a: u64, character: u32, position: i32) -> OperationResult {
     // SAFETY: the image roots the flat string throughout the search.
     let c = unsafe { calls(p) };
     let value = match c.vm.native_cell(a) {
@@ -120,12 +121,8 @@ unsafe extern "sysv64" fn find_character(
     }
 }
 
-unsafe extern "sysv64" fn substring(
-    instance: InstancePtr,
-    subject: u64,
-    from: i32,
-    to: i32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn substring(instance: InstancePtr, subject: u64, from: i32, to: i32) -> OperationResult {
     // SAFETY: the stub keeps the source string rooted until the new cell is returned.
     let c = unsafe { calls(instance) };
     OperationResult {
@@ -198,7 +195,8 @@ fn split_string(
     Ok(c.vm.alloc_native(NativeCell::Array(result))?.bits)
 }
 
-unsafe extern "sysv64" fn split(
+#[skathi_macros::aot_fn]
+unsafe fn split(
     instance: InstancePtr,
     subject: u64,
     separator: u64,
@@ -212,10 +210,8 @@ unsafe extern "sysv64" fn split(
     }
 }
 
-unsafe extern "sysv64" fn change_case<const UPPER: bool>(
-    instance: InstancePtr,
-    base: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn change_case<const UPPER: bool>(instance: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: the stub holds the resolved string live through the conversion.
     let c = unsafe { calls(instance) };
     let value = convert_case(c, base, UPPER).unwrap_or_else(|e| c.fail(e));
@@ -236,7 +232,8 @@ fn convert_case(c: &mut Calls<'_>, base: u64, upper: bool) -> Result<u64, String
         .map(|v| v.bits)
 }
 
-unsafe extern "sysv64" fn trim(instance: InstancePtr, base: u64, ends: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn trim(instance: InstancePtr, base: u64, ends: u32) -> OperationResult {
     // SAFETY: the underlying UTF-16 units remain live while the range is selected.
     let c = unsafe { calls(instance) };
     let value = match ends {
@@ -291,7 +288,8 @@ fn trimmed(c: &mut Calls<'_>, base: u64, ends: Trim) -> Result<u64, String> {
     part(c, base, start as i32, end as i32)
 }
 
-unsafe extern "sysv64" fn pad(
+#[skathi_macros::aot_fn]
+unsafe fn pad(
     instance: InstancePtr,
     base: u64,
     len: u32,
@@ -307,7 +305,8 @@ unsafe extern "sysv64" fn pad(
     }
 }
 
-unsafe extern "sysv64" fn repeat(instance: InstancePtr, base: u64, count: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn repeat(instance: InstancePtr, base: u64, count: u32) -> OperationResult {
     // SAFETY: the string stays rooted while the repeat stub allocates its result.
     let c = unsafe { calls(instance) };
     OperationResult {
@@ -316,11 +315,8 @@ unsafe extern "sysv64" fn repeat(instance: InstancePtr, base: u64, count: u32) -
     }
 }
 
-unsafe extern "sysv64" fn locale_compare(
-    instance: InstancePtr,
-    base: u64,
-    other: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn locale_compare(instance: InstancePtr, base: u64, other: u64) -> OperationResult {
     // SAFETY: the comparison stub roots both input strings and requests the default locale.
     let c = unsafe { calls(instance) };
     let result = intl::compare(c, base, other, super::UNDEF, super::UNDEF);
@@ -332,7 +328,8 @@ unsafe extern "sysv64" fn locale_compare(
     }
 }
 
-unsafe extern "sysv64" fn compare(instance: InstancePtr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn compare(instance: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: both resolved operands belong to the invoking image.
     unsafe {
         pair(instance, a, b, |s, t| {
@@ -343,7 +340,8 @@ unsafe extern "sysv64" fn compare(instance: InstancePtr, a: u64, b: u64) -> Oper
     }
 }
 
-unsafe extern "sysv64" fn unit(instance: InstancePtr, base: u64, index: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn unit(instance: InstancePtr, base: u64, index: u32) -> u64 {
     // SAFETY: the calling stub checks the index before requesting a code unit.
     let c = unsafe { calls(instance) };
     match c.vm.native_cell(base) {
@@ -371,7 +369,8 @@ pub(super) fn from_codes(c: &mut Calls<'_>, points: bool, args: &[u64]) -> Resul
     Ok(c.vm.alloc_native(NativeCell::String(string))?.bits)
 }
 
-unsafe extern "sysv64" fn step_match(instance: InstancePtr, receiver: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn step_match(instance: InstancePtr, receiver: u64) -> OperationResult {
     // SAFETY: the stub keeps the iterator and its input alive through the regexp operation.
     let c = unsafe { calls(instance) };
     let value = iterator::step(c, MATCH_NEXT, receiver)

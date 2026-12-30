@@ -3,7 +3,17 @@ import type { MarkdownHeading } from "astro";
 import { Code } from "astro:components";
 import "../../styles/reference.css";
 import DocsLayout from "../../layouts/DocsLayout.astro";
-import { allowance, checkPage, codeMarkdownUrl, codeUrl, exampleLang, groupOf, type CodeInfo } from "../../lib/check";
+import {
+  allowance,
+  aotError,
+  checkPage,
+  codeMarkdownUrl,
+  codeUrl,
+  exampleLang,
+  groupOf,
+  severityLabel,
+  type CodeInfo,
+} from "../../lib/check";
 import { repository } from "../../lib/docs";
 import { inline, plain } from "../../lib/reference";
 
@@ -30,7 +40,7 @@ const allowExample = JSON.stringify({ check: { allow: { [info.code]: ["some-pack
 
 <DocsLayout
   title={`${info.code}: ${plain(info.title)}`}
-  description={`${info.code}, a sk check ${info.severity}: ${plain(info.title)}. What it means, an example and the fix.`}
+  description={`${info.code}, a sk check ${severityLabel(info)}: ${plain(info.title)}. What it means, an example and the fix.`}
   headings={headings}
   sub={{
     parent: checkPage.id,
@@ -53,7 +63,7 @@ const allowExample = JSON.stringify({ check: { allow: { [info.code]: ["some-pack
 
   <div class="sheet-actions">
     <span class:list={["sheet-badge", info.severity === "error" ? "sheet-badge-no" : "sheet-badge-planned"]}>
-      {info.severity === "error" ? "Error" : "Warning"}
+      {severityLabel(info, true)}
     </span>
     <a class="sheet-badge sheet-badge-kind" href={`/${checkPage.id}/#${group.id}`}>
       {group.label}: {group.title}
@@ -69,6 +79,11 @@ const allowExample = JSON.stringify({ check: { allow: { [info.code]: ["some-pack
       <p>
         It is an error: <code>sk check</code> exits with {info.fatal ? "2" : "1"}
         {group.label === "SK1xxx" ? ", and a build with AOT stops on it" : ""}.
+      </p>
+    ) : aotError(info) ? (
+      <p>
+        With Mini AOT enabled, this error stops the build and <code>sk check</code> exits with 1. Other builds report it
+        as a warning.
       </p>
     ) : (
       <p>
@@ -119,6 +134,7 @@ const allowExample = JSON.stringify({ check: { allow: { [info.code]: ["some-pack
           </a>{" "}
           in sk.config.json hides it for a package or for the app's files that match a glob:
         </p>
+        {allow.note && <p>{allow.note}</p>}
         <Code
           code={allowExample}
           lang="json"

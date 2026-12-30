@@ -4,6 +4,7 @@ const entries: Draft[] = [
   {
     slug: "isolator",
     name: "isolator",
+    notes: ["Isolates require JavaScriptCore. Build with `--no-aot` if you use this module."],
     kind: "namespace",
     summary:
       "Creates isolates with create(options), reports what a level supports with supports(level) and lists the live ones with list(). partition(id) opens a partition and partitions() lists the IDs with data on disk.",

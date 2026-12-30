@@ -98,27 +98,47 @@ test("scroll-only replay shifts retained ink and hitboxes, missing ink falls bac
 test("crossing a stationary pointer rebuilds at the hover edges and replays between them", async () => {
   const app = await launch({ app: "packages/test/fixtures/events/src/main.ts", window: [640, 440] });
   try {
+    const step = 50;
+    const duration = 1600;
+    await app.send("emulate", { frame: step });
     await app.send("mouse", { kind: "move", x: 220, y: 280 });
-    await app.eval(`const sheet = document.createElement('style');
+    const samples: { x: number; hit: boolean; builds: number }[] = await app.eval(
+      `new Promise(done => {
+      const sheet = document.createElement('style');
       sheet.textContent = '@keyframes sweep { from { transform:translateX(10px) } to { transform:translateX(280px) } }';
       document.head.appendChild(sheet);
-      const box = document.createElement('div'); box.id = 'sweeper';
-      box.style.cssText = 'position:absolute; left:20px; top:260px; width:100px; height:60px; background:red; animation:sweep 1.5s linear infinite alternate';
-      document.body.appendChild(box); 'ok'`);
-    const hit = async () => app.eval("document.elementFromPoint(220,280)?.id === 'sweeper'") as Promise<boolean>;
-    await Bun.sleep(150);
-    expect(await hit()).toBe(false);
-    for (const inside of [true, false]) {
-      await app.send("trace", { op: "start" });
-      const deadline = Date.now() + 5000;
-      while ((await hit()) !== inside && Date.now() < deadline) await Bun.sleep(16);
-      expect(await hit()).toBe(inside);
-      await Bun.sleep(80);
-      const report: { frames: Frame[] } = await app.send("trace", { op: "stop", frames: true });
-      const edge = report.frames.findIndex((f) => (f.build?.elements ?? 0) > 0);
-      expect(edge).toBeGreaterThan(0);
-      expect(report.frames.slice(0, edge).some(replayed)).toBe(true);
-      expect(report.frames.slice(edge + 1).some(replayed)).toBe(true);
+      const box = document.createElement('div');
+      box.style.cssText = 'position:absolute; left:20px; top:260px; width:100px; height:60px; background:red; animation:sweep ${duration}ms linear forwards';
+      document.body.appendChild(box);
+      const frames = [];
+      function sample() {
+        frames.push({
+          x: box.getBoundingClientRect().x,
+          hit: document.elementFromPoint(220, 280) === box,
+          builds: __sk_perf_frame(),
+        });
+        if (frames.length < ${duration / step}) requestAnimationFrame(sample);
+        else done(frames);
+      }
+      requestAnimationFrame(sample);
+    })`,
+      { await: true },
+    );
+    const enter = samples.findIndex((s) => s.hit);
+    const leave = samples.findIndex((s, i) => i > enter && !s.hit);
+    expect(enter).toBeGreaterThan(0);
+    expect(leave).toBeGreaterThan(enter);
+    for (const edge of [enter, leave]) {
+      expect(samples[edge]!.builds, edge === enter ? "pointer enters" : "pointer leaves").toBeGreaterThan(
+        samples[edge - 1]!.builds,
+      );
+    }
+    for (const region of [samples.slice(0, enter), samples.slice(enter, leave), samples.slice(leave)]) {
+      const movedWithoutBuild = region.some((s, i) => {
+        const prev = region[i - 1];
+        return prev && s.x > prev.x && s.builds === prev.builds;
+      });
+      expect(movedWithoutBuild).toBe(true);
     }
     await app.expectNoErrors();
   } finally {

@@ -336,8 +336,8 @@ std_fn!(fn build_int(g, args) { build(g, args, Lane::I32) });
 
 std_fn!(fn from_plan(g, args) {
     let encoded = string(g, args.arg(0).0, "SIMD kernel plan")?;
-    #[cfg(sk_aot_kernels)]
-    if let Some(plan) = crate::native_aot::kernels::lookup(&encoded) {
+    #[cfg(feature = "mini")]
+    if let Some(plan) = crate::mini::kernels::lookup(&encoded) {
         return Ok(new_kernel(g, plan));
     }
     let Some(plan) = Kernel::decode(&encoded) else {

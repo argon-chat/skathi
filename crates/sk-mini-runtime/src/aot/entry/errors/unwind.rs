@@ -118,7 +118,11 @@ fn lookup(c: &mut Calls<'_>, stack: &Stack) -> Option<OperationResult> {
             let empty = kind == stub_frame::AT_STUB_ENTRY;
             (
                 if empty { sp.checked_sub(8)? } else { fp },
-                if spilled { 32 } else { 0 },
+                if spilled {
+                    side::SPILLED_ARGUMENT_BYTES
+                } else {
+                    0
+                },
                 empty,
             )
         } else {
@@ -141,7 +145,7 @@ fn lookup(c: &mut Calls<'_>, stack: &Stack) -> Option<OperationResult> {
                 Some(stub(
                     &c.image,
                     stub_family::REJECT_IN_FRAME,
-                    frame.above >= 32,
+                    frame.above >= side::SPILLED_ARGUMENT_BYTES,
                 )?)
             } else {
                 None
@@ -161,9 +165,17 @@ fn lookup(c: &mut Calls<'_>, stack: &Stack) -> Option<OperationResult> {
             let mut slot = at.checked_sub(frame.first_save * 8)?;
             let mut registers = frame.registers;
             while registers != 0 {
+                #[cfg(target_arch = "x86_64")]
                 let save = match registers.trailing_zeros() {
                     3 => 0,
                     n @ 12..=15 => n as usize - 11,
+                    _ => return None,
+                };
+                #[cfg(target_arch = "aarch64")]
+                let save = match registers.trailing_zeros() {
+                    // Packed x19..x28 and d8..d15, in VMEntryRecord order.
+                    n @ 3..=12 => n as usize - 3,
+                    n @ 24..=31 => n as usize - 14,
                     _ => return None,
                 };
                 c.layout.entry_saves[save] = stack.word(slot)? as u64;
@@ -202,7 +214,8 @@ fn describe(c: &mut Calls<'_>, value: u64) -> String {
         .unwrap_or_else(|_| "JavaScript exception".into())
 }
 
-unsafe extern "sysv64" fn find_handler(_: *const (), p: Ptr, frame: usize) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn find_handler(_: *const (), p: Ptr, frame: usize) -> OperationResult {
     // SAFETY: the handle-exception stub has just saved the caller's frame pointer and PC.
     let stack = unsafe { Stack::new(p, frame) };
     let c = unsafe { calls(p) };
@@ -248,12 +261,17 @@ unsafe extern "sysv64" fn find_handler(_: *const (), p: Ptr, frame: usize) -> Op
     }
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn lookup_handler() {
+unsafe fn lookup_handler() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!("mov x2, x29","b {find}",find=sym find_handler);
+    #[cfg(target_arch = "x86_64")]
     naked_asm!("mov rdx, rbp","jmp {find}",find=sym find_handler);
 }
 
-unsafe extern "sysv64" fn throw_pc(p: Ptr, frame: usize, return_slot: usize) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn throw_pc(p: Ptr, frame: usize, return_slot: usize) -> usize {
     // SAFETY: the guard and operation stub remain on the image stack.
     let stack = unsafe { Stack::new(p, return_slot) };
     let c = unsafe { calls(p) };
@@ -276,13 +294,18 @@ unsafe extern "sysv64" fn throw_pc(p: Ptr, frame: usize, return_slot: usize) -> 
     c.fail("No AOT caller for AddressOfThrow.".into()) as usize
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn address_of_throw() {
+unsafe fn address_of_throw() {
     // The guard pushes the operation number and its own return address.
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!("mov x1, x29","add x2, sp, #8","b {find}",find=sym throw_pc);
+    #[cfg(target_arch = "x86_64")]
     naked_asm!("mov rsi, rbp","lea rdx, [rsp + 16]","jmp {find}",find=sym throw_pc);
 }
 
-unsafe extern "sysv64" fn exception_entry(p: Ptr) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn exception_entry(p: Ptr) -> usize {
     // SAFETY: the trampoline runs on the active image's owning thread.
     let c = unsafe { calls(p) };
     if let Some(offset) = stub(&c.image, stub_family::HANDLE_EXCEPTION, false) {
@@ -292,8 +315,27 @@ unsafe extern "sysv64" fn exception_entry(p: Ptr) -> usize {
     0
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn handle_exception() {
+unsafe fn handle_exception() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!(
+        "stp x29, x30, [sp, #-16]!",
+        "mov x0, x26",
+        "bl {entry}",
+        "ldp x29, x30, [sp], #16",
+        "cbz x0, 2f",
+        "br x0",
+        "2:",
+        "ldr x17, [x26]",
+        "ldr x17, [x17, #{saved}]",
+        "mov sp, x17",
+        "ldr x17, [sp]",
+        "br x17",
+        entry = sym exception_entry,
+        saved = const std::mem::offset_of!(RuntimeTable, return_stack),
+    );
+    #[cfg(target_arch = "x86_64")]
     naked_asm!(
         "mov rdi, r13",
         "sub rsp, 8",

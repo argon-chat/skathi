@@ -4,7 +4,7 @@ use crate::aot::entry::{errors, strings};
 use std::ffi::{c_char, CString};
 
 unsafe extern "C" {
-    #[link_name = concat!("u_strToUpper_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("u_strToUpper")]
     fn upper(
         dest: *mut u16,
         capacity: i32,
@@ -13,7 +13,7 @@ unsafe extern "C" {
         locale: *const c_char,
         status: *mut i32,
     ) -> i32;
-    #[link_name = concat!("u_strToLower_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("u_strToLower")]
     fn lower(
         dest: *mut u16,
         capacity: i32,
@@ -22,15 +22,15 @@ unsafe extern "C" {
         locale: *const c_char,
         status: *mut i32,
     ) -> i32;
-    #[link_name = concat!("unorm2_getNFCInstance_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unorm2_getNFCInstance")]
     fn nfc(status: *mut i32) -> Handle;
-    #[link_name = concat!("unorm2_getNFDInstance_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unorm2_getNFDInstance")]
     fn nfd(status: *mut i32) -> Handle;
-    #[link_name = concat!("unorm2_getNFKCInstance_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unorm2_getNFKCInstance")]
     fn nfkc(status: *mut i32) -> Handle;
-    #[link_name = concat!("unorm2_getNFKDInstance_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unorm2_getNFKDInstance")]
     fn nfkd(status: *mut i32) -> Handle;
-    #[link_name = concat!("unorm2_normalize_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unorm2_normalize")]
     fn normalize_units(
         norm: Handle,
         src: *const u16,
@@ -39,13 +39,13 @@ unsafe extern "C" {
         capacity: i32,
         status: *mut i32,
     ) -> i32;
-    #[link_name = concat!("ucol_open_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucol_open")]
     fn open(locale: *const c_char, status: *mut i32) -> Handle;
-    #[link_name = concat!("ucol_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucol_close")]
     fn close(collator: Handle);
-    #[link_name = concat!("ucol_setAttribute_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucol_setAttribute")]
     fn set(collator: Handle, attr: i32, value: i32, status: *mut i32);
-    #[link_name = concat!("ucol_strcoll_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucol_strcoll")]
     fn collate(collator: Handle, left: *const u16, l: i32, right: *const u16, r: i32) -> i32;
 }
 

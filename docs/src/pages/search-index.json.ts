@@ -1,7 +1,7 @@
 import type { APIRoute, MarkdownHeading } from "astro";
 import { render } from "astro:content";
 import { getPosts, postUrl } from "../lib/blog";
-import { checkGroups, checkPage, codeUrl } from "../lib/check";
+import { checkGroups, checkPage, codeUrl, severityLabel } from "../lib/check";
 import { configPage, configSections, optionId, type ConfigOption } from "../lib/config";
 import { getDocs, pageUrl, sections, statusLabels } from "../lib/docs";
 import { entryUrl, kindLabel, pages, plain, statuses, typeAnchor } from "../lib/reference";
@@ -229,7 +229,7 @@ function checkRecords(): SearchRecord[] {
       plainText(info.title),
       [info.explanation, info.fix].map(plainText).join(" "),
       "",
-      info.severity === "error" ? "Error" : "Warning",
+      severityLabel(info, true),
       "",
     ]),
   );

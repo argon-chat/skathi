@@ -1,7 +1,5 @@
-// `sk build --aot` appends the app's image to a copy of the workload's empty `skimage.dll`, or with
-// "publishSingleFile" to the exe itself. The image stays uncompressed and keeps one contiguous, page-aligned range
-// in the file and in memory: the Windows loader maps the exe's sections, or the container's when the host loads it
-// with LoadLibraryExW, and the engine runs the image where it lies (crates/sk-app/src/native_aot/container.rs).
+// On Windows, Mini runs the main image from the executable and worker and worklet images from copies of skimage.dll.
+// Each image stays contiguous and page-aligned on disk and in memory.
 //
 // Three sections per image, so the loader protects each part as the engine would: the header and tables read-only,
 // the code read-and-execute, the rest read-only. The container or the exe also gets an exception directory over the
@@ -9,7 +7,7 @@
 // SizeOfImage, SizeOfCode, SizeOfInitializedData and CheckSum; when the section table has no room, the headers grow
 // and every file offset behind them moves (sections, the debug directory).
 
-import type { Platform } from "./platform";
+import { currentPlatform, type Platform } from "./platform";
 
 export const PAGE = 4096;
 
@@ -28,7 +26,7 @@ export const TEMPLATE_NAME = "skimage.dll";
 const libraryExtension = (platform: Platform) =>
   platform === "windows" ? "dll" : platform === "macos" ? "dylib" : "so";
 
-/** A container's file name beside the app: the platform's shared-library form. */
+/** The main image's library name, also used to remove old containers after switching modes. */
 export function containerName(platform: Platform): string {
   return `app.image.${libraryExtension(platform)}`;
 }
@@ -37,7 +35,7 @@ export function containerName(platform: Platform): string {
  * The container of a worker's or worklet module's image, named after its file: `primes.worker.ts` and
  * `primes.ts` both give `primes.worker.image.dll`.
  */
-export function scriptContainerName(kind: "worker" | "worklet", key: string, platform: Platform): string {
+export function scriptContainerName(kind: "worker" | "worklet", key: string, platform = currentPlatform()): string {
   const [, , hash, file, ...rest] = key.split("/");
   if (!key.startsWith("_vn/fs/") || !hash || !file?.endsWith(".js") || rest.length)
     throw new Error(`${key} is not the asset key of a bundled worker or worklet module`);

@@ -58,9 +58,25 @@ fn compare_with_jsc(source: &str, count: usize) {
 
 pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&str]) {
     let (bytes, output) = compile_image("entry.ts", source, &[], options, |dir, compiler| {
+        // The system target's JSC loader requires wide references. Mini uses Cell32.
+        #[cfg(target_os = "macos")]
+        let reference = {
+            let built = process::Command::new(compiler)
+                .current_dir(dir)
+                .args(["compile", "entry.ts", "wide.ir", "wide.image"])
+                .args(options)
+                .args(["--option", "references=wide"])
+                .output()?;
+            if !built.status.success() {
+                return Ok(built);
+            }
+            "wide.image"
+        };
+        #[cfg(windows)]
+        let reference = "entry.image";
         process::Command::new(compiler)
             .current_dir(dir)
-            .args(["run", "entry.image"])
+            .args(["run", reference])
             .output()
     });
     let output = output.unwrap();
@@ -78,7 +94,7 @@ pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&s
     assert_eq!(expected.len(), count, "incomplete JSC probe");
     let image = Image::parse(&bytes).unwrap();
     let mut m = Box::new(Instance::new(&image).unwrap());
-    // SAFETY: this test runs the same trusted image as sk-aot, with the owner pinned.
+    // SAFETY: this test runs a trusted sk-aot image with the owner pinned.
     unsafe {
         let g = m.context();
         m.evaluate(1).unwrap();
@@ -913,6 +929,23 @@ fn native_factory_allocates_captured_function() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn full_constructor_closure_keeps_all_four_captures() {
+    check_script(
+        r#"
+        export function make(a: number, b: number, c: number, d: number) {
+            function Full(this: { value: number }, e: number) {
+                this.value = a * 10000 + b * 1000 + c * 100 + d * 10 + e;
+            }
+            return Full;
+        }
+        const Full = Reflect.get({make}, "make")(1, 2, 3, 4);
+        globalThis.result = new Full(5).value === 12345;
+    "#,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn module_evaluates_once_and_keeps_static_state() {
     let bytes = compile(
         r#"
@@ -1055,7 +1088,7 @@ fn boxed_event_arguments_use_the_native_stack() {
             let args = (1..=11)
                 .map(|v| Value::number(v.into()))
                 .collect::<Vec<_>>();
-            // SAFETY: this entry reads the first register argument and four stacked numbers.
+            // SAFETY: this entry reads boxed numbers from argument registers and the stack.
             let sum = unsafe { m.call(f, &args) }.unwrap();
             assert_eq!(sum.as_number(), Some(31.));
         },

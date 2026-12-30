@@ -1,6 +1,6 @@
 #requires -Version 7
 param(
-    [ValidateSet('comparison', 'profiles', 'memory', 'native')] [string] $Suite = 'comparison',
+    [ValidateSet('comparison', 'profiles', 'memory', 'native', 'runtimes')] [string] $Suite = 'comparison',
     [ValidateRange(1, 1000)] [int] $Runs = 5,
     [ValidateRange(1, 100)] [double] $MaxBusy = 10,
     [ValidateRange(1, 100)] [double] $MaxDuring = 20,
@@ -30,10 +30,8 @@ $apps = switch ($Suite) {
         @{ name = 'jit-default'; exe = $jit; env = $sk }
         @{ name = 'jit-low'; exe = $jit; env = $sk; override = @{ SK_MEMORY = 'low' } }
         @{ name = 'jit-unpaced'; exe = $jit; env = $sk; override = @{ SK_IDLE_PACING = '0' } }
-        @{ name = 'aot-default'; exe = $aot; env = $sk; override = @{ SK_AOT_MEMORY_PROFILE = 'default' } }
-        @{ name = 'aot-compact'; exe = $aot; env = $sk; override = @{ SK_AOT_MEMORY_PROFILE = 'compact' } }
-        @{ name = 'aot-compact-low'; exe = $aot; env = $sk; override = @{ SK_AOT_MEMORY_PROFILE = 'compact'; SK_MEMORY = 'low' } }
-        @{ name = 'trimmed-compact-low'; exe = "$target/apps/trimmed/compare-skathi.exe"; env = $sk; override = @{ SK_AOT_MEMORY_PROFILE = 'compact'; SK_MEMORY = 'low' } }
+        @{ name = 'mini-default'; exe = $aot; env = $sk }
+        @{ name = 'mini-low'; exe = $aot; env = $sk; override = @{ SK_MEMORY = 'low' } }
         @{ name = 'full'; exe = "$target/apps/full/compare-skathi.exe"; env = $sk }
     }
     'memory' {
@@ -41,6 +39,11 @@ $apps = switch ($Suite) {
         $envs = $sk + @{ SK_PAYLOAD = "$target/apps/standalone/app.skpk" }
         @{ name = 'standalone-default'; exe = $exe; env = $envs }
         @{ name = 'standalone-low'; exe = $exe; env = $envs; override = @{ SK_MEMORY = 'low' } }
+    }
+    'runtimes' {
+        foreach ($mode in 'jit', 'mini') {
+            @{ name = "runtime-$mode"; exe = "$target/apps/runtime-$mode/compare-skathi.exe"; env = $sk }
+        }
     }
     'native' {
         foreach ($kind in 'vec','slice') {
@@ -148,6 +151,7 @@ function Measure-App($app, [int] $round) {
             if ($round -eq 0) { return }
             while ($clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 20 }
             $row.ready_ms = [math]::Round($times[1], 1)
+            if ($Suite -eq 'runtimes') { $row.exe_bytes = (Get-Item -LiteralPath $app.exe).Length }
             $row.window_ms = [math]::Round($times[0], 1)
             $row.took_foreground = [MeasurePid]::Tree($root).ContainsKey([MeasurePid]::ForegroundPid())
             $row.idle = Sample $root
@@ -179,6 +183,7 @@ function Measure-App($app, [int] $round) {
 
 $first = if ($Suite -eq 'native') { 1 } else { 0 }
 for ($round = $first; $round -le $Runs; $round++) {
+    if ($Suite -eq 'runtimes' -and $round -gt 1) { $apps = $apps[1,2,0] }
     foreach ($app in $apps) {
         for ($attempt = 1; $attempt -le 3; $attempt++) {
             try {

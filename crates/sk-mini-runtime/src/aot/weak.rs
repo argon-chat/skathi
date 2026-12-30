@@ -30,14 +30,14 @@ const _: () = {
 
 pub(crate) struct WeakCollection {
     cell: super::cage::Local<WeakCell>,
-    buckets: Vec<u64>,
+    buckets: Box<[u64]>,
     pub(super) kind: WeakKind,
     seeds: [u64; 2],
 }
 
 impl WeakCollection {
     pub(super) fn new(kind: WeakKind, seeds: [u64; 2]) -> Self {
-        let mut buckets = vec![0; 4 * kind as usize];
+        let mut buckets = vec![0; 4 * kind as usize].into_boxed_slice();
         let cell = super::cage::Local::new(WeakCell {
             header: match kind {
                 WeakKind::Set => Header::weak_set(),
@@ -67,7 +67,7 @@ impl WeakCollection {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        size_of::<WeakCell>() + self.buckets.capacity() * size_of::<u64>()
+        size_of::<WeakCell>() + size_of_val(&*self.buckets)
     }
 
     // Generated get/has/set stubs probe the same table with a folded product.
@@ -113,7 +113,7 @@ impl WeakCollection {
                     .try_reserve_exact(size)
                     .map_err(|_| "Cannot grow the weak collection.")?;
                 fresh.resize(size, 0);
-                let old = std::mem::replace(&mut self.buckets, fresh);
+                let old = std::mem::replace(&mut self.buckets, fresh.into_boxed_slice());
                 self.cell.capacity = capacity;
                 for bucket in old.chunks_exact(stride) {
                     if !matches!(bucket[0], 0 | DELETED) {
@@ -136,7 +136,7 @@ impl WeakCollection {
 
     pub(crate) fn ephemerons(&self) -> impl Iterator<Item = [u64; 2]> + '_ {
         let words = match self.kind {
-            WeakKind::Map => self.buckets.as_slice(),
+            WeakKind::Map => &*self.buckets,
             WeakKind::Set => &[],
         };
         words

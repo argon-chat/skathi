@@ -883,7 +883,8 @@ pub(super) fn integrity(c: &mut Calls<'_>, id: u32, base: u64) -> Result<u64, St
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn define_bits(
+#[skathi_macros::aot_fn]
+unsafe fn define_bits(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -911,7 +912,8 @@ unsafe extern "sysv64" fn define_bits(
     0
 }
 
-unsafe extern "sysv64" fn object_define(
+#[skathi_macros::aot_fn]
+unsafe fn object_define(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -955,12 +957,8 @@ fn set_name(c: &mut Calls<'_>, function: u64, name: u64, kind: u32) -> Result<()
     .map(|_| ())
 }
 
-unsafe extern "sysv64" fn set_function_name(
-    p: InstancePtr,
-    function: u64,
-    name: u64,
-    kind: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn set_function_name(p: InstancePtr, function: u64, name: u64, kind: u32) -> u64 {
     // SAFETY: the compiler has already converted the name to a string or symbol.
     let c = unsafe { calls(p) };
     if let Err(e) = set_name(c, function, name, kind) {
@@ -989,7 +987,8 @@ fn add_accessor(
     .map(|_| ())
 }
 
-unsafe extern "sysv64" fn define_accessors(
+#[skathi_macros::aot_fn]
+unsafe fn define_accessors(
     p: InstancePtr,
     base: u64,
     count: u32,
@@ -1021,7 +1020,8 @@ unsafe extern "sysv64" fn define_accessors(
     0
 }
 
-unsafe extern "sysv64" fn define_accessor(
+#[skathi_macros::aot_fn]
+unsafe fn define_accessor(
     instance: InstancePtr,
     base: u64,
     property: u64,
@@ -1036,11 +1036,8 @@ unsafe extern "sysv64" fn define_accessor(
     0
 }
 
-unsafe extern "sysv64" fn get_descriptor(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get_descriptor(instance: InstancePtr, base: u64, property: u64) -> OperationResult {
     // SAFETY: all arguments belong to the current VM.
     let c = unsafe { calls(instance) };
     let value = get_own_property_descriptor(c, &[base, property]).unwrap_or_else(|e| c.fail(e));
@@ -1050,11 +1047,8 @@ unsafe extern "sysv64" fn get_descriptor(
     }
 }
 
-unsafe extern "sysv64" fn enumerable(
-    instance: InstancePtr,
-    base: u64,
-    property: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn enumerable(instance: InstancePtr, base: u64, property: u64) -> OperationResult {
     // SAFETY: the stub supplies a rooted receiver and property name.
     let c = unsafe { calls(instance) };
     let value = property_key(c, property)
@@ -1066,11 +1060,8 @@ unsafe extern "sysv64" fn enumerable(
     }
 }
 
-unsafe extern "sysv64" fn getter_setter(
-    instance: *const *const RuntimeTable,
-    getter: u64,
-    setter: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn getter_setter(instance: *const *const RuntimeTable, getter: u64, setter: u64) -> u64 {
     // SAFETY: the stub holds both accessors live while their shared cell is allocated.
     let c = unsafe { calls(instance) };
     let mut words = crate::aot::cell::Words::new(3);

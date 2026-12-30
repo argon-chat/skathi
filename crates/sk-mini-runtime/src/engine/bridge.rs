@@ -212,10 +212,10 @@ impl Vm {
         frame.extend(args.iter().copied().map(enc));
         self.depth += 1;
         self.bridge.calls += 1;
-        // SAFETY: only redjs host_fn callbacks are installed here. Their SysV
+        // SAFETY: only redjs host_fn callbacks are installed here. Their
         // frame holds the callee, argument count and receiver at offsets 24, 32, 40.
         let r = unsafe {
-            let f: unsafe extern "sysv64" fn(G, G) -> u64 = std::mem::transmute(proc);
+            let f: redjs::webapi::util::HostFn = std::mem::transmute(proc);
             f(self.red_ctx(), frame.as_mut_ptr().cast())
         };
         self.depth -= 1;
@@ -336,9 +336,7 @@ unsafe extern "C" fn rjs_function_create_full(
     } else {
         m.string(name)
     };
-    let v = m.alloc(Cell::Host(call as usize, ctor as usize, Object::default()));
-    m.define_data(v, "name", name, 3);
-    m.define_data(v, "length", num(arity as f64), 3);
+    let v = m.alloc(Cell::host(call as usize, ctor as usize, name, arity));
     result(m, v, out)
 }
 #[unsafe(no_mangle)]
@@ -468,8 +466,12 @@ mod tests {
             "entry": 0, "vars": [], "imports": [], "constants": [],
         }))
         .unwrap();
-        // SAFETY: the test entry just clears EAX and returns.
-        unsafe { Vm::load(program, &[0x31, 0xc0, 0xc3], None, |_| None) }.unwrap()
+        #[cfg(target_arch = "x86_64")]
+        let code = [0x31, 0xc0, 0xc3];
+        #[cfg(target_arch = "aarch64")]
+        let code = [0, 0, 0x80, 0xd2, 0xc0, 3, 0x5f, 0xd6];
+        // SAFETY: the test entry returns zero without accessing any arguments.
+        unsafe { Vm::load(program, &code, None, |_| None) }.unwrap()
     }
 
     #[test]

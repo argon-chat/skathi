@@ -19,7 +19,7 @@ import {
   ConfigError,
   EDITIONS,
   isEdition,
-  noJitVariant,
+  miniVariant,
   parseVariant,
   PARTS_NOT_SELECTABLE,
   platformVariants,
@@ -82,7 +82,7 @@ export const colorArg = (args: string[]): boolean | undefined =>
   args.includes("--no-color") ? false : args.includes("--color") ? true : undefined;
 
 const INSTALLABLE: readonly Variant[] = [...platformVariants(currentPlatform()), DEV_HOST];
-const BY_DEFAULT = (variants: readonly Variant[]) => variants.filter((v) => !noJitVariant(v));
+const BY_DEFAULT = (variants: readonly Variant[]) => variants.filter((v) => !miniVariant(v));
 
 function installable(v: string): Variant {
   const name = v.trim();
@@ -324,12 +324,9 @@ export function cli(run: Run): Command {
         .option("--sign <identity>", "Windows: azure, pfx or windows-store. macOS: codesign identity (- for ad hoc)")
         .option("--no-sign", "Leave the build unsigned")
         .option("--console", "Windows: keep the console window")
-        .option(
-          "--mini",
-          "Build with the experimental Windows x64 AOT host without JavaScriptCore. DevTools lack the JS debugger, evaluation and heap snapshots.",
-        )
-        .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
-        .addOption(hidden("--no-aot"))
+        .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop)")
+        .option("--no-aot", "Use JavaScriptCore even when the app enables AOT")
+        .addOption(hidden("--mini"))
         .addOption(trimOption(mode))
         .addOption(hidden("--no-trim"))
         .option("--json", "Print the result as JSON")
@@ -360,7 +357,7 @@ export function cli(run: Run): Command {
       const sign = typeof o.sign === "string" ? o.sign.trim() : o.sign === false ? false : undefined;
       if (sign === "") throw new ConfigError("--sign needs a signing identity");
       const aot = aotFlags({
-        aot: seen.has("aot"),
+        aot: seen.has("aot") || o.mini === true,
         "no-aot": seen.has("no-aot"),
         ...(o.aotCompiler !== undefined && { "aot-compiler": o.aotCompiler }),
       });
@@ -371,7 +368,6 @@ export function cli(run: Run): Command {
         configPath: o.config,
         out: o.out,
         host: o.workload ?? o.host,
-        mini: o.mini === true,
         variant: o.variant === undefined ? undefined : parseVariant(o.variant, "--variant"),
         console: o.console === true,
         payloadOnly: o.payloadOnly === true,
@@ -473,10 +469,12 @@ export function cli(run: Run): Command {
       .option("--platform <os>", "windows, macos or linux (default: this OS)")
       .option("--sign <provider>", "Windows: azure, pfx or windows-store")
       .option("--no-sign", "Skip configured Windows signing")
-      .option("--aot", "Compile the app to a native image on Windows x64 or macOS arm64")
+      .option("--aot", "Compile for Mini without JavaScriptCore (Windows x64 or macOS arm64 desktop)")
+      .option("--no-aot", "Use JavaScriptCore even when the app enables AOT")
       .option("--json", "Print the written files as JSON"),
   );
   const packageSign = given(packageCmd, "sign", "no-sign");
+  const packageAot = given(packageCmd, "aot", "no-aot");
   packageCmd.action(async (app, o) => {
     if (o.exe !== undefined && o.from === undefined)
       throw new ConfigError("--exe names the program inside --from <dir>");
@@ -502,7 +500,7 @@ export function cli(run: Run): Command {
       prebuiltEffects: o.prebuiltEffects,
       from: o.from,
       exe: o.exe,
-      ...(o.aot === true && { aot: true }),
+      aot: aotFlags({ aot: packageAot.has("aot"), "no-aot": packageAot.has("no-aot") }).aot,
       progress,
       color: errColor,
     }).finally(() => progress.end());

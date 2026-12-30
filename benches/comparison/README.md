@@ -17,10 +17,43 @@ python benches/comparison/build.py
 ```
 
 For the three-framework comparison alone, build `jit electron tauri`. The optional
-`standalone`, `native`, `full`, `aot` and `trimmed` groups prepare the other suites. Both AOT builds need
+`standalone`, `native`, `full` and `aot` groups prepare the other suites. Mini AOT needs
 the compiler setup step. An existing Electron ZIP can be used with
 `--electron-zip-dir <directory>`. The builds use the SDK sources in this checkout and
 the fixture lockfiles. The packaged apps go to `target/comparison/apps`.
+
+## Skathi runtimes on Windows x64
+
+The optional `runtimes` group compares JavaScriptCore JIT with Mini AOT.
+After the setup steps above, run these commands from the repository root in PowerShell 7.
+
+```powershell
+python benches/comparison/build.py runtimes
+$samples = '.sk-test-artifacts/runtimes.jsonl'
+pwsh -File benches/comparison/tools/measure.ps1 -Suite runtimes -Runs 3 -MaxBusy 15 -MaxDuring 25 -Out $samples
+dotnet script benches/comparison/tools/medians.csx -- $samples --runs 3
+```
+
+The builder verifies that both single-file release builds use the same Vue bundle.
+Both hosts include audio, clipboard, storage, IndexedDB and WebGPU, with root ICU
+data and DevTools disabled. Only the JIT build ships JavaScriptCore. The runner
+warms each executable once, rotates the order across three rounds and records the
+EXE size, readiness, memory at five seconds and idle CPU over the next ten seconds.
+It closes each process before the scroll timer. In the December build mini reported
+zero for both list heights, so the scroll timer stopped at the first 100-pixel step.
+
+The separate Vue table benchmark in the AOT guide reuses those bare hosts. Run it
+after the memory suite finishes.
+
+```powershell
+pwsh -File benches/aot/measure.ps1 -Jsc target/comparison/jsc.exe -Mini target/comparison/mini.exe -Out .sk-test-artifacts/vue-runtime -Runs 3
+```
+
+Each process runs three rounds on 3,000 rows. The app checks the row order and computed
+sum, then reports its timings through the window title so both builds can run
+without DevTools. If a variant fails, the runner records the error in `results.jsonl`,
+skips further launches of that variant, finishes the others and exits with an error.
+Only completed rounds from successful processes count towards a median.
 
 ## Measure
 
@@ -59,9 +92,7 @@ must be below 10% CPU. The runner records average system CPU during the sample
 and repeats it at 20% or above.
 
 The profile suite measures idle JIT with the default allocator, low memory, and idle
-frame pacing disabled. The AOT cases run one native image with engine-default or
-compact capacities and with compact capacities plus low memory. The trimmed host
-also removes the JIT compiler and WebAssembly from its engine archive. The full JIT host
+frame pacing disabled. Mini AOT runs with default and low memory. The full JIT host
 uses the SDK's default Cargo features. All apps use the current OS power plan.
 
 The memory control runs the SDK's standalone `sk-app` binary with the same minimal
@@ -97,3 +128,6 @@ directory that contains `msedgewebview2.exe` after extracting the fixed CAB.
   `2a884cbe`, including the machine configuration, allocator controls and power
   samples. Its full-feature host embeds the same application payload as the minimal
   JIT host.
+- [December 29, 2026](results/2026-12-29/) contains the runtime comparison and Vue
+  table runs on the experimental 0.16 build at `d3be1c2b9`. The two fixtures use
+  Vue 3.5.45 and 3.5.41 respectively.

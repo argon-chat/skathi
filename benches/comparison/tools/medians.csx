@@ -13,11 +13,18 @@ string App(JsonElement row) => row.TryGetProperty("tier", out _)
     ? $"{row.GetProperty("scheme").GetString()}/{row.GetProperty("pressure").GetString()}"
     : row.GetProperty("app").GetString();
 
-string[] Suite(JsonElement first)
+string[] Suite(JsonElement[] rows)
 {
+    var first = rows[0];
     if (first.TryGetProperty("tier", out _)) return new[] { "balanced/nominal", "saving/nominal", "saving/critical" };
     if (first.TryGetProperty("result", out _)) return new[] { "skathi-vec", "skathi-slice", "electron", "tauri" };
     if (App(first) == "skathi-full") return new[] { "skathi-full" };
+    if (App(first).StartsWith("runtime-"))
+        return rows.Any(row => App(row) == "runtime-aot")
+            ? new[] { "runtime-jit", "runtime-aot", "runtime-mini" }
+            : new[] { "runtime-jit", "runtime-mini" };
+    if (rows.Any(row => App(row).StartsWith("mini-")))
+        return new[] { "jit-default", "jit-low", "jit-unpaced", "mini-default", "mini-low", "full" };
     if (App(first) is "standalone-default" or "standalone-low") return new[] { "standalone-default", "standalone-low" };
     if (first.TryGetProperty("after_scroll", out _)) return new[] { "skathi", "electron", "tauri" };
     return new[] { "jit-default", "jit-low", "jit-unpaced", "aot-default", "aot-compact",
@@ -43,6 +50,7 @@ Dictionary<string, double?> Metrics(JsonElement row)
     }
 
     values.Add("ready_ms", Reading(row.GetProperty("ready_ms")));
+    if (row.TryGetProperty("exe_bytes", out var size)) values.Add("exe_mib", size.GetDouble() / 1048576);
     values.Add("idle_cpu_pct", Reading(row.GetProperty("idle_cpu_pct")));
     foreach (var phase in new[] { "idle", "after_scroll" })
     {
@@ -85,7 +93,7 @@ try
     var rows = File.ReadLines(path).Where(line => !string.IsNullOrWhiteSpace(line))
         .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
     if (rows.Length == 0) throw new InvalidDataException("Empty measurement file.");
-    var apps = Suite(rows[0]);
+    var apps = Suite(rows);
     var groups = rows.ToLookup(App);
     if (!apps.ToHashSet().SetEquals(groups.Select(group => group.Key)))
         throw new InvalidDataException("Incomplete or mixed suites.");

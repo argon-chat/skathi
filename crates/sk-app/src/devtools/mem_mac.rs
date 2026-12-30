@@ -4,7 +4,7 @@
 //! untagged regions at no extra cost (the walk already has them).
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::mem::{offset_of, size_of};
 
 use gpui::{App, Window};
@@ -34,16 +34,19 @@ use sk_devtools_proto::memory as wire;
 const _: () = assert!(size_of::<vm_region_submap_info_64>() == 76);
 
 unsafe extern "C" {
-    fn mi_option_get(option: c_int) -> c_long;
     /// libdyld (macOS 10.15+): where the dyld shared cache is mapped.
     fn _dyld_get_shared_cache_range(length: *mut usize) -> *const c_void;
 }
 
-/// `mi_option_os_tag` in mimalloc.h's `mi_option_e`.
-const MI_OPTION_OS_TAG: c_int = 18;
-
 /// mimalloc's OS-memory VM tag, with its own fallback for out-of-range values.
+#[cfg(not(feature = "mini"))]
 fn mimalloc_tag() -> u32 {
+    use std::ffi::{c_int, c_long};
+    unsafe extern "C" {
+        fn mi_option_get(option: c_int) -> c_long;
+    }
+    const MI_OPTION_OS_TAG: c_int = 18;
+    // SAFETY: this is the mi_option_os_tag index in the linked mimalloc.
     let t = unsafe { mi_option_get(MI_OPTION_OS_TAG) };
     if (100..=255).contains(&t) {
         t as u32
@@ -442,7 +445,10 @@ pub(crate) fn report(
     let vm = vm_info();
     let threads = threads();
     let walk = self::regions();
+    #[cfg(not(feature = "mini"))]
     let mi_tag = mimalloc_tag();
+    #[cfg(feature = "mini")]
+    let mi_tag = 0;
     let mut fold = Fold::default();
     let mut stack_rows: HashMap<String, (f64, f64)> = HashMap::new();
     for r in &walk {
@@ -477,8 +483,10 @@ pub(crate) fn report(
         internal: vm.internal,
         graphics_ledger: vm.graphics,
         malloc_in_use: zones.in_use,
-        mi_live: mi.live,
-        mi_committed: mi.committed,
+        #[cfg(not(feature = "mini"))]
+        mimalloc: Some((mi.live, mi.committed)),
+        #[cfg(feature = "mini")]
+        mimalloc: None,
         jsc: [jsc.size, jsc.capacity, jsc.extra],
         rust_live,
         rust_items: rust_live

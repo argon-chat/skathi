@@ -10,9 +10,7 @@ name: Release
 # packages (Skathi.Hosting, Skathi.Runtime.<rid>) to nuget.org, and Skathi's Rust crates to crates.io (scripts/publish-crates.ts, whose header has the release order). redjs and
 # skathi-taffy are released from their own repositories first: the `vendor` job stops the release before anything
 # is built while crates.io lacks the versions Skathi requires.
-# Every Windows x64 and macOS arm64 host carries the native AOT loader (apps built with --aot run from their image)
-# and comes with the empty image container and matching sk-aot compiler for `sk build --aot`.
-# Both platforms get aot-nojit and aot-nojit-devtools, linked against the archive of scripts/aot/no-jit.ts.
+# Windows x64 also ships Mini with and without devtools, the image DLL template and the matching sk-aot.
 
 on:
   push:
@@ -76,12 +74,10 @@ jobs:
             os: windows-2025
             target: x86_64-pc-windows-msvc
             artifact: hosts-windows
-            aot: sk-aot-windows-x64
           - name: macOS arm64
             os: macos-15
             target: aarch64-apple-darwin
             artifact: hosts-macos
-            aot: sk-aot-macos-arm64
           # The hosts run on this glibc or newer (2.35): keep it the oldest distribution supported.
           - name: Linux x64
             os: ubuntu-22.04
@@ -117,29 +113,21 @@ jobs:
         shell: bash
         run: bun scripts/release-hosts.ts --check-tag "$TAG"
       - uses: ./.github/actions/dump-syms
-      - if: matrix.aot != ''
+      - if: runner.os == 'Windows'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.aot }}
+          name: sk-aot-windows-x64
           path: .tools/sk-aot
       - if: runner.os == 'Windows'
         name: Unpack sk-aot
         shell: bash
-        run: |
-          tar -xzf .tools/sk-aot/table.tar.gz -C .tools/sk-aot
-          gzip -dc .tools/sk-aot/sk-aot-windows-x64.exe.gz > .tools/sk-aot/sk-aot.exe
-      # pwsh, not bash: Git's /usr/bin/link.exe shadows MSVC's on bash's PATH. no-jit.ts fails when
-      # its inventories (scripts/aot/*-entries.json) no longer match the pinned engine; release-hosts.ts checks each link map.
+        run: gzip -dc .tools/sk-aot/sk-aot-windows-x64.exe.gz > .tools/sk-aot/sk-aot.exe
+      # Git's /usr/bin/link.exe shadows MSVC's on bash's PATH.
       - if: runner.os == 'Windows'
-        name: Build the hosts (with the native AOT loader, no-JIT variants and sk-aot)
+        name: Build the hosts including Mini and package sk-aot
         shell: pwsh
-        run: >-
-          bun scripts/aot/no-jit.ts --out release-no-jit &&
-          bun scripts/release-hosts.ts --out release-hosts --native-aot .tools/sk-aot --no-jit release-no-jit
-      - if: runner.os == 'macOS'
-        name: Build and qualify the macOS AOT hosts
-        uses: ./.github/actions/macos-aot
-      - if: matrix.aot == ''
+        run: bun scripts/release-hosts.ts --out release-hosts --native-aot .tools/sk-aot
+      - if: runner.os != 'Windows'
         name: Build the hosts
         run: bun scripts/release-hosts.ts --out release-hosts --edition "${{ matrix.edition || 'desktop' }}"
       - if: matrix.edition == 'iot'

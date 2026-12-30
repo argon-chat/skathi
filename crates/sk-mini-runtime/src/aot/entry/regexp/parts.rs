@@ -19,7 +19,8 @@ pub(super) fn write(output: &mut [u64], hit: &Match) {
     }
 }
 
-unsafe extern "sysv64" fn flat<const WIDE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn flat<const WIDE: bool>(
     program: u64,
     characters: *const u8,
     len: u32,
@@ -65,7 +66,8 @@ unsafe extern "sysv64" fn flat<const WIDE: bool>(
     hit.start() as i64
 }
 
-unsafe extern "sysv64" fn in_parts(p: InstancePtr, re: u64, input: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn in_parts(p: InstancePtr, re: u64, input: u64) -> OperationResult {
     // SAFETY: the stub retains both operands and the instance through this call.
     let c = unsafe { calls(p) };
     let v = exec::run(c, re, input, exec::PARTS);
@@ -90,7 +92,8 @@ fn copy_output(c: &mut Calls<'_>, count: usize) -> Result<u64, String> {
     Ok(address)
 }
 
-unsafe extern "sysv64" fn copy(p: InstancePtr, count: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn copy(p: InstancePtr, count: u32) -> OperationResult {
     // SAFETY: the active frame owns the VM output and all its saved match records.
     let c = unsafe { calls(p) };
     let v = copy_output(c, count as usize);
@@ -203,25 +206,16 @@ fn materialize(
     Ok(value)
 }
 
-unsafe extern "sysv64" fn literal(
-    p: InstancePtr,
-    re: u64,
-    input: u64,
-    id: u32,
-    form: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn literal(p: InstancePtr, re: u64, input: u64, id: u32, form: u32) -> OperationResult {
     // SAFETY: the stub has already matched and left its bounds in the VM output.
     let c = unsafe { calls(p) };
     let v = materialize(c, re, input, id, form, false);
     exec::answer(c, v)
 }
 
-unsafe extern "sysv64" fn match_array(
-    p: InstancePtr,
-    re: u64,
-    input: u64,
-    saved: *const u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn match_array(p: InstancePtr, re: u64, input: u64, saved: *const u64) -> OperationResult {
     // SAFETY: the stub keeps the record and operands live until the array is built.
     let c = unsafe { calls(p) };
     let v = (|| {

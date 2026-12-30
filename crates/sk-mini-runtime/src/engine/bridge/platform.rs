@@ -44,14 +44,7 @@ macro_rules! exports {
 exports! {
     rjs_lock(_:G) {assert!(ACTIVE.get(), "The AOT VM must be called on its owner thread");}
     rjs_unlock(_:G) {assert!(ACTIVE.get(), "The AOT VM must be called on its owner thread");}
-    rjs_stack_soft_limit(_:G) -> usize {
-        #[link(name="kernel32")]
-        unsafe extern "system" { fn GetCurrentThreadStackLimits(low:*mut usize, high:*mut usize); }
-        let (mut low, mut high)=(0,0);
-        // SAFETY: both addresses point to writable pointer-sized integers.
-        GetCurrentThreadStackLimits(&mut low,&mut high);
-        low
-    }
+    rjs_stack_soft_limit(_:G) -> usize { crate::engine::stack_limits().0 }
     rjs_profile_function_info(g:G, f:u64, out:*mut FunctionInfo) -> i32 {
         if out.is_null() {return 0}
         let m=vm(g);

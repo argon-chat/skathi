@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { create } from "../../cli/cli/create";
+import { readMachOImage } from "../../cli/cli/image-macho";
 import { APP_SECTIONS, readImageSections } from "../../cli/cli/image-sections";
 import { loadPayload } from "../../cli/cli/payload-info";
 import { KIND, NAMES } from "../../cli/cli/skpk";
-import { build, miniHost, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
+import { build, miniHost, miniPlatform, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
 
 test.skipIf(!miniHost)(
   "mini omits script sources even when publicDir and assets give them other keys",
@@ -49,21 +50,23 @@ test.skipIf(!miniHost)(
     const work = miniWorkDir();
     try {
       const target = join(work, "source", "scripts");
-      create(target, { name: "scripts", template: "minimal", platforms: ["windows"], agents: "none" });
+      create(target, { name: "scripts", template: "minimal", platforms: [miniPlatform], agents: "none" });
       cpSync(join(import.meta.dir, "../fixtures/mini/scripts/src"), join(target, "src"), { recursive: true });
       const { out, manifest, host } = await build(work, "scripts", target);
       const { payload } = loadPayload(out);
       const scripts = payload.find(KIND.NATIVE_MANIFEST, NAMES.SCRIPTS_NATIVE_MANIFEST);
       if (!scripts) throw new Error("Missing native script manifest");
-      const dir = dirname(out);
-      const images = ["sum.worker.image.dll", "tone.worklet.image.dll", "echo.worklet.image.dll"];
-      for (const name of images) {
+      const mac = miniPlatform === "macos";
+      const dir = mac ? join(dirname(out), "../Frameworks") : dirname(out);
+      for (const key of ["sum.worker", "tone.worklet", "echo.worklet"]) {
+        const name = `${key}.image.${mac ? "dylib" : "dll"}`;
         expect(existsSync(join(dir, name))).toBe(true);
-        expect(readImageSections(readFileSync(join(dir, name)), APP_SECTIONS)).toBeTruthy();
+        const bytes = readFileSync(join(dir, name));
+        expect(mac ? readMachOImage(bytes) : readImageSections(bytes, APP_SECTIONS)).toBeTruthy();
       }
       expect(payload.entries.some((e) => e.kind === KIND.SCRIPT || e.name.startsWith("_vn/fs/"))).toBe(false);
       const result = Bun.spawnSync([out], {
-        cwd: dir,
+        cwd: dirname(out),
         windowsHide: true,
         timeout: 30000,
         env: { ...process.env, SK_AUDIO_SILENT: "1", SK_DATA_DIR: join(work, "data") },

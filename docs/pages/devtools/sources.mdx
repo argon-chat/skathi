@@ -74,7 +74,7 @@ Debugging works on Windows and macOS. In these, Sources shows the files and noth
 
 - An app on Linux.
 - An app [embedded in your own executable](/embedding/dev-loop/#the-debugger), `sk dev --exe` included, unless that program allows it. If it refuses a single pause, Sources says so and the app runs on.
-- An app compiled to a [native image](/guides/aot/#debugging). Start it with the environment variable `SK_APP_ENGINE=jit`, or use `sk dev` if it was published without the JIT.
+- An app compiled to a [native image](/guides/aot/#debugging). Use `sk dev` or build with `--no-aot` for JavaScript breakpoints.
 - An isolate with `IsolateLevel.Max`, which runs in a process of its own, and an audio worklet.
 
 ## See also

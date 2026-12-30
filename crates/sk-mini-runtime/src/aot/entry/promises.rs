@@ -346,12 +346,8 @@ fn wrap_list(c: &mut Calls<'_>, list: V) -> Result<V, String> {
     c.vm.host_value(array)
 }
 
-unsafe extern "sysv64" fn all(
-    p: InstancePtr,
-    count: u32,
-    ptr: *const u64,
-    _direct: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn all(p: InstancePtr, count: u32, ptr: *const u64, _direct: u32) -> OperationResult {
     // SAFETY: the PromiseAll stub spills count consecutive boxed arguments in the current frame.
     let c = unsafe { calls(p) };
     let result = unsafe { super::arrays::arguments(count, ptr) }.and_then(|items| {
@@ -388,13 +384,15 @@ pub(super) fn handle(c: &mut Calls<'_>, value: u64) -> Result<V, String> {
     Ok(v)
 }
 
-unsafe extern "sysv64" fn new(instance: InstancePtr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new(instance: InstancePtr) -> u64 {
     // SAFETY: the calling frame owns this pending promise.
     let c = unsafe { calls(instance) };
     pending(c).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn create(instance: InstancePtr, constructor: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn create(instance: InstancePtr, constructor: u64) -> OperationResult {
     // SAFETY: this constructor belongs to the active realm.
     let c = unsafe { calls(instance) };
     let value = if constructor == c.bindings.intrinsics[&js::PROMISE].bits {
@@ -408,11 +406,8 @@ unsafe extern "sysv64" fn create(instance: InstancePtr, constructor: u64) -> Ope
     }
 }
 
-unsafe extern "sysv64" fn settle<const REJECT: bool>(
-    instance: InstancePtr,
-    promise: u64,
-    bits: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn settle<const REJECT: bool>(instance: InstancePtr, promise: u64, bits: u64) -> u64 {
     // SAFETY: the image holds the target and resolution through this operation.
     let c = unsafe { calls(instance) };
     let result = handle(c, promise).and_then(|v| {
@@ -426,7 +421,8 @@ unsafe extern "sysv64" fn settle<const REJECT: bool>(
     0
 }
 
-unsafe extern "sysv64" fn returned(
+#[skathi_macros::aot_fn]
+unsafe fn returned(
     instance: InstancePtr,
     promise: u64,
     value: u64,
@@ -460,7 +456,8 @@ unsafe extern "sysv64" fn returned(
     }
 }
 
-unsafe extern "sysv64" fn then(
+#[skathi_macros::aot_fn]
+unsafe fn then(
     instance: InstancePtr,
     promise: u64,
     success: u64,
@@ -485,11 +482,8 @@ unsafe extern "sysv64" fn then(
     }
 }
 
-unsafe extern "sysv64" fn catch(
-    instance: InstancePtr,
-    promise: u64,
-    failure: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn catch(instance: InstancePtr, promise: u64, failure: u64) -> OperationResult {
     // SAFETY: a catch is a reaction without a fulfillment callback.
     unsafe { then(instance, promise, UNDEF, failure, 0) }
 }
@@ -512,7 +506,8 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     slots[op::PROMISE_ALL] = all as *const ();
 }
 
-unsafe extern "sysv64" fn settle_awaited(p: InstancePtr, promise: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn settle_awaited(p: InstancePtr, promise: u64) -> u64 {
     // SAFETY: the stub holds the promise and reads its settlement slot on success.
     let c = unsafe { calls(p) };
     c.layout.words[c.layout.base + super::suspend::LAST_RESOLVED] = 0;
@@ -538,7 +533,8 @@ unsafe extern "sysv64" fn settle_awaited(p: InstancePtr, promise: u64) -> u64 {
     1
 }
 
-unsafe extern "sysv64" fn reject_thrown(p: InstancePtr, _frame: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn reject_thrown(p: InstancePtr, _frame: u64) -> OperationResult {
     // SAFETY: the rejection stub is running on its own exception path.
     let c = unsafe { calls(p) };
     let result = (|| -> Result<u64, String> {
@@ -554,7 +550,8 @@ unsafe extern "sysv64" fn reject_thrown(p: InstancePtr, _frame: u64) -> Operatio
     }
 }
 
-unsafe extern "sysv64" fn settled_result(p: InstancePtr, value: u64, status: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn settled_result(p: InstancePtr, value: u64, status: u32) -> u64 {
     // SAFETY: the allSettled stub retains the settlement value until this returns.
     let c = unsafe { calls(p) };
     let result = (|| -> Result<u64, String> {
@@ -578,7 +575,8 @@ const FUNCTION_BITS: u32 = 22;
 const HANDLER_BITS: u32 = 3;
 const CHAIN_PREFIX: usize = 5;
 
-unsafe extern "sysv64" fn chain(p: InstancePtr, description: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn chain(p: InstancePtr, description: u32) -> u64 {
     // SAFETY: the image fills the two handler words and captured values after allocation.
     let c = unsafe { calls(p) };
     let count = (description >> (FUNCTION_BITS + HANDLER_BITS)) as usize;
@@ -646,7 +644,8 @@ fn start_chain(c: &mut Calls<'_>, value: u64, chain: u64, from_value: bool) -> R
     Ok(())
 }
 
-unsafe extern "sysv64" fn start<const VALUE: bool>(p: InstancePtr, value: u64, chain: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn start<const VALUE: bool>(p: InstancePtr, value: u64, chain: u64) {
     // SAFETY: the completed chain and all captures are rooted in this stub.
     let c = unsafe { calls(p) };
     if let Err(e) = start_chain(c, value, chain, VALUE) {

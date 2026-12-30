@@ -36,7 +36,7 @@ pub(super) fn symbol_split(
         numbers::coerce(c, limit)?.trunc().rem_euclid(4294967296.) as u32
     };
     if limit == 0 {
-        return c.vm.alloc_image_array(Array::new(&[])?);
+        return c.vm.alloc_image_cell(NativeCell::Array(Array::new(&[])?));
     }
     if ctor == c.bindings.intrinsics[&builtin::RegExp.id].bits
         && let Some(key) = c.layout.lookup(&c.image, "exec")
@@ -86,7 +86,7 @@ pub(super) fn symbol_split(
             result.put(result.len(), string(c, &s[start..])?)?;
         }
     }
-    c.vm.alloc_image_array(result)
+    c.vm.alloc_image_cell(NativeCell::Array(result))
 }
 
 pub(in crate::aot::entry) fn split(
@@ -149,7 +149,8 @@ pub(in crate::aot::entry) fn split(
     Ok(Some(c.vm.alloc_native(NativeCell::Array(result))?.bits))
 }
 
-pub(super) unsafe extern "sysv64" fn operation(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn operation(
     instance: InstancePtr,
     base: u64,
     separator: u64,

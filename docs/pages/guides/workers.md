@@ -234,15 +234,9 @@ A worker's loop is its own, and it is not throttled when the window is hidden or
 
 ## In an AOT build
 
-With [`--aot`](/guides/aot/), each worker the build bundles is compiled into an image of its own, shipped in a file of its own beside the app's image, and runs from it on its thread. The file is named after the worker's: `primes.worker.ts` gives `primes.worker.image.dll` on Windows and `primes.worker.image.dylib` in the bundle's `Contents/Frameworks` on macOS. Two workers whose files have the same name, in different folders, stop the build until one is renamed.
+[`--aot`](/guides/aot/) compiles each bundled worker into its own image. For `primes.worker.ts`, ship `primes.worker.image.dll` beside the Windows executable. On macOS arm64 the signed `primes.worker.image.dylib` goes in the app bundle's `Contents/Frameworks` directory. If two workers in different folders have the same filename, rename one so each library has a distinct name.
 
-A process that runs an image has no JIT, so a worker that is not in an image runs in the interpreter. That is the case for:
-
-- a worker from a `blob:` or a `data:` URL, and the scripts `importScripts()` loads;
-- a worker whose URL the build cannot see, such as a string; `sk check` reports it as [SK2011](/sk-check/sk2011/);
-- every worker of a [`"publishSingleFile"`](/guides/aot/#one-file-publishsinglefile) build.
-
-A worker's image that is missing or changed does not stop the app, as a missing `app.image.dll` or `app.image.dylib` does: that worker runs from its source, and the host log says why.
+On Windows, Mini requires these DLLs even with `"publishSingleFile": true`. It cannot run worker source, load a `blob:` or `data:` URL, or load scripts with `importScripts()`. Use a `?worker` import or a static `new URL("./primes.worker.ts", import.meta.url)` in the constructor. An AOT build stops on [SK2011](/sk-check/sk2011/) when the build cannot find the worker.
 
 ## Limits
 
@@ -250,6 +244,6 @@ A worker's image that is missing or changed does not stop the app, as a missing 
 - No memory shared between threads: a `SharedArrayBuffer` cannot be sent to a worker, and there is no `Atomics.wait`.
 - Streams cannot be transferred: read the chunks and send those.
 - No `OffscreenCanvas` in a worker, and none can be transferred to one, so a worker's WebGPU renders to textures, not to a canvas.
-- A worker's script is a file of the app, a `blob:` URL or a `data:` URL.
+- Under JavaScriptCore, a worker's script can be a file of the app, a `blob:` URL or a `data:` URL.
 - A worker has only the [`skathi:` modules listed above](#skathi-modules-in-a-worker), and no `native:` modules.
 - A `FileHandle`, a `TcpSocket`, a `Process`, a `NativeCallback` or a `NativeBuffer` stays in the thread that made it: send the bytes, in an `ArrayBuffer` you transfer.

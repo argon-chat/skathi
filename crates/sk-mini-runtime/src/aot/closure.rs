@@ -3,9 +3,14 @@ use super::{abi::ty, range, word, Image, PROGRAM_TABLES};
 
 const CLOSURE_WORDS: usize = 6;
 const CLOSURE_MASK: u32 = 0x3f_ffff;
+const MAX_FULL_CAPTURES: usize = if cfg!(target_arch = "aarch64") { 4 } else { 2 };
 const FACT_NUMBERS: usize = 68 + 34 * 8;
 const FACTS: usize = 68 + 35 * 8;
 const LARGE_COUNTS: usize = 68 + 36 * 8;
+
+pub(super) fn entry_offset(word: u64) -> usize {
+    word as u32 as usize * super::CODE_OFFSET_UNIT
+}
 
 // Compiled closures compare these identities for constructibility. Calls use the closure word.
 pub(super) static EXECUTABLE_KINDS: [[u64; 8]; 3] = [[0; 8]; 3];
@@ -49,7 +54,7 @@ impl ClosureInfo {
         let entry = u64::from_le_bytes(*words.as_chunks::<8>().0.get(index)?);
         if entry & (1 << 62) == 0
             || (entry >> 32) as u32 & CLOSURE_MASK != number
-            || !(1..code_len).contains(&(entry as u32 as usize))
+            || !(1..code_len).contains(&entry_offset(entry))
         {
             return None;
         }
@@ -91,8 +96,8 @@ impl ClosureInfo {
 
 pub(crate) struct Closure {
     words: Words,
-    start: usize,
-    references: usize,
+    start: u32,
+    references: u32,
 }
 
 impl Closure {
@@ -171,6 +176,7 @@ impl Closure {
     pub(super) fn uninitialized_full(len: usize) -> Result<Self, String> {
         let references = len
             .checked_sub(5)
+            .and_then(|n| u32::try_from(n).ok())
             .ok_or("Truncated AOT function allocation.")?;
         let mut words = Words::new(len);
         words[0] = Header::full_closure().bits();
@@ -199,7 +205,7 @@ impl Closure {
         } else {
             let allocation = (request >> 32) & 0xff_ffff;
             let program = image.section(PROGRAM_TABLES).unwrap();
-            info.count <= 2
+            info.count <= MAX_FULL_CAPTURES
                 && request == expected | (info.executable as u64) << 24 | allocation << 32
                 && range(program, 68 + 5 * 8, 6)
                     .is_some_and(|rows| (allocation as usize) < rows.len() / 6)
@@ -242,8 +248,8 @@ impl Closure {
         words[start..].copy_from_slice(captures);
         Ok(Self {
             words,
-            start,
-            references: info.references,
+            start: start as u32,
+            references: info.references as u32,
         })
     }
 
@@ -252,11 +258,11 @@ impl Closure {
     }
 
     pub(super) fn captures(&self) -> &[u64] {
-        &self.words[self.start..]
+        &self.words[self.start as usize..]
     }
 
     pub(super) fn word(&self) -> u64 {
-        self.words[self.start - 1]
+        self.words[self.start as usize - 1]
     }
 
     pub(super) fn number(&self) -> u32 {
@@ -268,7 +274,7 @@ impl Closure {
     }
 
     pub(super) fn references(&self) -> &[u64] {
-        &self.captures()[..self.references]
+        &self.captures()[..self.references as usize]
     }
 }
 
@@ -277,7 +283,7 @@ mod tests {
     use super::super::SECTIONS;
     use super::*;
 
-    const ENTRY: u64 = 0x7900_0000_0000_0080;
+    const ENTRY: u64 = 0x7900_0000_0000_0000 | (128 / crate::aot::CODE_OFFSET_UNIT as u64);
 
     fn program() -> Vec<u8> {
         let mut program = vec![0; 416];
@@ -332,6 +338,24 @@ mod tests {
             }
             for flag in [1, 1 << 31, 1 << 32, 1 << 56] {
                 assert!(Closure::from_request(&image, request ^ flag, &args, 0).is_err());
+            }
+        }
+        let allocations = 608 + 68 + 5 * 8;
+        bytes[allocations + 4] = 1;
+        bytes[608 + 390] = 0;
+        bytes[608 + 391] = 0x20;
+        for count in 2..=5 {
+            bytes[608 + 393] = (count * 0x11) as u8;
+            let image = Image {
+                bytes: &bytes,
+                code: &[0; 256],
+                modules: &[],
+            };
+            let result = Closure::from_request(&image, (count as u64) << 56, &args, 0);
+            if count <= MAX_FULL_CAPTURES {
+                assert_eq!(result.unwrap().captures(), &args[..count]);
+            } else {
+                assert!(result.is_err());
             }
         }
     }

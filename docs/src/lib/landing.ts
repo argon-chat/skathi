@@ -1,12 +1,15 @@
+import { runtimeMemory } from "../data/comparison";
 import type { LandingCopy } from "../i18n";
 import { fetchStats } from "./stats";
 
 export const landingStats = fetchStats();
 
 export function benchmarks(copy: LandingCopy["bench"]) {
+  const frameworks = { setup: copy.setup, anchor: "how-it-was-measured", highlight: "Skathi" };
   return [
     {
       id: "call",
+      ...frameworks,
       ...copy.call,
       max: 995.9,
       rows: [
@@ -17,6 +20,7 @@ export function benchmarks(copy: LandingCopy["bench"]) {
     },
     {
       id: "bytes",
+      ...frameworks,
       ...copy.bytes,
       max: 9.46,
       rows: [
@@ -27,6 +31,7 @@ export function benchmarks(copy: LandingCopy["bench"]) {
     },
     {
       id: "memory",
+      ...frameworks,
       ...copy.memory,
       max: 363.8,
       rows: [
@@ -34,6 +39,19 @@ export function benchmarks(copy: LandingCopy["bench"]) {
         { name: "Electron", value: 311.6, label: "311.6 MiB", how: copy.memory.electron },
         { name: "Tauri 2", value: 363.8, label: "363.8 MiB", how: copy.memory.tauri },
       ],
+    },
+    {
+      id: "runtimes",
+      ...copy.runtimes,
+      anchor: "skathi-runtime-comparison",
+      highlight: "Mini AOT",
+      max: Math.max(...runtimeMemory.map((row) => row.resident)),
+      rows: runtimeMemory.map(({ engine, resident }) => ({
+        name: engine === "mini" ? "Mini AOT" : engine.toUpperCase(),
+        value: resident,
+        label: `${resident.toFixed(1)} MiB`,
+        how: engine === "mini" ? copy.runtimes.mini : engine === "aot" ? copy.runtimes.legacy : copy.runtimes.jsc,
+      })),
     },
   ] as const;
 }

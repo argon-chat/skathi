@@ -40,6 +40,7 @@ export type Feature =
   | "keyring"
   | "devtools"
   | "native-aot"
+  | "no-jsc"
   | "no-jit"
   | "no-wasm";
 
@@ -134,9 +135,9 @@ export interface GarbageCollector extends EventTarget {
 
 interface RuntimeStatics {
   readonly prototype: Runtime;
-  /** The app's code is running from its native image. False after a reload, which runs the bundle. */
+  /** True when Mini runs the app from its native image. */
   isAot(): boolean;
-  /** The app needs no file beside its executable. */
+  /** The app needs no file beside its executable or macOS app bundle. */
   isSingleFile(): boolean;
 }
 

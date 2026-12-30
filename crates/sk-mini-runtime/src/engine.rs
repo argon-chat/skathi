@@ -5,12 +5,16 @@ pub use bridge::script_runtime;
 use serde::Deserialize;
 use serde_json::Value as Json;
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap},
     path::PathBuf,
 };
 mod gc;
+#[cfg_attr(target_os = "macos", path = "engine/image_macos.rs")]
+mod image;
 mod ops;
 use gc::{ActiveFrame, Collector};
+pub(crate) use image::Image;
 mod promises;
 struct Continuation {
     id: usize,
@@ -77,53 +81,30 @@ pub struct Program {
     constants: Vec<Json>,
     entry: usize,
 }
-pub(crate) struct Image(pub(crate) *mut u8);
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(crate) fn VirtualAlloc(addr: *mut u8, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualProtect(addr: *mut u8, len: usize, protect: u32, old: *mut u32) -> i32;
     pub(crate) fn VirtualFree(addr: *mut u8, len: usize, kind: u32) -> i32;
-    fn GetCurrentProcess() -> isize;
-    fn FlushInstructionCache(p: isize, addr: *const u8, len: usize) -> i32;
+    fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
 }
-impl Image {
-    pub(crate) fn load(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.is_empty() || bytes.len() > 16000000 {
-            return Err("Invalid native image size".into());
-        }
-        Self::map(bytes, bytes.len())
-    }
 
-    pub(crate) fn map(bytes: &[u8], executable: usize) -> Result<Self, String> {
-        if executable == 0
-            || executable > bytes.len()
-            || (executable < bytes.len() && !executable.is_multiple_of(4096))
-        {
-            return Err("Invalid native executable range".into());
-        }
-        // SAFETY: the allocation belongs to Image and is sealed before its address escapes.
-        unsafe {
-            let p = VirtualAlloc(std::ptr::null_mut(), bytes.len(), 0x3000, 4);
-            if p.is_null() {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-            let image = Self(p);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-            if VirtualProtect(p, bytes.len(), 2, &mut 0) == 0
-                || VirtualProtect(p, executable, 32, &mut 0) == 0
-                || FlushInstructionCache(GetCurrentProcess(), p, executable) == 0
-            {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-            Ok(image)
-        }
+pub(crate) fn stack_limits() -> (usize, usize) {
+    #[cfg(windows)]
+    {
+        let (mut low, mut high) = (0, 0);
+        // SAFETY: both pointers are writable for the duration of the call.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        (low, high)
     }
-}
-impl Drop for Image {
-    fn drop(&mut self) {
-        // SAFETY: the unique owner releases its entire allocation after the last call.
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: pthread_self identifies the live thread querying its own stack.
         unsafe {
-            VirtualFree(self.0, 0, 0x8000);
+            let thread = libc::pthread_self();
+            let high = libc::pthread_get_stackaddr_np(thread).addr();
+            (high - libc::pthread_get_stacksize_np(thread), high)
         }
     }
 }
@@ -138,6 +119,30 @@ struct Object {
     attrs: BTreeMap<String, u32>,
     proto: Option<V>,
 }
+
+struct HostProperties {
+    name: V,
+    arity: u32,
+    object: OnceCell<Box<Object>>,
+}
+
+impl HostProperties {
+    fn get(&self) -> &Object {
+        self.object.get_or_init(|| {
+            let mut object = Box::<Object>::default();
+            for (key, value) in [("name", self.name), ("length", num(self.arity.into()))] {
+                object.fields.insert(key.into(), value);
+                object.attrs.insert(key.into(), 3);
+            }
+            object
+        })
+    }
+
+    fn get_mut(&mut self) -> &mut Object {
+        self.get();
+        self.object.get_mut().unwrap()
+    }
+}
 #[derive(Clone, Copy)]
 enum IterMode {
     Keys,
@@ -148,29 +153,45 @@ enum IterMode {
 enum Cell {
     Aot(crate::aot::cell::NativeCell),
     Proxy(V, V),
-    Host(usize, usize, Object),
+    Host(usize, usize, HostProperties),
     Promise(promises::PromiseState),
     Resolver(promises::Resolver),
     Continue(std::rc::Rc<Continuation>, bool),
     Str(String),
-    Obj(Object),
+    Obj(Box<Object>),
     List(Vec<V>),
-    Func(usize, Vec<V>, Object),
+    Func(usize, Vec<V>, Box<Object>),
     Native(String),
     Iter(V, usize, IterMode),
     Map(Vec<(V, V)>),
     Typed,
 }
+const _: () = assert!(size_of::<Option<Cell>>() <= 72);
+
 impl Cell {
+    fn host(call: usize, ctor: usize, name: V, arity: u32) -> Self {
+        Self::Host(
+            call,
+            ctor,
+            HostProperties {
+                name,
+                arity,
+                object: OnceCell::new(),
+            },
+        )
+    }
+
     fn object(&self) -> Option<&Object> {
         match self {
-            Self::Obj(o) | Self::Host(_, _, o) | Self::Func(_, _, o) => Some(o),
+            Self::Obj(o) | Self::Func(_, _, o) => Some(o),
+            Self::Host(_, _, props) => Some(props.get()),
             _ => None,
         }
     }
     fn object_mut(&mut self) -> Option<&mut Object> {
         match self {
-            Self::Obj(o) | Self::Host(_, _, o) | Self::Func(_, _, o) => Some(o),
+            Self::Obj(o) | Self::Func(_, _, o) => Some(o),
+            Self::Host(_, _, props) => Some(props.get_mut()),
             _ => None,
         }
     }
@@ -325,12 +346,12 @@ impl Vm {
         }
         Ok(value)
     }
-    pub(crate) fn alloc_image_array(
-        &mut self,
-        array: crate::aot::cell::Array,
-    ) -> Result<u64, String> {
+    pub(crate) fn alloc_image_cell(&mut self, cell: NativeCell) -> Result<u64, String> {
+        if cell.is_empty_string() {
+            return self.alloc_native(cell).map(|value| value.bits);
+        }
         // A temporary in image code needs a handle. Only values exported to Rust need root tokens.
-        let (address, handle) = self.publish_native(crate::aot::cell::NativeCell::Array(array))?;
+        let (address, handle) = self.publish_native(cell)?;
         self.native_cells.insert_unrooted(address, handle);
         Ok(address)
     }
@@ -456,13 +477,13 @@ impl Vm {
         self.alloc(Cell::List(xs))
     }
     fn closure(&mut self, id: usize, caps: Vec<V>) -> V {
-        self.alloc(Cell::Func(id, caps, Object::default()))
+        self.alloc(Cell::Func(id, caps, Box::default()))
     }
     fn object(&mut self, proto: Option<V>) -> V {
-        self.alloc(Cell::Obj(Object {
+        self.alloc(Cell::Obj(Box::new(Object {
             proto,
             ..Default::default()
-        }))
+        })))
     }
     pub(crate) fn items(&self, v: V) -> Option<&Vec<V>> {
         if let Cell::List(xs) = self.cell(v)? {
@@ -791,7 +812,6 @@ impl Vm {
             return U;
         }
         match self.cell(fun) {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
             Some(Cell::Aot(cell)) if self.callable(fun) => {
                 let address = cell.address();
                 if ctor == U {

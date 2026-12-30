@@ -451,32 +451,24 @@ fn with_hint(
     Ok(result)
 }
 
-unsafe extern "sysv64" fn with_text(
-    p: InstancePtr,
-    input: u64,
-    re: u64,
-    text: u64,
-    hint: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn with_text(p: InstancePtr, input: u64, re: u64, text: u64, hint: u32) -> OperationResult {
     // SAFETY: the stub keeps all three operands live through allocation.
     let c = unsafe { calls(p) };
     let result = with_hint(c, input, re, Some(text), hint);
     exec::answer(c, result)
 }
 
-unsafe extern "sysv64" fn length(
-    p: InstancePtr,
-    input: u64,
-    re: u64,
-    hint: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn length(p: InstancePtr, input: u64, re: u64, hint: u32) -> OperationResult {
     // SAFETY: the string and regular expression are rooted by the calling stub.
     let c = unsafe { calls(p) };
     let result = with_hint(c, input, re, None, hint);
     exec::answer(c, result)
 }
 
-unsafe extern "sysv64" fn generic<const ALL: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn generic<const ALL: bool>(
     p: InstancePtr,
     input: u64,
     re: u64,

@@ -324,7 +324,8 @@ fn make_this(c: &mut Calls<'_>, constructor: u64, target: u64) -> Result<u64, St
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn new_class(
+#[skathi_macros::aot_fn]
+unsafe fn new_class(
     instance: InstancePtr,
     request: u32,
     constructor: u64,
@@ -340,7 +341,8 @@ unsafe extern "sysv64" fn new_class(
     }
 }
 
-unsafe extern "sysv64" fn define_method(
+#[skathi_macros::aot_fn]
+unsafe fn define_method(
     instance: InstancePtr,
     class: u64,
     key: u64,
@@ -355,16 +357,15 @@ unsafe extern "sysv64" fn define_method(
     0
 }
 
-unsafe extern "sysv64" fn class_prototype(instance: InstancePtr, constructor: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn class_prototype(instance: InstancePtr, constructor: u64) -> u64 {
     // SAFETY: prototype lookup uses the active instance's cells synchronously.
     let c = unsafe { calls(instance) };
     prototype(c, constructor).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn construct_prototype(
-    instance: InstancePtr,
-    target: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn construct_prototype(instance: InstancePtr, target: u64) -> OperationResult {
     // SAFETY: the calling frame retains new.target.
     let c = unsafe { calls(instance) };
     let value = allocation_parent(
@@ -379,10 +380,8 @@ unsafe extern "sysv64" fn construct_prototype(
     }
 }
 
-unsafe extern "sysv64" fn resolve_heritage(
-    instance: InstancePtr,
-    heritage: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn resolve_heritage(instance: InstancePtr, heritage: u64) -> OperationResult {
     if heritage == NULL {
         return OperationResult {
             value: NULL,
@@ -396,7 +395,8 @@ unsafe extern "sysv64" fn resolve_heritage(
     }
 }
 
-unsafe extern "sysv64" fn set_construct_prototype(
+#[skathi_macros::aot_fn]
+unsafe fn set_construct_prototype(
     instance: InstancePtr,
     object: u64,
     parent: u64,
@@ -415,7 +415,8 @@ unsafe extern "sysv64" fn set_construct_prototype(
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn set_literal_prototype(
+#[skathi_macros::aot_fn]
+unsafe fn set_literal_prototype(
     instance: InstancePtr,
     object: u64,
     parent: u64,
@@ -432,11 +433,8 @@ unsafe extern "sysv64" fn set_literal_prototype(
     0
 }
 
-unsafe extern "sysv64" fn create_this(
-    instance: InstancePtr,
-    constructor: u64,
-    target: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn create_this(instance: InstancePtr, constructor: u64, target: u64) -> OperationResult {
     // SAFETY: the constructor and new.target are live in the current image frame.
     let c = unsafe { calls(instance) };
     let value = make_this(c, constructor, target).unwrap_or_else(|e| c.fail(e));
@@ -446,7 +444,8 @@ unsafe extern "sysv64" fn create_this(
     }
 }
 
-unsafe extern "sysv64" fn super_base(instance: InstancePtr, home: u64, kind: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn super_base(instance: InstancePtr, home: u64, kind: u32) -> u64 {
     // SAFETY: the home object is live on the calling frame.
     let c = unsafe { calls(instance) };
     let object = match kind {
@@ -545,7 +544,8 @@ pub(super) fn construct(
     Ok(value)
 }
 
-unsafe extern "sysv64" fn construct_args(
+#[skathi_macros::aot_fn]
+unsafe fn construct_args(
     instance: InstancePtr,
     callee: u64,
     target: u64,
@@ -563,7 +563,8 @@ unsafe extern "sysv64" fn construct_args(
     }
 }
 
-unsafe extern "sysv64" fn construct_list(
+#[skathi_macros::aot_fn]
+unsafe fn construct_list(
     instance: InstancePtr,
     callee: u64,
     target: u64,
@@ -588,7 +589,8 @@ unsafe extern "sysv64" fn construct_list(
 
 // Dynamic subclass prototypes can change between calls, so leave the
 // optional structure cache empty and keep using the constructor lookup.
-unsafe extern "sysv64" fn begin_member_guards(p: InstancePtr, index: u32, _at_end: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn begin_member_guards(p: InstancePtr, index: u32, _at_end: u32) {
     // SAFETY: this operation runs after initial class members are installed.
     let c = unsafe { calls(p) };
     let Some(class) = c
@@ -608,12 +610,8 @@ unsafe extern "sysv64" fn begin_member_guards(p: InstancePtr, index: u32, _at_en
     }
 }
 
-extern "sysv64" fn remember_structure(
-    _: InstancePtr,
-    _object: u64,
-    _class: u32,
-    _offset: u32,
-) -> usize {
+#[skathi_macros::aot_fn]
+fn remember_structure(_: InstancePtr, _object: u64, _class: u32, _offset: u32) -> usize {
     0
 }
 
@@ -624,7 +622,8 @@ fn read_super(c: &mut Calls<'_>, base: u64, receiver: u64, key: u32) -> Result<u
     Ok(objects::resolve(c, base, key, true, receiver)?.unwrap_or(UNDEF))
 }
 
-unsafe extern "sysv64" fn super_by_id<const CLASS: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn super_by_id<const CLASS: bool>(
     p: InstancePtr,
     base: u64,
     receiver: u64,
@@ -646,12 +645,8 @@ unsafe extern "sysv64" fn super_by_id<const CLASS: bool>(
     }
 }
 
-unsafe extern "sysv64" fn super_get(
-    p: InstancePtr,
-    base: u64,
-    key: u64,
-    receiver: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn super_get(p: InstancePtr, base: u64, key: u64, receiver: u64) -> OperationResult {
     // SAFETY: the stub retains all operands until property lookup completes.
     let c = unsafe { calls(p) };
     let value = descriptors::property_key(c, key)
@@ -663,7 +658,8 @@ unsafe extern "sysv64" fn super_get(
     }
 }
 
-unsafe extern "sysv64" fn super_set(
+#[skathi_macros::aot_fn]
+unsafe fn super_set(
     p: InstancePtr,
     base: u64,
     key: u64,

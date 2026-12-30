@@ -127,11 +127,8 @@ fn transform_text(c: &mut Calls<'_>, coding: u32, value: u64) -> Result<u64, Str
     Ok(c.vm.alloc_native(NativeCell::string(&result))?.bits)
 }
 
-unsafe extern "sysv64" fn code(
-    p: *const *const RuntimeTable,
-    value: u64,
-    coding: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn code(p: *const *const RuntimeTable, value: u64, coding: u32) -> OperationResult {
     // SAFETY: the stub retains the URI operand for the conversion.
     let c = unsafe { calls(p) };
     let value = transform(c, coding, value).unwrap_or_else(|e| c.fail(e));

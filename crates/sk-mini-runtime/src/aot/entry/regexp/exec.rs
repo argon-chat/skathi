@@ -471,30 +471,24 @@ pub(super) fn answer(c: &mut Calls<'_>, v: Result<u64, String>) -> OperationResu
     }
 }
 
-unsafe extern "sysv64" fn exec(p: InstancePtr, re: u64, input: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn exec(p: InstancePtr, re: u64, input: u64) -> OperationResult {
     // SAFETY: all operands are live in the dispatching AOT frame.
     let c = unsafe { calls(p) };
     let v = run(c, re, input, EXEC);
     answer(c, v)
 }
 
-unsafe extern "sysv64" fn by_string<const FORM: u32>(
-    p: InstancePtr,
-    input: u64,
-    re: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn by_string<const FORM: u32>(p: InstancePtr, input: u64, re: u64) -> OperationResult {
     // SAFETY: the string builtins pass the live receiver before the RegExp operand.
     let c = unsafe { calls(p) };
     let v = run(c, re, input, FORM);
     answer(c, v)
 }
 
-unsafe extern "sysv64" fn literal(
-    p: InstancePtr,
-    input: u64,
-    id: u32,
-    form: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn literal(p: InstancePtr, input: u64, id: u32, form: u32) -> OperationResult {
     // SAFETY: the image owns the literal record and keeps the subject rooted.
     let c = unsafe { calls(p) };
     let v = record(c, id).and_then(|(source, flags, _)| {

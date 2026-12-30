@@ -33,17 +33,14 @@ fn concat(c: &mut Calls<'_>, parts: &[u64]) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn pair(p: InstancePtr, a: u64, b: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn pair(p: InstancePtr, a: u64, b: u64) -> OperationResult {
     // SAFETY: the stub holds two boxed strings.
     concat(unsafe { calls(p) }, &[a, b])
 }
 
-unsafe extern "sysv64" fn three<const MASK: u32>(
-    p: InstancePtr,
-    a: u64,
-    b: u64,
-    d: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn three<const MASK: u32>(p: InstancePtr, a: u64, b: u64, d: u64) -> OperationResult {
     let mut parts = [a, b, d];
     for (i, v) in parts.iter_mut().enumerate() {
         if MASK & (1 << i) != 0 {
@@ -54,11 +51,8 @@ unsafe extern "sysv64" fn three<const MASK: u32>(
     concat(unsafe { calls(p) }, &parts)
 }
 
-unsafe extern "sysv64" fn many<const PAIR: bool>(
-    p: InstancePtr,
-    count: u32,
-    parts: *const u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn many<const PAIR: bool>(p: InstancePtr, count: u32, parts: *const u64) -> OperationResult {
     // SAFETY: the active frame spills the given number of arguments (always two for the pair form).
     let c = unsafe { calls(p) };
     match unsafe { super::arrays::arguments(if PAIR { 2 } else { count }, parts) } {
@@ -70,22 +64,26 @@ unsafe extern "sysv64" fn many<const PAIR: bool>(
     }
 }
 
-unsafe extern "sysv64" fn to_string(p: InstancePtr, v: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn to_string(p: InstancePtr, v: u64) -> OperationResult {
     // SAFETY: the current frame keeps the boxed operand alive.
     concat(unsafe { calls(p) }, &[v])
 }
 
-unsafe extern "sysv64" fn integer(p: InstancePtr, v: i64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn integer(p: InstancePtr, v: i64) -> u64 {
     // SAFETY: IntToString passes the signed integer in the second register.
     concat(unsafe { calls(p) }, &[enc_f64(v as f64)]).value
 }
 
-unsafe extern "sysv64" fn double(p: InstancePtr, v: f64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn double(p: InstancePtr, v: f64) -> u64 {
     // SAFETY: DoubleToString supplies the unboxed double in xmm0.
     concat(unsafe { calls(p) }, &[enc_f64(v)]).value
 }
 
-unsafe extern "sysv64" fn units(p: InstancePtr, bits: u64, count: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn units(p: InstancePtr, bits: u64, count: u32) -> u64 {
     // SAFETY: the packed value contains at most four UTF-16 code units.
     let c = unsafe { calls(p) };
     if count > 4 {
@@ -94,7 +92,8 @@ unsafe extern "sysv64" fn units(p: InstancePtr, bits: u64, count: u32) -> u64 {
     string(c, (0..count).map(|i| (bits >> (16 * i)) as u16).collect()).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn character(p: InstancePtr, bits: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn character(p: InstancePtr, bits: u32) -> u64 {
     // SAFETY: one UTF-16 unit is the low word of the packed form.
     unsafe { units(p, bits.into(), 1) }
 }
@@ -113,7 +112,8 @@ pub(super) fn convert(c: &mut Calls<'_>, value: Option<u64>) -> Result<u64, Stri
     string(c, c.primitive_units(primitive)?)
 }
 
-unsafe extern "sysv64" fn any_string(p: InstancePtr, v: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn any_string(p: InstancePtr, v: u64) -> OperationResult {
     // SAFETY: the stub holds the value through any user-defined conversion.
     let c = unsafe { calls(p) };
     let value = convert(c, Some(v)).unwrap_or_else(|e| c.fail(e));

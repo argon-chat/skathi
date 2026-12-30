@@ -5,7 +5,9 @@
 # Skathi
 
 Desktop apps from Vue 3 and Svelte 5 components, without a browser. GPU-rendered UI with shader
-effects from CSS, JavaScriptCore for the script, or the script compiled ahead of time to machine code.
+effects from CSS. Apps use JavaScriptCore by default. Windows x64 and macOS arm64 apps can use
+[Mini AOT](https://skathi.land/guides/aot/) to run compiled code without JavaScriptCore.
+Build on the target platform. Apple silicon requires a [local toolchain](https://skathi.land/guides/aot/#building-on-apple-silicon).
 
 Documentation: [skathi.land](https://skathi.land)
 
@@ -27,14 +29,14 @@ package manager. `bun create skathi my-app --template minimal --yes` takes the a
 
 The app's scripts run them (`bun run dev`, `bun run publish`); `bunx sk` runs any of them directly.
 
-| Command      | What it does                                        |
-| ------------ | --------------------------------------------------- |
-| `sk create`  | a new app                                           |
-| `sk dev`     | run the app with hot reload                         |
-| `sk build`   | a debug build with devtools                         |
-| `sk publish` | the release build (`--aot`: compiled ahead of time) |
-| `sk check`   | what will not run, or will be slow, under AOT       |
-| `sk prune`   | clear cached workloads                              |
+| Command      | What it does                                  |
+| ------------ | --------------------------------------------- |
+| `sk create`  | a new app                                     |
+| `sk dev`     | run the app with hot reload                   |
+| `sk build`   | a debug build with devtools                   |
+| `sk publish` | the release build (`--aot` selects Mini)      |
+| `sk check`   | what will not run, or will be slow, under AOT |
+| `sk prune`   | clear cached workloads                        |
 
 `sk <command> --help` lists its options.
 
@@ -56,7 +58,7 @@ exception: it is under the [Business Source License 1.1](iot/LICENSE).
 
 Contributions need a signed [contributor agreement](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The host statically links JavaScriptCore from Bun's WebKit build, parts of which are LGPL-2. Its
+The default host statically links JavaScriptCore from Bun's WebKit build, parts of which are LGPL-2. Its
 source is at [oven-sh/WebKit](https://github.com/oven-sh/WebKit), at the commit named in
 `vendor/redjs/redjs/pins.txt`. To run an app on a modified JavaScriptCore, rebuild the workload against it
 (`sk workload build`) and stamp the app onto it (`sk build --workload <exe>`).

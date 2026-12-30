@@ -10,8 +10,6 @@ publish = false
 default = ["minimal"]
 minimal = ["skathi/prod", "skathi/icu-root", "skathi/no-devtools"]
 full = ["skathi/default"]
-aot = ["skathi/native-aot"]
-trimmed = ["skathi/no-wasm"]
 direct = []
 
 [dependencies]

@@ -1,17 +1,13 @@
 //! Skathi's window host and standalone executable entry point.
 
 mod json;
-#[cfg(target_os = "windows")]
-mod pe_payload;
 #[path = "stdlib/modules.rs"]
 mod std_modules;
 
 const PRELUDE_JS: &str = include_str!("prelude.js");
 const WINDOW_PRELUDE_JS: &str = include_str!("window.prelude.js");
 
-#[cfg(any(feature = "native-aot", feature = "mini"))]
-#[path = "native_aot/manifest.rs"]
-mod aot_manifest;
+mod host_info;
 
 #[cfg(feature = "mini")]
 mod mini;
@@ -31,7 +27,7 @@ cfg_select! {
         #[cfg(target_os = "macos")]
         mod app_menu;
         mod background;
-        #[cfg(all(feature = "prod", not(any(feature = "no-interpreter", feature = "mini"))))]
+        #[cfg(all(feature = "prod", not(feature = "mini")))]
         mod bytecode;
         #[cfg(not(feature = "prod"))]
         mod dev;
@@ -98,8 +94,6 @@ cfg_select! {
         mod memory;
         #[cfg(feature = "audio")]
         mod microphone;
-        #[cfg(feature = "native-aot")]
-        mod native_aot;
         #[cfg(feature = "notifications")]
         mod notifications;
         #[cfg(not(feature = "notifications"))]
@@ -117,6 +111,8 @@ cfg_select! {
         mod occlusion;
         mod owner;
         mod payload;
+        #[cfg(target_os = "windows")]
+        mod pe_payload;
         mod perf;
         mod permissions;
         mod placement;

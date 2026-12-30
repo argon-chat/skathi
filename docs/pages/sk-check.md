@@ -34,8 +34,10 @@ bunx sk explain --list
 
 - **By hand or in CI**, as above.
 - **In `sk build` and `sk publish`.** The CSS codes are printed with the build, one line each.
-- **In a build with AOT.** The whole check runs first, and the build stops on its errors: an
-  `SK1xxx` finding is code that throws in an image.
+- **In a build with [Mini AOT](/guides/aot/).** The whole check runs first, and errors stop the build.
+  SK2001, SK2002, SK2009 and SK2011 become errors because Mini cannot evaluate JavaScript source,
+  run WebAssembly or load unbundled workers and worklets. Setting `"aot": true` in the app
+  configuration also enables these checks in `sk check`.
 
 ## Exit codes
 
@@ -63,8 +65,9 @@ globs of the app's own files:
 ```
 
 The report counts what was hidden as `suppressed`. A code that does not exist stops the check with
-exit code 2, so a typo cannot allow everything. Two kinds of code cannot be allowed: the ones that
-stop the check, and the errors in the app's permissions. Each code's page says which it is.
+exit code 2, so a typo cannot allow everything. Fatal findings, permission errors and invalid SIMD
+kernels cannot be allowed. Mini AOT also requires a resolvable URL for workers and worklets
+([SK2011](/sk-check/sk2011/)), even when the code is listed in `check.allow`.
 
 ## The JSON report
 

@@ -246,7 +246,8 @@ pub(super) fn constant(c: &Calls<'_>, index: u32) -> Result<u64, String> {
 
 type Ptr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn literal(p: Ptr, index: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn literal(p: Ptr, index: u32) -> u64 {
     // SAFETY: the active instance roots all image literals.
     let c = unsafe { calls(p) };
     constant(c, index).unwrap_or_else(|e| c.fail(e))
@@ -350,7 +351,8 @@ pub(super) fn unary(c: &mut Calls<'_>, op: usize, a: BigInt) -> Result<u64, Stri
     Ok(allocate(c.vm, n)?.bits)
 }
 
-unsafe extern "sysv64" fn new_integer(p: Ptr, bits: u64, signed: u32) -> super::OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn new_integer(p: Ptr, bits: u64, signed: u32) -> super::OperationResult {
     // SAFETY: the stub supplies one unboxed word and its signedness.
     let c = unsafe { calls(p) };
     let value = if signed == 0 {
@@ -366,9 +368,17 @@ unsafe extern "sysv64" fn new_integer(p: Ptr, bits: u64, signed: u32) -> super::
 }
 
 // The frame variants pass scratch space instead of an instance. A heap result is also
-// valid in these slots, so keep GC ownership uniform and take the instance from r13.
+// valid in these slots, so keep GC ownership uniform and take the pinned instance.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn try_operation<const OP: usize>() {
+unsafe fn try_operation<const OP: usize>() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!(
+        "mov x3, x26",
+        "b {calculate}",
+        calculate = sym try_calculate::<OP>,
+    );
+    #[cfg(target_arch = "x86_64")]
     naked_asm!(
         "mov rcx, r13",
         "jmp {calculate}",
@@ -376,12 +386,8 @@ unsafe extern "sysv64" fn try_operation<const OP: usize>() {
     );
 }
 
-unsafe extern "sysv64" fn try_calculate<const OP: usize>(
-    a: u64,
-    b: u64,
-    third: u64,
-    p: Ptr,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn try_calculate<const OP: usize>(a: u64, b: u64, third: u64, p: Ptr) -> u64 {
     // SAFETY: the trampoline supplies the pinned instance, and inputs are live for this call.
     let c = unsafe { calls(p) };
     let Some(a) = get(c, a) else { return 0 };
@@ -415,7 +421,8 @@ unsafe extern "sysv64" fn try_calculate<const OP: usize>(
     result.unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn copy_to_heap(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn copy_to_heap(p: Ptr, value: u64) -> u64 {
     // SAFETY: CopyBigIntToHeap is called before the active frame can be released.
     let c = unsafe { calls(p) };
     if !redjs::webapi::util::is_cell(value) || c.vm.native_cell(value).is_some() {

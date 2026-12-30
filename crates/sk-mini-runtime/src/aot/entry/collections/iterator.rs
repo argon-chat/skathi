@@ -5,7 +5,11 @@ use super::{
 };
 use crate::aot::abi::{class, js, op, ty};
 
-const SENTINEL: usize = 0x9c50 / 8;
+const SENTINEL: usize = if cfg!(target_os = "macos") {
+    0x9c60 / 8
+} else {
+    0x9c50 / 8
+};
 const WALKED: u64 = 0x20 << 40;
 const REPLACED: u64 = 1 << 56;
 const CLEARED: u64 = 2 << 56;
@@ -236,11 +240,8 @@ pub(in crate::aot::entry) fn iterator_call(
     }
 }
 
-unsafe extern "sysv64" fn new<const IS_MAP: bool>(
-    instance: InstancePtr,
-    owner: u64,
-    kind: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new<const IS_MAP: bool>(instance: InstancePtr, owner: u64, kind: u32) -> u64 {
     // SAFETY: the allocating stub keeps the source collection live.
     let c = unsafe { calls(instance) };
     create(c, owner, IS_MAP, kind).unwrap_or_else(|e| c.fail(e))
@@ -249,7 +250,8 @@ unsafe extern "sysv64" fn new<const IS_MAP: bool>(
 #[repr(C)]
 struct Pair(u64, u64);
 
-unsafe extern "sysv64" fn next<const IS_MAP: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn next<const IS_MAP: bool>(
     instance: InstancePtr,
     owner: u64,
     table: u64,
@@ -273,7 +275,8 @@ unsafe extern "sysv64" fn next<const IS_MAP: bool>(
     Pair(u64::from(item.is_some()), index as u64)
 }
 
-unsafe extern "sysv64" fn next_set(instance: InstancePtr, receiver: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn next_set(instance: InstancePtr, receiver: u64) -> u64 {
     // SAFETY: the caller holds this Set iterator during the step.
     let c = unsafe { calls(instance) };
     advance(c, receiver)
@@ -284,7 +287,8 @@ unsafe extern "sysv64" fn next_set(instance: InstancePtr, receiver: u64) -> u64 
         .map_or(c.layout.vm[SENTINEL], |(_, key, _)| key)
 }
 
-unsafe extern "sysv64" fn straight_step(instance: InstancePtr, receiver: u64) -> Pair {
+#[skathi_macros::aot_fn]
+unsafe fn straight_step(instance: InstancePtr, receiver: u64) -> Pair {
     // SAFETY: the caller holds this iterator during the step.
     let c = unsafe { calls(instance) };
     let item = step(c, receiver).unwrap_or_else(|e| {

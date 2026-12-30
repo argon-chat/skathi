@@ -146,7 +146,8 @@ impl AggregateError {
     }
 }
 
-unsafe extern "sysv64" fn new_error(
+#[skathi_macros::aot_fn]
+unsafe fn new_error(
     instance: *const *const RuntimeTable,
     kind: u32,
     message: u64,
@@ -164,11 +165,8 @@ unsafe extern "sysv64" fn new_error(
     }
 }
 
-unsafe extern "sysv64" fn not_iterable(
-    instance: *const *const RuntimeTable,
-    value: u64,
-    _spread: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn not_iterable(instance: *const *const RuntimeTable, value: u64, _spread: u32) -> u64 {
     // SAFETY: the stub retains the receiver for the duration of the error report.
     let c = unsafe { calls(instance) };
     let kind = match c.vm.native_cell(value) {
@@ -366,26 +364,30 @@ fn literal(c: &Calls<'_>, id: u32) -> Option<String> {
     })
 }
 
-unsafe extern "sysv64" fn runtime_error(p: Ptr, kind: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn runtime_error(p: Ptr, kind: u32) -> u64 {
     // SAFETY: the stub supplies the current image instance.
     let c = unsafe { calls(p) };
     runtime(c, kind, None).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn named_error(p: Ptr, kind: u32, name: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn named_error(p: Ptr, kind: u32, name: u32) -> u64 {
     // SAFETY: the stub supplies the current image instance.
     let c = unsafe { calls(p) };
     let name = literal(c, name);
     runtime(c, kind, name.as_deref()).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn suppressed(p: Ptr, error: u64, previous: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn suppressed(p: Ptr, error: u64, previous: u64) -> u64 {
     // SAFETY: both thrown values are live in the cleanup frame.
     let c = unsafe { calls(p) };
     SuppressedError::construct(c, &[error, previous]).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn throw_runtime(p: Ptr, kind: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn throw_runtime(p: Ptr, kind: u32) -> u64 {
     // SAFETY: the stub supplies the current image instance.
     let c = unsafe { calls(p) };
     match runtime(c, kind, None) {
@@ -394,12 +396,14 @@ unsafe extern "sysv64" fn throw_runtime(p: Ptr, kind: u32) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn throw_value(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn throw_value(p: Ptr, value: u64) -> u64 {
     // SAFETY: the calling frame keeps the thrown value live.
     throw(unsafe { calls(p) }, value)
 }
 
-unsafe extern "sysv64" fn throw_to_handler(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn throw_to_handler(p: Ptr, value: u64) -> u64 {
     // SAFETY: the throwing frame owns the instance and value.
     let c = unsafe { calls(p) };
     match exception_cell(c, value) {
@@ -412,7 +416,8 @@ unsafe extern "sysv64" fn throw_to_handler(p: Ptr, value: u64) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn throw_after_cleanup(p: Ptr, value: u64, kept: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn throw_after_cleanup(p: Ptr, value: u64, kept: u64) -> u64 {
     // SAFETY: the calling cleanup frame keeps the thrown value live.
     let c = unsafe { calls(p) };
     let start = c.vm.code.0 as u64;
@@ -425,13 +430,15 @@ unsafe extern "sysv64" fn throw_after_cleanup(p: Ptr, value: u64, kept: u64) -> 
     throw(c, value)
 }
 
-unsafe extern "sysv64" fn catch(p: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn catch(p: Ptr) -> u64 {
     // SAFETY: only the current frame can consume its pending throw.
     let c = unsafe { calls(p) };
     take_exception(c).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn catch_pair(p: Ptr) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn catch_pair(p: Ptr) -> OperationResult {
     // SAFETY: the exception belongs to the calling catch or cleanup block.
     let c = unsafe { calls(p) };
     take_pair(c).unwrap_or_else(|e| OperationResult {
@@ -440,7 +447,8 @@ unsafe extern "sysv64" fn catch_pair(p: Ptr) -> OperationResult {
     })
 }
 
-unsafe extern "sysv64" fn catch_exception(p: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn catch_exception(p: Ptr) -> u64 {
     // SAFETY: the cleanup block retains the token until it rethrows or returns.
     let c = unsafe { calls(p) };
     take_pair(c)
@@ -454,7 +462,8 @@ unsafe extern "sysv64" fn catch_exception(p: Ptr) -> u64 {
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn bad_parent(p: Ptr) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn bad_parent(p: Ptr) -> OperationResult {
     // SAFETY: the constructor frame supplies its active instance.
     let c = unsafe { calls(p) };
     OperationResult {
@@ -463,7 +472,8 @@ unsafe extern "sysv64" fn bad_parent(p: Ptr) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn overflow(p: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn overflow(p: Ptr) -> u64 {
     // SAFETY: the stack check passes its active instance.
     let c = unsafe { calls(p) };
     raise(
@@ -473,7 +483,8 @@ unsafe extern "sysv64" fn overflow(p: Ptr) -> u64 {
     )
 }
 
-unsafe extern "sysv64" fn check_list(p: Ptr, source: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn check_list(p: Ptr, source: u64) -> u64 {
     const MAX_LIST: usize = 0x1000_0000;
     // SAFETY: the spreading frame roots source throughout the length check.
     let c = unsafe { calls(p) };
@@ -496,25 +507,31 @@ unsafe extern "sysv64" fn check_list(p: Ptr, source: u64) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn throw_at_site(
-    p: Ptr,
-    registers: *const u64,
-    site: *const u8,
-    source: u32,
-) -> u64 {
-    // SAFETY: the throw stub spills all 16 x64 registers in ABI order.
+#[skathi_macros::aot_fn]
+unsafe fn throw_at_site(p: Ptr, registers: *const u64, site: *const u8, source: u32) -> u64 {
+    // SAFETY: the throw stub spills general registers in ABI order.
     let c = unsafe { calls(p) };
     let offset = (site as usize).wrapping_sub(c.vm.code.0 as usize);
     let code = c.image.executable();
-    let behind_call = |at: usize| {
-        let bytes = code.get(offset..)?.get(at..at + 5)?;
-        (bytes[0] == 0xa9).then(|| crate::aot::word(bytes, 1))
+    let behind_call = |index: usize| {
+        let code = code.get(offset..)?;
+        if cfg!(target_arch = "aarch64") {
+            super::side::u32_at(code, index)
+        } else {
+            let bytes = code.get(index * 5..index * 5 + 5)?;
+            (bytes[0] == 0xa9).then(|| crate::aot::word(bytes, 1))
+        }
     };
     let (word, wide) = match source {
-        throw_source::WORDS_AFTER_CALL => (behind_call(0), behind_call(5)),
+        throw_source::WORDS_AFTER_CALL => (behind_call(0), behind_call(1)),
         throw_source::WORD_IN_REGISTER => {
-            // SAFETY: the WordInRegister stub saves its throw data in r11.
-            let bits = unsafe { *registers.add(11) };
+            const THROW_REGISTER: usize = if cfg!(target_arch = "aarch64") {
+                16
+            } else {
+                11
+            };
+            // SAFETY: AOTStubRegisters pins throwWordGPR in the saved bank.
+            let bits = unsafe { *registers.add(THROW_REGISTER) };
             (Some(bits as u32), Some((bits >> 32) as u32))
         }
         throw_source::FAULT_SITE => match super::side::fault_site(&c.image, offset) {
@@ -593,7 +610,8 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
     unwind::install(slots);
 }
 
-pub(super) unsafe extern "sysv64" fn translate(p: Ptr, slot: usize) -> u64 {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn translate(p: Ptr, slot: usize) -> u64 {
     if !crate::aot::abi::CAN_THROW[slot] {
         return 0;
     }

@@ -1,15 +1,22 @@
-use crate::aot_manifest::{self as manifest, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES};
-use crate::json::{self, Json};
+use crate::json;
+use manifest::{MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES};
 #[cfg(not(test))]
 use sk_mini_runtime::aot::entry::Instance;
 use sk_mini_runtime::aot::Image;
 use std::io::Read;
 use std::path::Path;
 
-#[path = "native_aot/container.rs"]
-#[allow(dead_code)]
+#[cfg_attr(windows, path = "native_aot/container.rs")]
+#[cfg_attr(target_os = "macos", path = "native_aot/container/macho.rs")]
 mod container;
 pub(crate) mod isolator;
+#[path = "native_aot/kernels.rs"]
+pub(crate) mod kernels;
+#[cfg(all(test, windows))]
+#[path = "native_aot/container/macho.rs"]
+mod macho;
+#[path = "native_aot/manifest.rs"]
+pub(crate) mod manifest;
 #[path = "native_aot/scripts.rs"]
 mod scripts;
 
@@ -17,8 +24,12 @@ mod scripts;
 mod tree;
 
 #[cfg(not(test))]
+pub(crate) static SOURCE: std::sync::OnceLock<manifest::Source> = std::sync::OnceLock::new();
+
+#[cfg(not(test))]
 thread_local! {
-    static APP: std::cell::OnceCell<std::cell::RefCell<(Instance<'static>,u32)>> = const { std::cell::OnceCell::new() };
+    // The main VM owns callbacks whose thread-local trampoline pool can be destroyed first on macOS.
+    static APP: std::cell::OnceCell<std::mem::ManuallyDrop<std::cell::RefCell<(Instance<'static>,u32)>>> = const { std::cell::OnceCell::new() };
 }
 
 #[cfg(not(test))]
@@ -34,7 +45,7 @@ pub(crate) fn boot() -> Result<(), String> {
             instance.import_global(name)?;
         }
         instance.import_host_globals()?;
-        // SAFETY: this is the executable's linked module, already checked during startup.
+        // SAFETY: this is the packaged module, already checked during startup.
         unsafe { instance.evaluate(*module) }
     })
 }
@@ -59,72 +70,6 @@ pub(crate) fn collect_for_inspector() {
     });
 }
 
-fn host_info() -> Json {
-    Json::obj(vec![
-        ("mode", Json::s("prod")),
-        ("crate", Json::s(env!("CARGO_PKG_VERSION"))),
-        ("skathi", Json::s(env!("SK_PKG_VERSION"))),
-        ("protocol", Json::s(env!("SK_RUNTIME_PROTOCOL"))),
-        ("variant", Json::s("mini")),
-        ("devtools", Json::Bool(cfg!(sk_devtools))),
-        (
-            "features",
-            Json::arr(vec![
-                Json::s("native-aot"),
-                Json::s("no-jsc"),
-                #[cfg(not(sk_devtools))]
-                Json::s("no-devtools"),
-                #[cfg(feature = "audio")]
-                Json::s("audio"),
-                #[cfg(feature = "storages")]
-                Json::s("storages"),
-                #[cfg(feature = "sqlite")]
-                Json::s("sqlite"),
-            ]),
-        ),
-        (
-            "stdModules",
-            Json::arr(crate::std_modules::carried().map(Json::s).collect()),
-        ),
-        ("jscPin", Json::s(env!("SK_JSC_PIN"))),
-        (
-            "payloadFormat",
-            Json::n(f64::from(sk_payload::bank::FORMAT)),
-        ),
-        ("profile", Json::s(env!("SK_MINI_PROFILE"))),
-        (
-            "icu",
-            Json::obj(vec![
-                ("linked", Json::s(redjs::icu::LINKED.as_str())),
-                ("package", redjs::icu::package().map_or(Json::Null, Json::s)),
-            ]),
-        ),
-        ("aot", manifest::host_identity()),
-    ])
-}
-
-#[test]
-fn host_reports_the_compiled_devtools_switch() {
-    let info = host_info();
-    let modules = info.get("stdModules").unwrap().as_arr().unwrap();
-    assert!(!modules.iter().any(|m| m.as_str() == Some("isolator")));
-    assert_eq!(
-        modules.iter().any(|m| m.as_str() == Some("sqlite")),
-        cfg!(feature = "sqlite")
-    );
-    let features = info.get("features").unwrap().as_arr().unwrap();
-    assert_eq!(
-        info.get("devtools").and_then(Json::as_bool),
-        Some(cfg!(sk_devtools))
-    );
-    assert_eq!(cfg!(sk_devtools), !cfg!(feature = "no-devtools"));
-    assert_eq!(
-        features.iter().any(|f| f.as_str() == Some("no-devtools")),
-        !cfg!(sk_devtools)
-    );
-    assert!(!cfg!(sk_debugger));
-}
-
 fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -139,7 +84,7 @@ fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn check_image<'a>(bytes: &'a [u8], text: &str) -> Result<(Image<'a>, u32), String> {
+fn check_image<'a>(bytes: &'a [u8], text: &str) -> Result<(Image<'a>, manifest::Plan), String> {
     if text.len() as u64 > MAX_MANIFEST_BYTES || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err("The AOT image or manifest exceeds the size limit.".into());
     }
@@ -149,9 +94,6 @@ fn check_image<'a>(bytes: &'a [u8], text: &str) -> Result<(Image<'a>, u32), Stri
         &manifest::preludes(),
         &manifest::digest_hex(bytes),
     )?;
-    if !plan.includes_preludes {
-        return Err("The mini host requires the preludes in the native image.".into());
-    }
     if manifest::positive_integer(&metadata, "imageBytes", MAX_IMAGE_BYTES as f64)
         != Some(bytes.len() as f64)
     {
@@ -162,7 +104,7 @@ fn check_image<'a>(bytes: &'a [u8], text: &str) -> Result<(Image<'a>, u32), Stri
         return Err("The AOT image identity differs from the manifest.".into());
     }
     image.check_application(plan.entry, plan.closed)?;
-    Ok((image, plan.entry))
+    Ok((image, plan))
 }
 
 pub(super) fn run() -> Result<(), String> {
@@ -171,51 +113,55 @@ pub(super) fn run() -> Result<(), String> {
         crate::startup::run_standalone_exe();
         return Ok(());
     }
-    if let Some(bytes) = crate::pe_payload::embedded() {
-        let payload = sk_payload::Payload::parse(bytes).map_err(|e| e.to_string())?;
-        let text = payload
+    #[cfg(not(test))]
+    if crate::payload::embedded_present() {
+        if std::env::var("SK_APP_ENGINE").is_ok_and(|value| value.eq_ignore_ascii_case("jit")) {
+            return Err("SK_APP_ENGINE=jit cannot run a Mini AOT app. Unset SK_APP_ENGINE or rebuild with sk build --no-aot to use JavaScriptCore.".into());
+        }
+        let loaded = crate::payload::get().ok_or("Missing application payload.")?;
+        let text = loaded
+            .payload
             .native_manifest()
             .ok_or("Missing native AOT manifest.")?;
-        let image = container::in_executable(container::APP_SECTION)
-            .ok_or("Missing native AOT image sections.")?;
-        let (image, module) = check_image(image, text)?;
-        #[cfg(not(test))]
-        {
-            // Resolve the embedded locale pack before the first ICU call in the VM.
-            let loaded = crate::payload::get().ok_or("Missing embedded application payload.")?;
-            if let Some(text) = payload.scripts_native_manifest() {
-                scripts::prepare_mini(
-                    text,
-                    loaded
-                        .dir
-                        .as_deref()
-                        .ok_or("Missing native script directory.")?,
-                )?;
-            }
-            let instance = Instance::new(&image)?;
-            return APP.with(|app| {
-                let slot = app.get_or_init(|| std::cell::RefCell::new((instance, module)));
-                // SAFETY: APP holds the instance in place on the UI thread through shutdown.
-                unsafe {
-                    let g = slot.borrow_mut().0.context();
-                    sk_runtime::JsRuntime::from_raw(g).scope(|rt| {
-                        rt.install_page_bindings();
-                        crate::startup::run_standalone_exe();
-                    });
-                }
-                Ok(())
+        let dir = loaded
+            .image_directory()
+            .ok_or("Missing native image directory.")?;
+        let bytes = container::application(&dir)?;
+        let (image, plan) = check_image(bytes, text)?;
+        if let Some(expected) = &plan.kernel_sha256 {
+            kernels::prepare(expected, bytes)?;
+        }
+        sk_crash::script_starts_after(plan.source.line_offset);
+        SOURCE
+            .set(plan.source)
+            .map_err(|_| "The app image is already loaded.")?;
+        if let Some(text) = loaded.payload.scripts_native_manifest() {
+            scripts::prepare(text, &dir)?;
+        }
+        let instance = Instance::new(&image)?;
+        return APP.with(|app| {
+            let slot = app.get_or_init(|| {
+                std::mem::ManuallyDrop::new(std::cell::RefCell::new((instance, plan.entry)))
             });
-        }
-        #[cfg(test)]
-        {
-            let _ = (image, module);
-            return Err("Run a packaged application in the standalone host.".into());
-        }
+            // SAFETY: APP holds the instance in place on the UI thread through shutdown.
+            unsafe {
+                let g = slot.borrow_mut().0.context();
+                sk_runtime::JsRuntime::from_raw(g).scope(|rt| {
+                    rt.install_page_bindings();
+                    crate::startup::run_standalone_exe();
+                });
+            }
+            Ok(())
+        });
     }
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--sk-compile-kernels".as_ref()) {
+        return kernels::answer_query();
+    }
+    #[cfg(not(test))]
     if command.as_deref() == Some("--sk-host-info".as_ref()) {
-        println!("{}", host_info().to_json());
+        println!("{}", crate::payload::host_info_json());
         return Ok(());
     }
     if command.as_deref() == Some("--sk-check-image".as_ref()) {
@@ -228,7 +174,7 @@ pub(super) fn run() -> Result<(), String> {
                 let bytes = read_limited(Path::new(&scripts), scripts::MAX_MANIFEST_BYTES as u64)?;
                 let text =
                     std::str::from_utf8(&bytes).map_err(|_| "The script manifest is not UTF-8.")?;
-                scripts::prepare_mini(text, Path::new(&dir))?;
+                scripts::prepare(text, Path::new(&dir))?;
             }
             _ => return Err("Supply both the script manifest and its container directory.".into()),
         }
@@ -243,9 +189,9 @@ pub(super) fn run() -> Result<(), String> {
             let used = image.required_entries().count();
             let registered = table.registered_entries();
             let total = sk_mini_runtime::aot::ENTRY_COUNT;
-            println!("The experimental mini runtime lacks {count} of the {used} ABI entries referenced by the image, including shared stubs. The host provides {registered} of {total} entries overall. Execution can stop on an unsupported operation. Use sk build --aot for the standard runtime.");
+            println!("The experimental mini runtime lacks {count} of the {used} ABI entries referenced by the image, including shared stubs. The host provides {registered} of {total} entries overall. Execution can stop on an unsupported operation. Use sk build --no-aot to run the app with JavaScriptCore.");
         }
         return Ok(());
     }
-    Err("This is a bare mini workload. Use sk build --mini to check an app image.".into())
+    Err("This is a bare mini workload. Use sk build --aot to package an app.".into())
 }
