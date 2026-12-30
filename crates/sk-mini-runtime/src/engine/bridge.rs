@@ -1,6 +1,6 @@
 #![allow(non_snake_case, unsafe_op_in_unsafe_fn)]
 use super::*;
-use redjs::{ffi, glue};
+use redjs::{ffi, glue, trim};
 use std::ffi::c_void;
 use std::rc::Rc;
 type G = *mut c_void;
@@ -19,11 +19,21 @@ mod props;
 mod proxy;
 mod rows;
 mod values;
-thread_local! { static ACTIVE:std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
+
+// redjs sees aligned, non-number cell bits. Shared native queues can drain
+// another live VM's work, so the high bits distinguish their handle spaces.
+const HANDLE_BITS: u32 = 28;
+const HANDLE_MASK: u64 = (1 << HANDLE_BITS) - 1;
+const CONTEXT_SLOTS: usize = 1 << (47 - HANDLE_BITS);
+const _: () = assert!((atoms::END - BASE) << 4 <= HANDLE_MASK);
+thread_local! {
+    static ACTIVE: std::cell::Cell<(G, *mut Vm)> =
+        const { std::cell::Cell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+}
+
 #[derive(Default)]
 pub(super) struct Bridge {
-    context: Box<*mut Vm>,
-    installed: bool,
+    context: G,
     script: Option<redjs::webapi::worker::ScriptKind>,
     worker_global: Option<u64>,
     termination: std::sync::Arc<termination::Signal>,
@@ -90,10 +100,22 @@ impl Cleanup {
     }
 }
 
-// SAFETY: g is the address of the owning thread's stable context slot. Only
-// synchronous callbacks borrow the VM, whose address is refreshed at each entry.
+fn current(g: G) -> bool {
+    !g.is_null() && ACTIVE.get().0 == g
+}
+
+fn handle_tag() -> u64 {
+    ((ACTIVE.get().0 as usize % CONTEXT_SLOTS) as u64) << HANDLE_BITS
+}
+
+// SAFETY: only synchronous callbacks on the owner thread borrow the VM.
+// Each entry refreshes its address before calling redjs.
 unsafe fn vm<'a>(g: G) -> &'a mut Vm {
-    let m = *g.cast::<*mut Vm>();
+    assert!(
+        current(g),
+        "Mini context is closed or belongs to another thread"
+    );
+    let m = ACTIVE.get().1;
     assert!(!(*m).gc.in_gc, "Native callback during GC");
     &mut *m
 }
@@ -104,7 +126,7 @@ fn enc(v: V) -> u64 {
         F => 6,
         T => 7,
         _ if numeric(v) => redjs::webapi::util::enc_f64(f64::from_bits(v)),
-        _ => ((v - BASE) + 1) << 4,
+        _ => handle_tag() | (((v - BASE) + 1) << 4),
     }
 }
 fn dec(bits: u64) -> V {
@@ -116,10 +138,13 @@ fn dec(bits: u64) -> V {
         _ => {
             if let Some(n) = redjs::webapi::util::dec_f64(bits) {
                 num(n)
-            } else if bits & 15 == 0 && bits <= (atoms::END - BASE) << 4 {
-                BASE + (bits >> 4) - 1
             } else {
-                U
+                let local = bits ^ handle_tag();
+                if local != 0 && local & 15 == 0 && local <= (atoms::END - BASE) << 4 {
+                    BASE + (local >> 4) - 1
+                } else {
+                    U
+                }
             }
         }
     }
@@ -141,14 +166,16 @@ unsafe fn result(m: &mut Vm, v: V, out: *mut u64) -> i32 {
 }
 impl Vm {
     pub(crate) fn red_ctx(&mut self) -> G {
-        *self.bridge.context = self as *mut _;
-        (&raw mut *self.bridge.context).cast()
+        let g = self.bridge.context;
+        ACTIVE.set((g, self));
+        g
     }
     pub(super) fn red_install(&mut self) -> Result<(), String> {
-        if ACTIVE.replace(true) {
+        if !ACTIVE.get().0.is_null() {
             return Err("Use a single mini VM per thread".into());
         }
-        self.bridge.installed = true;
+        self.bridge.context = self.bridge.weak.attach()?;
+        let g = self.red_ctx();
         self.bridge.installing = true;
         let proto = self.object(None);
         let getter = self.native("TypedArray.prototype.buffer.get");
@@ -172,8 +199,6 @@ impl Vm {
         self.bridge.script = script::STARTING.get();
         if self.bridge.script.is_some() {
             self.simulated = false;
-            let g = self.red_ctx();
-            self.bridge.weak.attach(g);
             // SAFETY: redjs installs the worker or worklet profile after context creation.
             unsafe { redjs::errors::install_rejection(g) };
             self.bridge.installing = false;
@@ -184,8 +209,6 @@ impl Vm {
             redjs::web::test_time(Some(0.));
         }
         redjs_webgpu::register();
-        let g = self.red_ctx();
-        self.bridge.weak.attach(g);
         // SAFETY: the VM owns g until release_native in Drop; all registries use the same key.
         let rc = unsafe {
             redjs::errors::install_rejection(g);
@@ -217,8 +240,7 @@ impl Vm {
         self.gc.pumping = false;
     }
     pub(super) fn red_pending(&self) -> bool {
-        let g = (&raw const *self.bridge.context).cast_mut().cast();
-        unsafe { redjs::web::mini_pending(g) }
+        unsafe { redjs::web::mini_pending(self.bridge.context) }
     }
     pub(super) fn red_call(&mut self, fun: V, this: V, args: &[V], ctor: V, proc: usize) -> V {
         if proc == 0 {
@@ -305,7 +327,7 @@ fn live(v: V, marked: &[bool]) -> bool {
 }
 impl Drop for Vm {
     fn drop(&mut self) {
-        if self.bridge.installed {
+        if !self.bridge.context.is_null() {
             self.bridge.termination.disarm();
             let g = self.red_ctx();
             self.finish_cleanup();
@@ -314,6 +336,9 @@ impl Drop for Vm {
             loop {
                 let mut pending = Finalizers::default();
                 self.bridge.classes.sweep(&[], &mut pending);
+                for instance in &pending.classes {
+                    self.heap[instance.index()] = None;
+                }
                 self.bridge.buffers.sweep(&[], &mut pending);
                 self.bridge.weak_refs.clear();
                 self.bridge.weak.clear(&mut pending.weak);
@@ -322,10 +347,15 @@ impl Drop for Vm {
                 }
                 pending.run();
             }
-            // SAFETY: the context and its atom table outlive all detached resources.
-            unsafe { redjs::context::release_native(g) }
+            // SAFETY: audio finalizers queue graph removal. Drain it with all event
+            // targets detached, while the context and its atom table are still valid.
+            unsafe {
+                trim::when::<{ trim::WEB_AUDIO.id }>(|| redjs::webapi::audio::pump(g));
+                redjs::context::release_native(g);
+            }
+            lifetime::detach_pins(g);
             redjs::web::test_time(None);
-            ACTIVE.set(false);
+            ACTIVE.set((std::ptr::null_mut(), std::ptr::null_mut()));
         }
     }
 }
@@ -379,6 +409,9 @@ unsafe extern "C" fn rjs_function_create(
     rjs_function_create_full(g, name, n, arity, call, std::ptr::null_mut(), out)
 }
 unsafe fn invoke(g: G, f: u64, this: u64, args: *const u64, n: u32, out: *mut u64, ctor: V) -> i32 {
+    if !current(g) {
+        return glue::BAD_ARG;
+    }
     let m = vm(g);
     let task = redjs::web::take_task_entry() && m.depth == 0;
     let xs = slice(args, n as usize)
@@ -422,6 +455,8 @@ mod tests {
     use super::*;
     use redjs::capi::JSClassDefinition;
     use std::ptr::null_mut;
+
+    mod outstanding;
 
     struct Probe {
         g: G,
@@ -500,6 +535,161 @@ mod tests {
         let code = [0, 0, 0x80, 0xd2, 0xc0, 3, 0x5f, 0xd6];
         // SAFETY: the test entry returns zero without accessing any arguments.
         unsafe { Vm::load(program, &code, None, |_| None) }.unwrap()
+    }
+
+    #[test]
+    fn late_releases_and_completions_cannot_reach_a_replacement_vm() {
+        let mut slot = None;
+        let mut previous = None;
+        for _ in 0..16 {
+            let m = slot.insert(empty_vm());
+            let g = m.red_ctx();
+            let promise = m.promise_new();
+            let handle = enc(promise);
+            // SAFETY: only the owner touches the VM. The delayed release carries
+            // opaque identities and never dereferences either address.
+            unsafe {
+                lifetime::JSValueProtect(g, handle as _);
+                let weak = lifetime::JSWeakCreate(g, handle as _);
+                if let Some((address, old, value)) = previous {
+                    assert_eq!(address, std::ptr::from_mut(m).addr());
+                    assert_eq!(value & HANDLE_MASK, handle & HANDLE_MASK);
+                    std::thread::spawn(move || lifetime::JSValueUnprotect(old as G, value as _))
+                        .join()
+                        .unwrap();
+                    promises::rjs_promise_settle(old as G, value, enc(T), false);
+                    assert_eq!(m.promise_state(promise), None);
+                    assert_ne!(old, g as usize);
+                }
+                m.collect(true);
+                assert_eq!(lifetime::JSWeakGetObject(weak) as u64, handle);
+                previous = Some((std::ptr::from_mut(m).addr(), g as usize, handle));
+                drop(slot.take());
+                assert!(lifetime::JSWeakGetObject(weak).is_null());
+                lifetime::JSWeakRelease(g, weak);
+            }
+        }
+    }
+
+    #[test]
+    fn a_foreign_release_cannot_cancel_the_local_promise_pin() {
+        let mut m = empty_vm();
+        let g = m.red_ctx();
+        let promise = m.promise_new();
+        let foreign = enc(promise);
+        // SAFETY: the two VM owners only exchange the opaque handle bits.
+        unsafe {
+            lifetime::JSValueProtect(g, foreign as _);
+            std::thread::spawn(move || {
+                let mut other = empty_vm();
+                let local = other.red_ctx();
+                let same_slot = other.promise_new();
+                assert_eq!(promise, same_slot);
+                let handle = enc(same_slot);
+                lifetime::JSValueProtect(local, handle as _);
+                lifetime::JSValueUnprotect(local, foreign as _);
+                promises::rjs_promise_settle(local, foreign, enc(T), false);
+                other.collect(true);
+                assert!(other.cell(same_slot).is_some());
+                assert_eq!(other.promise_state(same_slot), None);
+                lifetime::JSValueUnprotect(local, handle as _);
+                other.collect(true);
+                assert!(other.cell(same_slot).is_none());
+            })
+            .join()
+            .unwrap();
+            lifetime::JSValueUnprotect(g, foreign as _);
+            m.collect(true);
+            assert!(m.cell(promise).is_none());
+        }
+    }
+
+    #[test]
+    fn canceling_one_pin_keeps_the_other_until_its_worker_releases_it() {
+        let mut m = empty_vm();
+        let g = m.red_ctx();
+        let v = m.object(None);
+        let value = enc(v);
+        let key = g as usize;
+        // SAFETY: cancellation and completion each consume one pin. Only the
+        // owner uses the weak handle or enters the VM.
+        unsafe {
+            lifetime::JSValueProtect(g, value as _);
+            lifetime::JSValueProtect(g, value as _);
+            let weak = lifetime::JSWeakCreate(g, value as _);
+            lifetime::JSValueUnprotect(g, value as _);
+            m.collect(true);
+            assert_eq!(lifetime::JSWeakGetObject(weak) as u64, value);
+            std::thread::spawn(move || lifetime::JSValueUnprotect(key as G, value as _))
+                .join()
+                .unwrap();
+            m.collect(true);
+            assert!(lifetime::JSWeakGetObject(weak).is_null());
+            assert!((0..m.free.len()).any(|_| m.object(None) == v));
+            assert!(lifetime::JSWeakGetObject(weak).is_null());
+            lifetime::JSWeakRelease(g, weak);
+        }
+    }
+
+    #[test]
+    fn registrations_from_a_finalizer_cannot_follow_a_reused_slot() {
+        struct State {
+            g: G,
+            map: G,
+            weak: G,
+            collected: usize,
+        }
+
+        unsafe extern "C" fn on_collect(index: usize) {
+            // SAFETY: the test keeps the callback state alive through VM shutdown.
+            unsafe { (*(index as *mut State)).collected += 1 };
+        }
+
+        unsafe extern "C" fn on_finalize(object: G) {
+            // SAFETY: private data is still available during the detached callback.
+            unsafe {
+                let data = classes::JSObjectGetPrivate(object);
+                let state = &mut *data.cast::<State>();
+                lifetime::JSValueProtect(state.g, object);
+                state.weak = lifetime::JSWeakCreate(state.g, object);
+                lifetime::JSWeakObjectMapSet(state.g, state.map, data, object);
+                lifetime::rjs_on_collect(state.g, object as u64, data as usize, on_collect);
+            }
+        }
+        unsafe extern "C" fn on_destroy(_: G, _: G) {}
+
+        let mut state = State {
+            g: null_mut(),
+            map: null_mut(),
+            weak: null_mut(),
+            collected: 0,
+        };
+        let mut m = empty_vm();
+        let g = m.red_ctx();
+        state.g = g;
+        let data = (&raw mut state).cast();
+        let mut def = JSClassDefinition::empty();
+        def.finalize = Some(on_finalize);
+        // SAFETY: the class, map and callbacks all belong to this VM and borrow state.
+        unsafe {
+            state.map = lifetime::JSWeakObjectMapCreate(g, data, on_destroy);
+            let class = classes::JSClassCreate(&def);
+            let object = classes::JSObjectMake(g, class, data);
+            classes::JSClassRelease(class);
+            m.collect(true);
+            assert!(!state.weak.is_null());
+            let slot = dec(object as u64);
+            assert!((0..m.free.len()).any(|_| m.object(None) == slot));
+            m.scoped_roots(&[slot], |m| m.collect(true));
+            assert!(lifetime::JSWeakGetObject(state.weak).is_null());
+            assert!(lifetime::JSWeakObjectMapGet(g, state.map, data).is_null());
+            assert_eq!(state.collected, 1);
+            lifetime::JSWeakRelease(g, state.weak);
+            m.collect(true);
+            assert!(m.cell(slot).is_none());
+            drop(m);
+            assert_eq!(state.collected, 1);
+        }
     }
 
     #[test]

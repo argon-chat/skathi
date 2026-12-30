@@ -1,4 +1,4 @@
-use super::{dec, enc, vm, Cell, G, U};
+use super::{current, dec, enc, vm, Cell, G, U};
 use redjs::capi::{JSObjectRef, JSValueRef};
 use redjs::glue::{BAD_ARG, OK};
 use std::ptr::{null, null_mut};
@@ -38,7 +38,9 @@ pub unsafe extern "C" fn rjs_promise_pending(g: G) -> u64 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rjs_promise_settle(g: G, promise: u64, value: u64, rejected: bool) {
-    unsafe { vm(g) }.promise_settle(dec(promise), rejected, dec(value));
+    if current(g) {
+        unsafe { vm(g) }.promise_settle(dec(promise), rejected, dec(value));
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -88,6 +90,9 @@ pub unsafe extern "C" fn rjs_promise_info(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rjs_queue_microtask(g: G, f: u64) -> i32 {
+    if !current(g) {
+        return BAD_ARG;
+    }
     let m = unsafe { vm(g) };
     let callback = dec(f);
     if !m.callable(callback) {
