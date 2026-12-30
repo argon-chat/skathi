@@ -339,6 +339,11 @@ impl<'a> Instance<'a> {
         self.vm.after_host_wave();
     }
 
+    /// Snapshot runtime counters and GC pause statistics for inspection.
+    pub fn stats(&mut self) -> serde_json::Value {
+        self.vm.stats()
+    }
+
     pub fn collect(&mut self, full: bool) {
         self.vm.collect(full);
     }
