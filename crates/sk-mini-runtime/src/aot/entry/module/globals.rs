@@ -16,11 +16,8 @@ pub(super) fn missing(c: &mut Calls<'_>, key: u32) -> String {
     message
 }
 
-unsafe extern "sysv64" fn get<const TYPEOF: bool>(
-    p: InstancePtr,
-    key: u32,
-    _cache: usize,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get<const TYPEOF: bool>(p: InstancePtr, key: u32, _cache: usize) -> OperationResult {
     // SAFETY: the installed instance owns the identifier and globals throughout this lookup.
     let c = unsafe { calls(p) };
     let result = objects::get(c, c.globals.object.bits, key).and_then(|v| match v {
@@ -34,12 +31,8 @@ unsafe extern "sysv64" fn get<const TYPEOF: bool>(
     }
 }
 
-unsafe extern "sysv64" fn set<const STRICT: bool>(
-    p: InstancePtr,
-    key: u32,
-    _cache: usize,
-    value: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn set<const STRICT: bool>(p: InstancePtr, key: u32, _cache: usize, value: u64) -> u64 {
     // SAFETY: the calling frame keeps the assigned value live across a possible setter.
     let c = unsafe { calls(p) };
     let global = c.globals.object.bits;
@@ -55,7 +48,8 @@ unsafe extern "sysv64" fn set<const STRICT: bool>(
     0
 }
 
-unsafe extern "sysv64" fn delete(p: InstancePtr, key: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn delete(p: InstancePtr, key: u32) -> OperationResult {
     // SAFETY: this operation runs synchronously on the owning instance.
     let c = unsafe { calls(p) };
     let value = objects::delete(c, c.globals.object.bits, key, false)
@@ -99,12 +93,8 @@ fn declare(c: &mut Calls<'_>, key: u32, step: u32, function: bool) -> Result<(),
     }
 }
 
-unsafe extern "sysv64" fn declare_global(
-    p: InstancePtr,
-    key: u32,
-    step: u32,
-    function: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn declare_global(p: InstancePtr, key: u32, step: u32, function: u32) -> u64 {
     // SAFETY: the declaration key belongs to the active image.
     let c = unsafe { calls(p) };
     if let Err(e) = declare(c, key, step, function != 0) {

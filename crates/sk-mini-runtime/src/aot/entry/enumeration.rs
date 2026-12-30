@@ -385,7 +385,8 @@ pub(super) fn assign(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn keys(instance: InstancePtr, base: u64, kind: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn keys(instance: InstancePtr, base: u64, kind: u32) -> OperationResult {
     // SAFETY: the active image holds the receiver during this synchronous call.
     let c = unsafe { calls(instance) };
     let value = match kind {
@@ -402,10 +403,8 @@ unsafe extern "sysv64" fn keys(instance: InstancePtr, base: u64, kind: u32) -> O
     }
 }
 
-unsafe extern "sysv64" fn values<const PAIRS: bool>(
-    instance: InstancePtr,
-    base: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn values<const PAIRS: bool>(instance: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: all returned cells are allocated by the executing instance.
     let c = unsafe { calls(instance) };
     let value = list(c, base, if PAIRS { Form::Entries } else { Form::Values })
@@ -416,7 +415,8 @@ unsafe extern "sysv64" fn values<const PAIRS: bool>(
     }
 }
 
-unsafe extern "sysv64" fn copy(instance: InstancePtr, target: u64, source: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn copy(instance: InstancePtr, target: u64, source: u64) -> OperationResult {
     // SAFETY: both ordinary objects belong to the executing image.
     let c = unsafe { calls(instance) };
     if [target, source].iter().any(|key| {
@@ -483,7 +483,8 @@ fn copy_fields(
     Ok(target)
 }
 
-unsafe extern "sysv64" fn spread(
+#[skathi_macros::aot_fn]
+unsafe fn spread(
     instance: InstancePtr,
     target: u64,
     source: u64,
@@ -499,7 +500,8 @@ unsafe extern "sysv64" fn spread(
     0
 }
 
-unsafe extern "sysv64" fn copy_two(p: InstancePtr, first: u64, second: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn copy_two(p: InstancePtr, first: u64, second: u64) -> u64 {
     // SAFETY: both sources stay live for the duration of this speculative copy.
     let c = unsafe { calls(p) };
     if [first, second].iter().any(|&v| {
@@ -517,7 +519,8 @@ unsafe extern "sysv64" fn copy_two(p: InstancePtr, first: u64, second: u64) -> u
     result.unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn clone_object<const ASSIGN: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn clone_object<const ASSIGN: bool>(
     instance: InstancePtr,
     source: u64,
     run: u32,
@@ -539,7 +542,8 @@ unsafe extern "sysv64" fn clone_object<const ASSIGN: bool>(
     }
 }
 
-unsafe extern "sysv64" fn copy_and_define(
+#[skathi_macros::aot_fn]
+unsafe fn copy_and_define(
     instance: InstancePtr,
     source: u64,
     _first: u32,

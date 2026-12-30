@@ -35,6 +35,7 @@ import {
 import { buildApp, PROD_TS } from "../cli/build-app";
 import { ConfigError, loadAppConfig } from "../cli/config";
 import { HostError, type HostInfo, type ResolvedHost } from "../cli/host";
+import { currentPlatform } from "../cli/platform";
 import { quietProgress } from "../cli/term";
 import { RULES } from "./check-fixtures";
 
@@ -107,7 +108,13 @@ function app(config: Record<string, unknown>, main = "console.log('hi');\n"): st
 }
 
 const pin = loadPin();
-const aot = { ...pinnedCompilerInfo(pin), transform: TRANSFORM, preludeSha256: "p".repeat(64) };
+const preludes = ["globalThis.first = 1;", "globalThis.second = 2;"] as const;
+const aot = {
+  ...pinnedCompilerInfo(pin),
+  transform: TRANSFORM,
+  preludeScripts: preludes,
+  preludeSha256: createHash("sha256").update(preludes.join("\0")).digest("hex"),
+};
 function host(info: Partial<HostInfo>): ResolvedHost {
   return {
     exe: "C:/hosts/sk-host.exe",
@@ -116,11 +123,11 @@ function host(info: Partial<HostInfo>): ResolvedHost {
       mode: "prod",
       skathi: "0.0.0",
       crate: "0.1.0",
-      variant: "standard",
+      variant: "mini",
       devtools: true,
-      features: ["prod", "native-aot"],
+      features: ["native-aot", "no-jsc"],
       jscPin: pin.engine.revision,
-      payloadFormat: 1,
+      payloadFormat: 3,
       profile: "release",
       aot,
       ...info,
@@ -156,7 +163,17 @@ describe("flags and config", () => {
       ["windows", { platform: "win32", arch: "arm64" }],
       ["windows", { platform: "linux", arch: "x64" }],
     ] as const)
-      expect(aotPlatformProblem(target, here)).not.toBeNull();
+      expect(aotPlatformProblem(target, here)).toContain("--no-aot");
+  });
+
+  test("neither a variant override nor a payload can select another AOT engine", async () => {
+    const target = app({ aot: true });
+    const options = { target, host: "missing.exe", log: () => {} };
+    await expect(buildApp({ ...options, variant: "mini", aot: false })).rejects.toThrow("requires --aot");
+    if (aotPlatformProblem(currentPlatform())) return;
+    await expect(buildApp({ ...options, variant: "standard" })).rejects.toThrow("Mini AOT");
+    await expect(buildApp({ ...options, payloadOnly: true })).rejects.toThrow("--payload-only");
+    await expect(buildApp({ ...options, target: app({ aot: true, edition: "iot" }) })).rejects.toThrow("desktop");
   });
 
   test("an unsupported AOT build fails before a host is looked for", async () => {
@@ -171,29 +188,21 @@ describe("flags and config", () => {
 describe("the host decides what an image is compiled against", () => {
   test("kernel code requires a matching workload, architecture and graph version", () => {
     const avx2 = host({ kernelF32Format: 1, kernelF32Avx2: 1 }).info;
-    const neon = host({ kernelF32Format: 1, kernelF32Neon: 1 }).info;
     expect(kernel32Target("windows", avx2, "x64")).toBe("AVX2");
-    expect(kernel32Target("macos", neon, "arm64")).toBe("NEON");
-    const typed = host({ kernel32Format: 2, kernelF32Neon: 1 }).info;
-    expect(kernel32Target("macos", typed, "arm64")).toBe("NEON");
-    expect(kernel32Target("macos", { ...typed, kernel32Format: 3 }, "arm64")).toBe("NEON");
-    expect(kernel32Target("macos", { ...typed, kernel32Format: 4 }, "arm64")).toBe("NEON");
-    expect(kernel32Target("macos", { ...typed, kernel32Format: 5 }, "arm64")).toBe("NEON");
-    expect(kernel32Target("windows", { ...avx2, kernel32Format: 5 }, "x64")).toBe("AVX2");
-    expect(kernel32Target("macos", { ...typed, kernel32Format: 6 }, "arm64")).toBeUndefined();
     expect(kernelFormat(undefined)).toBeUndefined();
-    expect(kernelFormat({ ...neon, kernel32Format: 6 })).toBe(1);
-    expect(kernelFormat({ ...neon, kernel32Format: 5 })).toBe(5);
-    expect(kernelFormat({ ...neon, kernel32Format: 4 })).toBe(4);
-    expect(kernelFormat({ ...neon, kernel32Format: 2 })).toBe(2);
-    expect(kernelFormat({ ...neon, kernel32Format: 3 })).toBe(3);
+    for (const version of [2, 3, 4, 5] as const) {
+      const info = { ...avx2, kernel32Format: version };
+      expect(kernelFormat(info)).toBe(version);
+      expect(kernel32Target("windows", info, "x64")).toBe("AVX2");
+    }
+    expect(kernelFormat({ ...avx2, kernel32Format: 6 })).toBe(1);
     expect(kernel32Target("linux", avx2, "x64")).toBeUndefined();
     expect(kernel32Target("windows", avx2, "arm64")).toBeUndefined();
-    expect(kernel32Target("macos", neon, "x64")).toBeUndefined();
     expect(kernel32Target("macos", avx2, "arm64")).toBeUndefined();
-    expect(kernel32Target("macos", neon, undefined)).toBeUndefined();
-    expect(kernel32Target("macos", { ...neon, kernelF32Neon: 2 }, "arm64")).toBeUndefined();
-    expect(kernel32Target("macos", { ...neon, kernelF32Format: 2 }, "arm64")).toBeUndefined();
+    const neon = host({ kernel32Format: 5, kernelF32Neon: 1 }).info;
+    expect(kernel32Target("macos", neon, "arm64")).toBe("NEON");
+    expect(kernel32Target("macos", neon, "x64")).toBeUndefined();
+    expect(kernel32Target("windows", neon, "x64")).toBeUndefined();
   });
 
   test("kernel compilation skips empty input, enforces the request limit and reports workload failures", () => {
@@ -226,6 +235,8 @@ describe("the host decides what an image is compiled against", () => {
 
   test("a host without the AOT loader is refused, saying what to use instead", () => {
     expect(hostAot(host({}))).toEqual(aot);
+    expect(() => hostAot(host({ variant: "standard", features: ["prod", "native-aot"] }))).toThrow("Mini");
+    expect(() => hostAot(host({ features: ["native-aot"] }))).toThrow("Mini");
     expect(() => hostAot(host({ features: ["prod"], aot: null }))).toThrow(HostError);
     expect(() => hostAot(host({ features: ["prod"] }))).toThrow(HostError);
     expect(() => hostAot(host({ aot: { ...aot, transform: "opaque-host-v0" } }))).toThrow(HostError);
@@ -233,6 +244,8 @@ describe("the host decides what an image is compiled against", () => {
 
   test("a compiler must agree with the host on every field", () => {
     expect(compilerMismatch(pinnedCompilerInfo(pin), aot)).toBeNull();
+    const foreign = aot.target === "aarch64-macos" ? "x86_64-windows" : "aarch64-macos";
+    expect(() => hostAot(host({ aot: { ...aot, ...pinnedCompilerInfo(pin, foreign) } }))).toThrow("target");
     for (const name of ["target", "frontend", "engine", "tableId", "compileOptions"] as const)
       expect(compilerMismatch({ ...pinnedCompilerInfo(pin), [name]: "stale" }, aot)).not.toBeNull();
   });
@@ -241,7 +254,7 @@ describe("the host decides what an image is compiled against", () => {
     const preludeScripts = ["globalThis.first = 1;", "globalThis.second = 2;"] as const;
     const preludeSha256 = createHash("sha256").update(preludeScripts.join("\0")).digest("hex");
     expect(hostAot(host({ aot: { ...aot, preludeScripts, preludeSha256 } })).preludeScripts).toEqual(preludeScripts);
-    expect(() => hostAot(host({ aot: { ...aot, preludeScripts } }))).toThrow("preludeSha256");
+    expect(() => hostAot(host({ aot: { ...aot, preludeScripts, preludeSha256: "bad" } }))).toThrow("preludeSha256");
   });
 
   test("a named sk-aot wins and must exist; SK_AOT_COMPILER names one too", async () => {
@@ -270,13 +283,13 @@ describe("the host decides what an image is compiled against", () => {
       const kernels = Uint8Array.of(0xff, 0, 0x80, 3);
       const native = await buildNative({
         aot,
+        container: currentPlatform() === "macos" ? "app.image.dylib" : null,
         compilerPath: built,
         source: Buffer.from("globalThis.answer = 6 * 7;\n"),
         kernels,
         work: join(root, "dist", ".sk", "aot"),
         removed: [],
-        workload: "standard",
-        place: { place: "beside", file: "app.image.dll" },
+        workload: "mini",
         progress: quietProgress,
         log: () => {},
       });
@@ -503,6 +516,10 @@ describe("worker and worklet images", () => {
     expect(scriptContainerName("worker", "_vn/fs/0123abcd/primes.worker.js", "windows")).toBe(
       "primes.worker.image.dll",
     );
+    expect(scriptContainerName("worker", "_vn/fs/0123abcd/primes.worker.js", "macos")).toBe(
+      "primes.worker.image.dylib",
+    );
+    expect(scriptContainerName("worklet", key, "macos")).toBe("w.worklet.image.dylib");
     expect(manifest).toEqual({
       schema: "skathi.native-aot.scripts",
       version: 1,
@@ -524,7 +541,7 @@ describe("worker and worklet images", () => {
         },
       ],
     });
-    expect(() => scriptContainerName("worklet", "src/w.js", "windows")).toThrow();
+    expect(() => scriptContainerName("worklet", "src/w.js", "macos")).toThrow();
   });
 
   test("a feature the workload leaves out is placed in the script, not the app", () => {
@@ -539,7 +556,7 @@ describe("worker and worklet images", () => {
         { feature: "WebAssembly", id: 4, kind: "FoundByName", builtin: "WebAssembly", module: 0, position: at },
       ],
     };
-    const problem = removedFeatureProblem(native, source, ["WebAssembly"], "aot-nojit", undefined, {
+    const problem = removedFeatureProblem(native, source, ["WebAssembly"], "mini", undefined, {
       file: key,
       label: "the worker src/w.ts",
     });
@@ -598,6 +615,12 @@ describe("sk check gates an AOT build", () => {
     expect(message).toMatch(/SK\d{4}/);
   }, 60_000);
 
+  test("dynamic source compilation and WebAssembly cannot run in Mini", async () => {
+    const target = app({}, 'eval("1"); new Function("return 2"); WebAssembly.compile(new Uint8Array());');
+    const error = await aotCheck(target, undefined, quietProgress, false).catch((e: unknown) => String(e));
+    for (const code of ["SK2001", "SK2002", "SK2009"]) expect(error).toContain(`error[${code}]`);
+  }, 60000);
+
   test("a clean app passes, its warnings printed", async () => {
     const warned: string[] = [];
     const progress = { ...quietProgress, warn: (text: string) => warned.push(text) };
@@ -606,26 +629,18 @@ describe("sk check gates an AOT build", () => {
     expect(warned).toHaveLength(report.summary.warnings);
   }, 60_000);
 
-  test("unbundled workers and worklets warn in ordinary AOT and stop mini builds", async () => {
+  test("unbundled workers and worklets stop every AOT build", async () => {
     const main = 'new Worker("/worker.js");\nnew AudioContext().audioWorklet.addModule("/processor.js");\n';
     const root = app({}, main);
-    const report = await aotCheck(root, undefined, quietProgress, false);
-    const scripts = report.diagnostics.filter((d) => d.code === "SK2011");
-    expect(scripts.map((d) => d.severity)).toEqual(["warning", "warning"]);
-
-    const error = await aotCheck(root, undefined, quietProgress, false, undefined, undefined, true).catch(
-      (e: unknown) => e,
-    );
+    const error = await aotCheck(root, undefined, quietProgress, false).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ConfigError);
     const message = (error as Error).message;
     expect(message.match(/error\[SK2011\]/g)).toHaveLength(2);
-    expect(message).toContain("The mini host only runs bundled script images");
+    expect(message).toContain("Mini AOT requires a bundled script image");
     expect(message).toContain("2 errors, 0 warnings");
 
     const allowed = app({ check: { allow: { SK2011: ["src/**"] } } }, main);
-    await expect(aotCheck(allowed, undefined, quietProgress, false, undefined, undefined, true)).rejects.toThrow(
-      "2 errors, 0 warnings",
-    );
+    await expect(aotCheck(allowed, undefined, quietProgress, false)).rejects.toThrow("2 errors, 0 warnings");
   }, 60_000);
 });
 
@@ -659,7 +674,7 @@ describe("images for reduced workloads", () => {
   const dynamicCall = [use("Unnamed", "WebAssembly", at("o[k]")), use("FoundByName", "WebAssembly.Module", at("o[k]"))];
 
   test("what a dynamic call might reach does not refuse the image", () => {
-    expect(removedFeatureProblem(image(dynamicCall), source, ["WebAssembly"], "aot-nojit")).toBeNull();
+    expect(removedFeatureProblem(image(dynamicCall), source, ["WebAssembly"], "mini")).toBeNull();
   });
 
   test("a read of WebAssembly refuses it and names the place", () => {
@@ -667,26 +682,20 @@ describe("images for reduced workloads", () => {
       image([...dynamicCall, use("FoundByName", "WebAssembly", at("WebAssembly;"))]),
       source,
       ["WebAssembly"],
-      "aot-nojit",
+      "mini",
     );
     expect(problem).toContain("app.prod.js 1:" + (source.indexOf("WebAssembly;") + 1));
   });
 
   test("an sk-aot that records nothing refuses it", () => {
-    expect(removedFeatureProblem({ ...image([]), uses: null }, source, ["WebAssembly"], "aot-nojit")).not.toBeNull();
+    expect(removedFeatureProblem({ ...image([]), uses: null }, source, ["WebAssembly"], "mini")).not.toBeNull();
   });
 
   test("a use in the host's window prelude points at its own source", () => {
     const preludes = ["/* 中文 */", "'🦀Я'; WebAssembly.Module"] as const;
     const atWindow = nativeInput(source, preludes).sections[1]!.byteOffset + Buffer.byteLength("'🦀Я'; ");
     expect(
-      removedFeatureProblem(
-        image([use("Named", "WebAssembly", atWindow)]),
-        source,
-        ["WebAssembly"],
-        "aot-nojit",
-        preludes,
-      ),
+      removedFeatureProblem(image([use("Named", "WebAssembly", atWindow)]), source, ["WebAssembly"], "mini", preludes),
     ).toContain("at sk://window.js 1:8");
   });
 
@@ -699,7 +708,7 @@ describe("images for reduced workloads", () => {
       expect(removedFeatureProblem(native, source, removed, "strict-aot")).toContain(
         cause + " (code outside the image) at app.prod.js 1:",
       );
-      expect(removedFeatureProblem(native, source, ["WebAssembly"], "aot-nojit")).toBeNull();
+      expect(removedFeatureProblem(native, source, ["WebAssembly"], "mini")).toBeNull();
     }
   });
 

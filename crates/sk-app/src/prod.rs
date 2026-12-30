@@ -33,7 +33,7 @@ pub fn boot(rt: &JsRuntime) {
         loaded.payload.len() / 1024,
         loaded.asset_count()
     );
-    if !cfg!(any(feature = "no-jit", feature = "mini"))
+    if !cfg!(feature = "mini")
         && !meta.host_variant.is_empty()
         && wants_no_devtools(meta) == cfg!(sk_devtools)
     {
@@ -81,32 +81,13 @@ pub fn boot(rt: &JsRuntime) {
         failed(mismatch.clone());
         return;
     }
-    #[cfg(feature = "native-aot")]
-    if crate::native_aot::selected() {
-        let ran = crate::perf::boot_eval("app native image (+mount)", || {
-            crate::stdlib::set_app_native(true);
-            sk_crash::script_starts_after(crate::native_aot::source_line_offset().unwrap_or(0));
-            crate::native_aot::boot(rt)
-        });
-        if !matches!(ran, Ok(true)) {
-            crate::stdlib::set_app_native(false);
-        }
-        if let Err(e) = ran {
-            failed(format!("app.prod.js (native image): {e}"));
-        }
-        return;
-    }
     #[cfg(feature = "mini")]
     {
-        crate::stdlib::set_app_native(true);
         if let Err(e) = crate::perf::boot_eval("app mini image (+mount)", crate::mini::boot) {
-            crate::stdlib::set_app_native(false);
             failed(e);
         }
     }
-    #[cfg(feature = "no-interpreter")]
-    eprintln!("[prod] the host has no interpreter and no native app image was selected");
-    #[cfg(not(any(feature = "no-interpreter", feature = "mini")))]
+    #[cfg(not(feature = "mini"))]
     {
         let Some(script) = loaded.payload.script() else {
             eprintln!("[prod] the payload has no sk/app.js — nothing to run");
@@ -118,20 +99,12 @@ pub fn boot(rt: &JsRuntime) {
     }
 }
 
-#[cfg(not(any(feature = "no-interpreter", feature = "mini")))]
+#[cfg(not(feature = "mini"))]
 pub fn reboot(rt: &JsRuntime) {
     let Some(script) = payload::get().and_then(|l| l.payload.script()) else {
         eprintln!("[prod] reload: the payload has no sk/app.js — nothing to run");
         return;
     };
-    // A native entry is a module: it evaluates once per process, so a reload runs the source.
-    #[cfg(feature = "native-aot")]
-    if crate::native_aot::selected() {
-        eprintln!(
-            "[native-aot] reload: running app.prod.js; the native entry runs once per process"
-        );
-        crate::stdlib::set_app_native(false);
-    }
     if let Err(e) = crate::bytecode::eval(rt, script) {
         eprintln!("[prod] app.prod.js (reload): {}\n{}", e.header, e.stack);
     }
@@ -158,14 +131,14 @@ fn wants_no_devtools(meta: &payload::Meta) -> bool {
     if let Some(published) = meta.publish_devtools {
         return !published;
     }
-    meta.host_variant == "aot-nojit"
+    meta.host_variant == "mini-no-devtools"
         || meta
             .host_variant
             .split('+')
             .any(|part| part == "no-devtools")
 }
 
-#[cfg(all(sk_devtools, any(feature = "no-jit", feature = "mini")))]
+#[cfg(all(sk_devtools, feature = "mini"))]
 pub fn devtools_allowed() -> bool {
     payload::get().is_some_and(|l| l.meta.publish_devtools == Some(true))
 }
@@ -173,7 +146,7 @@ pub fn devtools_allowed() -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_payload_for_the_aot_nojit_workload_has_no_devtools() {
+    fn a_payload_can_disable_devtools() {
         let denied = |variant: &str, publish_devtools| {
             super::wants_no_devtools(&super::payload::Meta {
                 host_variant: variant.to_string(),
@@ -181,11 +154,11 @@ mod tests {
                 ..Default::default()
             })
         };
-        assert!(denied("aot-nojit", None));
+        assert!(denied("mini-no-devtools", None));
         assert!(denied("no-devtools+no-webgpu", None));
         assert!(!denied("standard", None));
-        assert!(denied("aot-nojit-devtools", Some(false)));
-        assert!(!denied("aot-nojit-devtools", Some(true)));
+        assert!(denied("mini", Some(false)));
+        assert!(!denied("mini", Some(true)));
     }
 }
 

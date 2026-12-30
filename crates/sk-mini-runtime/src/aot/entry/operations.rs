@@ -15,23 +15,22 @@ pub(super) unsafe fn calls<'a>(instance: *const *const RuntimeTable) -> &'a mut 
     unsafe { &mut *(*(*instance)).context.cast() }
 }
 
-unsafe extern "sysv64" fn barrier(instance: *const *const RuntimeTable, cell: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn barrier(instance: *const *const RuntimeTable, cell: u64) {
     // SAFETY: a synchronous write barrier cannot re-enter the image.
     unsafe { calls(instance) }.vm.native_store(cell);
 }
 
-unsafe extern "sysv64" fn remember_element(
-    instance: *const *const RuntimeTable,
-    array: u64,
-    value: u64,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn remember_element(instance: *const *const RuntimeTable, array: u64, value: u64) {
     if redjs::webapi::util::is_cell(value) {
         // SAFETY: same instance and owner as the generic write barrier.
         unsafe { barrier(instance, array) };
     }
 }
 
-unsafe extern "sysv64" fn remember_objects(instance: *const *const RuntimeTable, a: u64, b: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn remember_objects(instance: *const *const RuntimeTable, a: u64, b: u64) {
     // SAFETY: each owner is passed to the same synchronous barrier.
     unsafe {
         barrier(instance, a);
@@ -39,7 +38,8 @@ unsafe extern "sysv64" fn remember_objects(instance: *const *const RuntimeTable,
     }
 }
 
-unsafe extern "sysv64" fn new_closure(
+#[skathi_macros::aot_fn]
+unsafe fn new_closure(
     instance: *const *const RuntimeTable,
     request: u64,
     a: u64,
@@ -62,13 +62,15 @@ unsafe extern "sysv64" fn new_closure(
     }
 }
 
-unsafe extern "sysv64" fn move_closure(instance: *const *const RuntimeTable, address: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn move_closure(instance: *const *const RuntimeTable, address: u64) -> u64 {
     // SAFETY: the requesting stub keeps the source closure and its captures live.
     let c = unsafe { calls(instance) };
     unsafe { Closure::promote(c.vm, &c.image, address, 0) }.unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn fill_site_cache(
+#[skathi_macros::aot_fn]
+unsafe fn fill_site_cache(
     instance: *const *const RuntimeTable,
     base: u64,
     key: u32,
@@ -84,7 +86,8 @@ unsafe extern "sysv64" fn fill_site_cache(
     }
 }
 
-unsafe extern "sysv64" fn fill_site_answers(
+#[skathi_macros::aot_fn]
+unsafe fn fill_site_answers(
     instance: *const *const RuntimeTable,
     base: u64,
     key: u32,
@@ -102,19 +105,11 @@ unsafe extern "sysv64" fn fill_site_answers(
 
 // A grouped read is speculative. Without equivalent watchpoints the image
 // must use its uncached path after the claim.
-extern "sysv64" fn claim_read_group(
-    _: *const *const RuntimeTable,
-    _base: u64,
-    _group: *mut u64,
-    _reads: u32,
-) {
-}
+#[skathi_macros::aot_fn]
+fn claim_read_group(_: *const *const RuntimeTable, _base: u64, _group: *mut u64, _reads: u32) {}
 
-unsafe extern "sysv64" fn invalid_result(
-    instance: *const *const RuntimeTable,
-    value: u64,
-    written: u32,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn invalid_result(instance: *const *const RuntimeTable, value: u64, written: u32) {
     // SAFETY: this operation reports a failed result check on the current frame.
     let c = unsafe { calls(instance) };
     let builtin = written >> 9 & 0x3f_ffff;
@@ -133,7 +128,8 @@ unsafe extern "sysv64" fn invalid_result(
     ));
 }
 
-unsafe extern "sysv64" fn prepare<const PROXY: bool>(p: *const *const RuntimeTable) {
+#[skathi_macros::aot_fn]
+unsafe fn prepare<const PROXY: bool>(p: *const *const RuntimeTable) {
     // SAFETY: the stub requests an allocator for the running image.
     unsafe { calls(p) }.layout.prepare_inline_allocation(PROXY);
 }

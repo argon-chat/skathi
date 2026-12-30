@@ -7,6 +7,7 @@ use crate::{
     boot_mode, crash_window, dialogs, embed, haptics, perf, popout, power, reload, stdlib, window,
 };
 
+#[cfg(not(feature = "mini"))]
 use crate::{PRELUDE_JS, WINDOW_PRELUDE_JS};
 
 pub(crate) fn install(
@@ -132,12 +133,8 @@ pub(crate) fn boot(cx: &mut App) {
     // Host fns called at top level land in Phase::App.
     with_published_app(cx, || {
         JsRuntime::with(|rt| {
-            #[cfg(all(feature = "native-aot", not(feature = "no-interpreter")))]
-            let image_preludes = crate::native_aot::includes_preludes();
-            #[cfg(not(feature = "native-aot"))]
-            let image_preludes = cfg!(feature = "mini");
-            #[cfg(not(feature = "no-interpreter"))]
-            if !image_preludes {
+            #[cfg(not(feature = "mini"))]
+            {
                 for (script, url) in [
                     (PRELUDE_JS, "sk://prelude.js"),
                     (WINDOW_PRELUDE_JS, "sk://window.js"),

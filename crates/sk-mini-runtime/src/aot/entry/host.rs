@@ -537,19 +537,15 @@ impl Calls<'_> {
     }
 }
 
-pub(super) unsafe extern "sysv64" fn non_constructor(
-    table: *const RuntimeTable,
-    _frame: *mut c_void,
-) -> u64 {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn non_constructor(table: *const RuntimeTable, _frame: *mut c_void) -> u64 {
     // SAFETY: the callee's scope is the current table throughout a native call.
     let c = unsafe { &mut *(*table).context.cast::<Calls<'_>>() };
     super::errors::host_exception(c, "This host function is not a constructor.")
 }
 
-pub(super) unsafe extern "sysv64" fn fill_value(
-    p: *const *const RuntimeTable,
-    raw: u32,
-) -> super::OperationResult {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn fill_value(p: *const *const RuntimeTable, raw: u32) -> super::OperationResult {
     // SAFETY: the builtin table is pinned by the active realm.
     let c = unsafe { super::operations::calls(p) };
     let value = c.builtin_value(raw).unwrap_or_else(|e| c.fail(e));
@@ -559,7 +555,8 @@ pub(super) unsafe extern "sysv64" fn fill_value(
     }
 }
 
-pub(super) unsafe extern "sysv64" fn custom_getter(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn custom_getter(
     p: *const *const RuntimeTable,
     receiver: u64,
     _overload: u32,
@@ -577,12 +574,26 @@ pub(super) unsafe extern "sysv64" fn custom_getter(
 }
 
 // The mini host has one virtual call target. The callee and realm come from the frame.
+#[cfg(target_arch = "x86_64")]
 pub(super) static CALL_LINK: unsafe extern "sysv64" fn() = dispatch::<false, true>;
+#[cfg(target_arch = "aarch64")]
+pub(super) static CALL_LINK: unsafe extern "C" fn() = dispatch::<false, true>;
 
-// CallEngineCallee has already spilled the arguments and pushed the return PC.
-// The frame begins one word below the PC, where dispatch saves the runtime table.
+// CallEngineCallee has already spilled the arguments. Dispatch fills in the
+// two-word frame record above the code block.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-pub(super) unsafe extern "sysv64" fn virtual_call() {
+pub(super) unsafe fn virtual_call() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!(
+        "ldr x0, [x26]",
+        "sub x1, sp, #16",
+        "ldr x16, [x0, #{link}]",
+        "ldr x16, [x16]",
+        "br x16",
+        link = const crate::aot::abi::op::CALL_LINK_INFO_FOR_CALL * size_of::<usize>(),
+    );
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!(
         "mov rdi, [r13]",
         "lea rsi, [rsp - 8]",
@@ -592,9 +603,43 @@ pub(super) unsafe extern "sysv64" fn virtual_call() {
     )
 }
 
-// Native host calls receive the table in rdi, even when the host frame has repurposed r13.
+// Native host calls receive the table as their first argument, even when the
+// host frame has repurposed the instance register.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
+unsafe fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!(
+        "stp x0, x30, [sp, #-16]!",
+        "bl {callback}",
+        "ldp x16, x30, [sp], #16",
+        "ldr x17, [x16, #{context}]",
+        "ldr x17, [x17, #{failed}]",
+        "cbnz x17, 2f",
+        ".if {engine}",
+        "cbnz x0, 3f",
+        "mov sp, x29",
+        "ldp x29, x30, [sp], #16",
+        "add sp, sp, #64",
+        "ldr x17, [x16, #{handler}]",
+        "br x17",
+        "3:",
+        ".endif",
+        "ret",
+        "2:",
+        "ldr x17, [x16, #{saved}]",
+        "mov sp, x17",
+        "ldr x17, [sp]",
+        "mov x0, #0",
+        "br x17",
+        context = const std::mem::offset_of!(RuntimeTable, context),
+        saved = const std::mem::offset_of!(RuntimeTable, return_stack),
+        failed = const std::mem::offset_of!(Calls, failed),
+        callback = sym callback::<CONSTRUCT>,
+        handler = const crate::aot::abi::op::HANDLE_EXCEPTION * 8,
+        engine = const ENGINE as usize,
+    );
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!(
         "push rdi",
         "call {callback}",
@@ -632,10 +677,8 @@ unsafe extern "sysv64" fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() 
     );
 }
 
-unsafe extern "sysv64" fn callback<const CONSTRUCT: bool>(
-    table: *const RuntimeTable,
-    frame: *mut c_void,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn callback<const CONSTRUCT: bool>(table: *const RuntimeTable, frame: *mut c_void) -> u64 {
     // SAFETY: JSFunction's scope is the stable table. The image provides the six
     // fixed CallFrame words followed by the declared number of arguments.
     let (calls, callee, receiver, args) = unsafe {

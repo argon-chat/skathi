@@ -202,7 +202,8 @@ unsafe fn run(p: InstancePtr, record: *mut Record, cursor: usize, op: Op) -> Ope
 
 macro_rules! operation {
     ($name:ident, $op:expr $(, $arg:ident:$ty:ty)*) => {
-        unsafe extern "sysv64" fn $name(p:InstancePtr,record:*mut Record,cursor:usize,$($arg:$ty),*) -> OperationResult {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(p:InstancePtr,record:*mut Record,cursor:usize,$($arg:$ty),*) -> OperationResult {
             // SAFETY: the synchronous builder operation owns the live frame record.
             unsafe{run(p,record,cursor,$op)}
         }
@@ -215,18 +216,15 @@ operation!(range,Op::Range(value,start,end),value:u64,start:i32,end:i32);
 operation!(snapshot, Op::String(false));
 operation!(finish,Op::String(true),_key:u32);
 
-unsafe extern "sysv64" fn discard(p: InstancePtr, record: *mut Record) {
+#[skathi_macros::aot_fn]
+unsafe fn discard(p: InstancePtr, record: *mut Record) {
     // SAFETY: the frame is live. Discard only drops its owned prefix.
     let c = unsafe { calls(p) };
     c.layout.builders.remove(&(c.depth, record.addr()));
 }
 
-unsafe extern "sysv64" fn wide(
-    p: InstancePtr,
-    record: *mut Record,
-    cursor: usize,
-    string: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn wide(p: InstancePtr, record: *mut Record, cursor: usize, string: u64) -> u64 {
     // SAFETY: this leaf only tries to copy an existing string into the live record.
     unsafe { run(p, record, cursor, Op::Wide(string)) }.value
 }

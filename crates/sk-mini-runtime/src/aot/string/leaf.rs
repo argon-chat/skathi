@@ -11,7 +11,8 @@ unsafe fn units<'a, T>(characters: *const T, length: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(characters, length as usize) }
 }
 
-unsafe extern "sysv64" fn find_character<T: Copy + Into<u32>>(
+#[skathi_macros::aot_fn]
+unsafe fn find_character<T: Copy + Into<u32>>(
     characters: *const T,
     length: u32,
     character: u32,
@@ -26,7 +27,8 @@ unsafe extern "sysv64" fn find_character<T: Copy + Into<u32>>(
         .map_or(NOT_FOUND, |i| start + i)
 }
 
-unsafe extern "sysv64" fn reverse_character<T: Copy + Into<u32>>(
+#[skathi_macros::aot_fn]
+unsafe fn reverse_character<T: Copy + Into<u32>>(
     characters: *const T,
     length: u32,
     character: u32,
@@ -114,7 +116,8 @@ fn search<T: Eq>(subject: &[T], needle: &[T], position: u32, reverse: bool) -> u
     )
 }
 
-unsafe extern "sysv64" fn find<T: Eq, const REVERSE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn find<T: Eq, const REVERSE: bool>(
     characters: *const T,
     length: u32,
     other: *const T,
@@ -132,7 +135,8 @@ unsafe extern "sysv64" fn find<T: Eq, const REVERSE: bool>(
     }
 }
 
-unsafe extern "sysv64" fn separators<T: Copy + Into<u32>>(
+#[skathi_macros::aot_fn]
+unsafe fn separators<T: Copy + Into<u32>>(
     characters: *const T,
     length: u32,
     separator: u32,
@@ -164,13 +168,15 @@ unsafe extern "sysv64" fn separators<T: Copy + Into<u32>>(
     pieces
 }
 
-unsafe extern "sysv64" fn utf8_length8(characters: *const u8, length: u32) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn utf8_length8(characters: *const u8, length: u32) -> usize {
     // SAFETY: the image supplies length Latin-1 bytes.
     let bytes = unsafe { units(characters, length) };
     bytes.len() + bytes.iter().filter(|&&b| !b.is_ascii()).count()
 }
 
-unsafe extern "sysv64" fn utf8_length16(characters: *const u16, length: u32) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn utf8_length16(characters: *const u16, length: u32) -> usize {
     // SAFETY: the image supplies length UTF-16 units, including possible lone surrogates.
     let text = unsafe { units(characters, length) };
     char::decode_utf16(text.iter().copied())
@@ -178,7 +184,8 @@ unsafe extern "sysv64" fn utf8_length16(characters: *const u16, length: u32) -> 
         .sum()
 }
 
-unsafe extern "sysv64" fn compare_cells(a: &JSString, b: &JSString) -> i64 {
+#[skathi_macros::aot_fn]
+unsafe fn compare_cells(a: &JSString, b: &JSString) -> i64 {
     // SAFETY: all mini string cells own resolved StringImpls.
     unsafe { compare(&a.value, &b.value) }
 }

@@ -58,7 +58,7 @@ try
     string target = Path.GetFullPath(Path.Combine(ScriptDirectory(), "..", "..", "..", "target"));
     string apps = Path.Combine(target, "comparison", "apps");
     var result = new JsonObject();
-    foreach (string name in new[] { "jit", "full", "aot", "trimmed", "tauri" })
+    foreach (string name in new[] { "jit", "full", "aot", "tauri" })
         result[name] = Folder(Path.Combine(apps, name), zip: true);
     result["electron"] = Folder(Path.Combine(apps, "compare-electron-win32-x64"), zip: true);
     result["nsis_bytes"] = new FileInfo(Path.Combine(target, "compare-tauri", "x86_64-pc-windows-msvc",

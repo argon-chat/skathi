@@ -51,7 +51,8 @@ pub(super) fn refresh_mirrors(c: &mut Calls<'_>) -> Result<(), String> {
     Ok(())
 }
 
-unsafe extern "sysv64" fn refresh(variable: usize, instance: Ptr) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn refresh(variable: usize, instance: Ptr) -> u64 {
     // SAFETY: the variable belongs to the active image's statics.
     let c = unsafe { calls(instance) };
     if let Err(e) = refresh_mirrors(c) {
@@ -66,7 +67,8 @@ unsafe extern "sysv64" fn refresh(variable: usize, instance: Ptr) -> u64 {
         .unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn check(instance: Ptr, address: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn check(instance: Ptr, address: u64) -> u64 {
     // SAFETY: the image owns the instance and its view until this operation returns.
     let c = unsafe { calls(instance) };
     if view(c, address)
@@ -78,19 +80,16 @@ unsafe extern "sysv64" fn check(instance: Ptr, address: u64) -> u64 {
     0
 }
 
-unsafe extern "sysv64" fn move_bytes(dst: *mut u8, src: *const u8, n: usize) {
+#[skathi_macros::aot_fn]
+unsafe fn move_bytes(dst: *mut u8, src: *const u8, n: usize) {
     if n > 0 {
         // SAFETY: trusted code has checked both spans. The two ranges can overlap.
         unsafe { std::ptr::copy(src, dst, n) }
     }
 }
 
-unsafe extern "sysv64" fn fast<const ID: u32>(
-    instance: Ptr,
-    target: u64,
-    a: u64,
-    b: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn fast<const ID: u32>(instance: Ptr, target: u64, a: u64, b: u64) -> OperationResult {
     // SAFETY: all arguments belong to the currently executing image.
     let c = unsafe { calls(instance) };
     let allowed = |x| x == UNDEF || dec_f64(x).is_some_and(|v| v == v as i32 as f64);
@@ -126,7 +125,8 @@ fn encoding(c: &Calls<'_>, value: u64, len: bool) -> Option<Encoding> {
     }
 }
 
-unsafe extern "sysv64" fn byte_length(instance: Ptr, value: u64, name: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn byte_length(instance: Ptr, value: u64, name: u64) -> OperationResult {
     // SAFETY: the native string remains live through this call.
     let c = unsafe { calls(instance) };
     let n = match (c.vm.native_cell(value), encoding(c, name, true)) {
@@ -137,13 +137,8 @@ unsafe extern "sysv64" fn byte_length(instance: Ptr, value: u64, name: u64) -> O
     result(c, Ok(redjs::webapi::util::enc_f64(n as f64)))
 }
 
-unsafe extern "sysv64" fn text(
-    instance: Ptr,
-    receiver: u64,
-    name: u64,
-    start: u64,
-    end: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn text(instance: Ptr, receiver: u64, name: u64, start: u64, end: u64) -> OperationResult {
     // SAFETY: the exposed view stays pinned while the bytes are decoded.
     let c = unsafe { calls(instance) };
     let value = (|| {

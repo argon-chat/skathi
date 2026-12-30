@@ -94,14 +94,17 @@ pub struct AppPayload(PayloadCell);
 
 impl AppPayload {
     fn parse(bytes: PayloadBytes) -> Result<Self, String> {
-        PayloadCell::try_new(bytes, |bytes| Payload::parse(bytes.as_bytes()))
-            .map(Self)
-            .map_err(|e| format!("the app payload is unreadable — {e}"))
-    }
-
-    #[cfg(all(test, feature = "native-aot"))]
-    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        Self::parse(PayloadBytes::Owned(bytes))
+        let payload = PayloadCell::try_new(bytes, |bytes| Payload::parse(bytes.as_bytes()))
+            .map_err(|e| format!("the app payload is unreadable — {e}"))?;
+        let contents = payload.borrow_dependent();
+        if !cfg!(feature = "mini")
+            && (contents.native_manifest().is_some()
+                || contents.native_image().is_some()
+                || contents.scripts_native_manifest().is_some())
+        {
+            return Err("This host cannot run AOT images. Use the Mini executable built by sk build --aot, or rebuild the payload with --no-aot.".into());
+        }
+        Ok(Self(payload))
     }
 
     fn meta(&self) -> Option<&str> {
@@ -116,17 +119,18 @@ impl AppPayload {
     pub fn asset_count(&self) -> usize {
         self.0.borrow_dependent().asset_count()
     }
+    #[cfg(not(feature = "mini"))]
     pub fn script(&self) -> Option<&str> {
         self.0.borrow_dependent().script()
     }
     pub fn window_json(&self) -> Option<&str> {
         self.0.borrow_dependent().window_json()
     }
-    #[cfg(feature = "native-aot")]
+    #[cfg(feature = "mini")]
     pub fn native_manifest(&self) -> Option<&str> {
         self.0.borrow_dependent().native_manifest()
     }
-    #[cfg(any(feature = "native-aot", feature = "mini"))]
+    #[cfg(feature = "mini")]
     pub fn scripts_native_manifest(&self) -> Option<&str> {
         self.0.borrow_dependent().scripts_native_manifest()
     }
@@ -156,11 +160,18 @@ pub struct Loaded {
     pub packs: Vec<Pack>,
     pub meta: Meta,
     pub source: Source,
-    /// The folder of the files `sk build` writes beside the payload: packs, ICU, the native image.
-    pub dir: Option<std::path::PathBuf>,
 }
 
 impl Loaded {
+    #[cfg(feature = "mini")]
+    pub fn image_directory(&self) -> Option<std::path::PathBuf> {
+        match &self.source {
+            Source::Bundled(path) => Some(path.parent()?.parent()?.join("Frameworks")),
+            Source::Embedded => payload_dir(None),
+            _ => None,
+        }
+    }
+
     pub fn asset_count(&self) -> usize {
         self.payload.asset_count()
             + self
@@ -313,7 +324,6 @@ pub(crate) fn set_external(
             packs,
             meta,
             source: Source::Embedder(label),
-            dir: payload_dir(dir),
         }))
         .map_err(|_| "a payload was already resolved in this process".to_string())
 }
@@ -379,7 +389,6 @@ fn load() -> Option<Loaded> {
         packs,
         meta,
         source,
-        dir: payload_dir(dir.as_deref()),
     })
 }
 
@@ -507,8 +516,7 @@ fn embedded() -> Option<&'static [u8]> {
     None
 }
 
-/// signature; a resource of the bundle is covered by it, so like the stamped
-/// resource on Windows it wins over `SK_PAYLOAD`.
+/// The signed bundle's resources take precedence over `SK_PAYLOAD`.
 #[cfg(target_os = "macos")]
 fn bundled() -> Option<std::path::PathBuf> {
     static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
@@ -658,7 +666,7 @@ pub fn slot_name() -> String {
 }
 
 /// After devtools, the same list and order as `ENGINE_FEATURES` in packages/cli/cli/config.ts:
-/// `sk build` stamps only hosts that carry all of them.
+/// standard JavaScriptCore workloads must carry all of them.
 pub const OPTIONAL: [(&str, bool); 6] = [
     ("devtools", cfg!(sk_devtools)),
     ("audio", cfg!(feature = "audio")),
@@ -668,54 +676,12 @@ pub const OPTIONAL: [(&str, bool); 6] = [
     ("webgpu", cfg!(feature = "webgpu")),
 ];
 
-/// Every part a host can be built without, as `--sk-host-info` and `runtime.features` of
-/// `skathi:runtime` name the ones it has.
-pub const FEATURES: &[(&str, bool)] = &[
-    ("audio", cfg!(feature = "audio")),
-    ("spatial-audio", cfg!(feature = "spatial-audio")),
-    ("storages", cfg!(feature = "storages")),
-    ("clipboard", cfg!(feature = "clipboard")),
-    ("indexeddb", cfg!(feature = "indexeddb")),
-    ("webgpu", cfg!(feature = "webgpu")),
-    ("lottie", cfg!(feature = "lottie")),
-    ("video", cfg!(feature = "video")),
-    ("hotkeys", cfg!(feature = "hotkeys")),
-    ("gamepad", cfg!(feature = "gamepad")),
-    ("webview", cfg!(feature = "webview")),
-    ("battery", cfg!(feature = "battery")),
-    ("ffi", cfg!(feature = "ffi")),
-    ("fs", cfg!(feature = "fs")),
-    ("sqlite", cfg!(feature = "sqlite")),
-    ("process", cfg!(feature = "process")),
-    ("serial", cfg!(feature = "serial")),
-    ("hid", cfg!(feature = "hid")),
-    ("usb", cfg!(feature = "usb")),
-    ("sockets", cfg!(feature = "sockets")),
-    ("tray", cfg!(feature = "tray")),
-    ("notifications", cfg!(feature = "notifications")),
-    ("dialogs", cfg!(feature = "dialogs")),
-    ("share", cfg!(feature = "share")),
-    ("webauthn", cfg!(feature = "webauthn")),
-    ("media-session", cfg!(feature = "media-session")),
-    ("capture", cfg!(feature = "capture")),
-    ("network", cfg!(feature = "network")),
-    ("badge", cfg!(feature = "badge")),
-    ("power", cfg!(feature = "power")),
-    ("xdg-portal", cfg!(feature = "xdg-portal")),
-    ("keyring", cfg!(feature = "keyring")),
-];
+pub use crate::host_info::FEATURES;
 
-/// This host's variant: `aot-nojit` or `aot-nojit-devtools` without the JIT, `standard` when nothing optional was left out,
-/// else what was, as `no-<part>` joined by `+` in [`OPTIONAL`]'s order. `sk build` keys its host
-/// cache by it, and asks for one by it. Another edition has its own parts: only devtools counts.
+/// The workload cache key. Other desktop variants name the omitted parts in `OPTIONAL` order.
 pub fn host_variant() -> String {
-    if cfg!(feature = "no-jit") {
-        return if cfg!(sk_devtools) {
-            "aot-nojit-devtools"
-        } else {
-            "aot-nojit"
-        }
-        .to_string();
+    if cfg!(feature = "mini") {
+        return crate::host_info::MINI_VARIANT.to_string();
     }
     let desktop = crate::embed::edition() == "desktop";
     let off: Vec<String> = OPTIONAL
@@ -734,101 +700,13 @@ pub fn host_variant() -> String {
 /// check. Printed only by an exe with NO payload stamped into it — a packaged
 /// app passes its argv to the app untouched.
 pub fn host_info_json() -> String {
-    use crate::json::Json;
-    let mut features: Vec<Json> = Vec::new();
-    for (on, name) in [
-        (cfg!(feature = "prod"), "prod"),
-        (cfg!(feature = "native-aot"), "native-aot"),
-        (cfg!(feature = "no-jit"), "no-jit"),
-        (cfg!(feature = "no-wasm"), "no-wasm"),
-        (cfg!(feature = "no-interpreter"), "no-interpreter"),
-        (cfg!(feature = "no-devtools"), "no-devtools"),
-        (cfg!(sk_debugger), "debugger"),
-    ]
-    .into_iter()
-    .chain(FEATURES.iter().map(|&(name, on)| (on, name)))
-    {
-        if on {
-            features.push(Json::s(name));
-        }
-    }
-    let std_modules = crate::stdlib::carried()
-        .chain(crate::embed::std_modules().iter().map(String::as_str))
-        .map(Json::s)
-        .collect();
-    // This metadata travels with the workload. Its builder's CPU may differ from the user's.
-    let guaranteed = sk_intrinsics::Isa::ALL
-        .into_iter()
-        .filter(|isa| isa.is_guaranteed())
-        .map(|isa| Json::s(isa.name()))
-        .collect();
-    #[cfg(feature = "native-aot")]
-    let aot = crate::native_aot::host_identity();
-    #[cfg(not(feature = "native-aot"))]
-    let aot = Json::Null;
-    Json::obj(vec![
-        (
-            "mode",
-            Json::s(if cfg!(feature = "prod") {
-                "prod"
-            } else {
-                "dev"
-            }),
-        ),
-        ("aot", aot),
-        ("skathi", Json::s(env!("SK_PKG_VERSION"))),
-        ("protocol", Json::s(env!("SK_RUNTIME_PROTOCOL"))),
-        ("crate", Json::s(env!("CARGO_PKG_VERSION"))),
-        ("variant", Json::s(host_variant())),
-        ("edition", Json::s(crate::embed::edition())),
-        ("devtools", Json::Bool(cfg!(sk_devtools))),
-        ("features", Json::arr(features)),
-        ("stdModules", Json::arr(std_modules)),
-        ("kernelF32Format", Json::n(1.0)),
-        ("kernel32Format", Json::n(5.0)),
-        #[cfg(all(sk_aot_kernels, windows))]
-        ("kernelF32Avx2", Json::n(1.0)),
-        #[cfg(all(sk_aot_kernels, target_os = "macos"))]
-        ("kernelF32Neon", Json::n(1.0)),
-        (
-            "cpu",
-            Json::obj(vec![
-                ("arch", Json::s(crate::stdlib::ARCH)),
-                ("guaranteed", Json::arr(guaranteed)),
-            ]),
-        ),
-        ("trim", crate::trimmed::host_info()),
-        ("jscPin", Json::s(env!("SK_JSC_PIN"))),
-        (
-            "payloadFormat",
-            Json::n(f64::from(sk_payload::bank::FORMAT)),
-        ),
-        // `root`: `sk build` ships the rest as [`ICU_PACK`], cut from `<package>.dat`.
-        (
-            "icu",
-            Json::obj(vec![
-                ("linked", Json::s(redjs::icu::LINKED.as_str())),
-                ("package", redjs::icu::package().map_or(Json::Null, Json::s)),
-            ]),
-        ),
-        // What a dev host takes from `sk dev` in place, besides JS modules (`dev::poll_frame`).
-        (
-            "devReload",
-            Json::arr(if cfg!(feature = "prod") {
-                Vec::new()
-            } else {
-                vec![Json::s("effects")]
-            }),
-        ),
-        (
-            "profile",
-            Json::s(if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            }),
-        ),
-    ])
+    crate::host_info::metadata(
+        &host_variant(),
+        crate::embed::edition(),
+        crate::stdlib::ARCH,
+        crate::embed::std_modules(),
+        crate::trimmed::host_info(),
+    )
     .to_json()
 }
 
@@ -850,6 +728,27 @@ mod tests {
             "/Applications/Argon.app/sk-app",
         ] {
             assert_eq!(super::bundle_payload_path(Path::new(exe)), None, "{exe}");
+        }
+    }
+
+    #[test]
+    fn javascriptcore_rejects_aot_payloads_even_if_they_carry_source() {
+        use sk_payload::{kind, name};
+        for (kind, name) in [
+            (kind::NATIVE_MANIFEST, name::NATIVE_MANIFEST),
+            (kind::NATIVE_MANIFEST, name::SCRIPTS_NATIVE_MANIFEST),
+            (kind::NATIVE_IMAGE, name::NATIVE_IMAGE),
+        ] {
+            let entries = [
+                (kind::SCRIPT, name::SCRIPT, &b"42"[..]),
+                (kind, name, &b"{}"[..]),
+            ];
+            for start in [0, 1] {
+                let bytes =
+                    super::PayloadBytes::Owned(sk_payload::write_unaligned(&entries[start..]));
+                let result = super::AppPayload::parse(bytes);
+                assert!(matches!(result, Err(error) if error.contains("--no-aot")));
+            }
         }
     }
 
@@ -1076,13 +975,17 @@ mod tests {
             v.get("edition").and_then(crate::json::Json::as_str),
             Some("desktop")
         );
-        if !cfg!(feature = "no-jit") {
-            assert_eq!(
-                variant == "standard",
-                super::OPTIONAL.iter().all(|(_, on)| *on)
-            );
-            assert_eq!(variant.contains("no-devtools"), !cfg!(sk_devtools));
-        }
+        assert_eq!(
+            variant == "standard",
+            super::OPTIONAL.iter().all(|(_, on)| *on)
+        );
+        assert_eq!(variant.contains("no-devtools"), !cfg!(sk_devtools));
+        assert_eq!(v.get("aot"), Some(&crate::json::Json::Null));
+        let features = v
+            .get("features")
+            .and_then(crate::json::Json::as_arr)
+            .unwrap();
+        assert!(!features.iter().any(|f| f.as_str() == Some("native-aot")));
         assert_eq!(
             v.get("payloadFormat").and_then(crate::json::Json::as_f64),
             Some(3.0)

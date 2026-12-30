@@ -1,11 +1,4 @@
-// `sk build --aot`: the app's production bundle compiled to a native image. Its manifest travels in the payload
-// beside app.prod.js (omitted for --mini, where the workload checks the image before stamping); the image goes into a
-// container beside the exe, or into the exe's own sections (image-sections.ts).
-//
-//   sk check (errors refuse the build) -> sk-aot matching the host (--aot-compiler, the checkout's
-//   build, or the release asset, cached) -> image + manifest
-//
-// The host checks the manifest against itself before it loads the image (crates/sk-app/src/native_aot.rs).
+// Mini validates the application and script images before the CLI stamps the executable.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -25,18 +18,16 @@ import {
 } from "../aot/native";
 import { scriptContainerName } from "./image-sections";
 import { loadPin, pinnedCompilerInfo, type CompilerInfo } from "../aot/pin";
-import { CLOSED_PRELUDES_TRANSFORM, TRANSFORM } from "../aot/transform";
+import { TRANSFORM } from "../aot/transform";
 import { diagnosticLine } from "../check/finding";
 import { exitCode, formatPretty, runCheck, type CheckReport } from "../check/index";
 import type { KernelFormat } from "../intrinsics";
-import { ConfigError } from "./config";
+import { ConfigError, miniVariant } from "./config";
 import { CLI_VERSION, HostError, REPO_ROOT, type HostAot, type ResolvedHost } from "./host";
 import { cachedAotCompiler, fetchAotCompiler, type OnBytes } from "./host-fetch";
 import type { Platform } from "./platform";
 import { KIND, NAMES, type SkpkInput } from "./skpk";
 import type { Progress } from "./term";
-
-export const AOT_PLATFORM_ONLY = "AOT builds require Windows x64 or macOS arm64";
 
 /** `--aot`, `--no-aot` and `--aot-compiler <exe>`; an unset `aot` leaves sk.config.json "aot" in charge. */
 export function aotFlags(flags: Record<string, string | boolean>): {
@@ -58,23 +49,23 @@ export function aotPlatformProblem(
   target: Platform,
   here: { platform: string; arch: string } = { platform: process.platform, arch: process.arch },
 ): string | null {
-  if (target === "macos" && here.platform === "darwin" && here.arch === "arm64") return null;
   if (target === "windows" && here.platform === "win32" && here.arch === "x64") return null;
-  if (target === "linux")
-    return `${AOT_PLATFORM_ONLY}: build ${target} with --no-aot (or without "aot": true in sk.config.json)`;
-  const required = target === "macos" ? "macOS on Apple Silicon" : "Windows x64";
-  return `The ${target} AOT compiler runs on ${required}; this is ${here.platform}-${here.arch}. Publish on ${required} or build here with --no-aot.`;
+  if (target === "macos" && here.platform === "darwin" && here.arch === "arm64") return null;
+  if (target === "linux") return "Mini AOT supports Windows x64 and macOS arm64. Build Linux with --no-aot.";
+  const required = target === "macos" ? "macOS arm64" : "Windows x64";
+  return `Mini AOT for ${target} requires ${required}. Build on ${required} or use --no-aot here.`;
 }
 
 /** The host's native AOT identity; an error when the host cannot load app images. */
 export function hostAot(host: ResolvedHost): HostAot {
   const aot = host.info.aot;
-  if (!host.info.features.includes("native-aot") || !aot) {
-    throw new HostError(
-      `${host.exe} cannot load native images (it was built without the native AOT loader) — ` +
-        `use a Skathi ${CLI_VERSION} release workload (sk workload install), or build one with the native-aot cargo feature`,
-    );
-  }
+  if (
+    !miniVariant(host.info.variant) ||
+    !host.info.features.includes("no-jsc") ||
+    !host.info.features.includes("native-aot") ||
+    !aot
+  )
+    throw new HostError(`${host.exe} cannot run Mini AOT images. Use a matching Mini workload or build with --no-aot.`);
   if (aot.transform !== TRANSFORM) {
     throw new HostError(
       `${host.exe} expects native images made with the ${aot.transform} transform and this sk makes ${TRANSFORM} — ` +
@@ -85,20 +76,16 @@ export function hostAot(host: ResolvedHost): HostAot {
     throw new HostError(`${host.exe} reports different JavaScriptCore pins in jscPin and its native AOT identity`);
   }
   const scripts = aot.preludeScripts;
-  if (host.info.variant === "mini") {
-    const mismatch = compilerMismatch(aot, pinnedCompilerInfo(loadPin(), "x86_64-windows"));
-    if (mismatch || !scripts) {
-      throw new HostError(
-        `${host.exe} ${mismatch ?? "does not provide AOT preludes"}. Use a mini workload matching this SDK.`,
-      );
-    }
-  }
+  const mismatch = compilerMismatch(aot, pinnedCompilerInfo(loadPin()));
+  if (mismatch || !scripts)
+    throw new HostError(
+      `${host.exe} ${mismatch ?? "does not provide AOT preludes"}. Use a Mini workload matching this SDK.`,
+    );
   if (
-    scripts !== undefined &&
-    (!Array.isArray(scripts) ||
-      scripts.length !== 2 ||
-      !scripts.every((s) => typeof s === "string") ||
-      createHash("sha256").update(scripts.join("\0")).digest("hex") !== aot.preludeSha256)
+    !Array.isArray(scripts) ||
+    scripts.length !== 2 ||
+    !scripts.every((s) => typeof s === "string") ||
+    createHash("sha256").update(scripts.join("\0")).digest("hex") !== aot.preludeSha256
   )
     throw new HostError(`${host.exe} reports invalid AOT prelude scripts or a mismatched preludeSha256`);
   return aot;
@@ -127,7 +114,7 @@ export function checkMiniImage(
 export interface CompilerChoice {
   path: string;
   info: CompilerInfo;
-  source: "--aot-compiler" | "SK_AOT_COMPILER" | "repo" | "cache" | "release";
+  source: "--aot-compiler" | "SK_AOT_COMPILER" | "SK_AOT_EXE" | "repo" | "cache" | "release";
 }
 
 /**
@@ -140,12 +127,16 @@ export async function resolveAotCompiler(
   log: (line: string) => void,
   onBytes?: OnBytes,
 ): Promise<CompilerChoice> {
-  const explicit = named ?? process.env.SK_AOT_COMPILER;
+  const explicit = named ?? process.env.SK_AOT_COMPILER ?? process.env.SK_AOT_EXE;
   if (explicit) {
     const info = await compilerInfo(explicit);
     const mismatch = compilerMismatch(info, aot);
     if (mismatch) throw new AotError(`${explicit} compiles for another workload: ${mismatch}`);
-    return { path: explicit, info, source: named ? "--aot-compiler" : "SK_AOT_COMPILER" };
+    return {
+      path: explicit,
+      info,
+      source: named ? "--aot-compiler" : process.env.SK_AOT_COMPILER ? "SK_AOT_COMPILER" : "SK_AOT_EXE",
+    };
   }
   const tried: string[] = [];
   const candidates: { path: string; source: "repo" | "cache" }[] = [];
@@ -161,7 +152,7 @@ export async function resolveAotCompiler(
   if (process.env.SK_HOST_OFFLINE === "1") {
     throw new AotError(
       `no sk-aot matches the workload${tried.length ? `:\n  ${tried.join("\n  ")}` : ""}\n` +
-        "SK_HOST_OFFLINE=1 forbids downloading it; pass --aot-compiler <sk-aot.exe>",
+        "SK_HOST_OFFLINE=1 forbids downloading it. Pass --aot-compiler <path>.",
     );
   }
   const fetched = await fetchAotCompiler({ log, onBytes });
@@ -178,7 +169,6 @@ export async function aotCheck(
   color: boolean,
   stdModules?: readonly string[],
   shaderCompiler?: string,
-  mini = false,
 ): Promise<CheckReport> {
   const report = await runCheck({
     target,
@@ -187,7 +177,7 @@ export async function aotCheck(
     progress,
     stdModules,
     shaderCompiler,
-    mini,
+    aot: true,
   });
   const code = exitCode(report, false);
   if (code !== 0) {
@@ -195,17 +185,12 @@ export async function aotCheck(
       `sk check found what a native image cannot run, so the AOT build stops here:\n\n${formatPretty(report, { color })}\n\n` +
         (report.diagnostics.some((d) => d.code === "SK7002" || d.code === "SK7003")
           ? "Fix the kernel errors before building. Run sk explain <CODE> for details."
-          : mini
-            ? "Fix the errors or build without --mini."
-            : "Fix the errors (sk explain <CODE> says how), or build with --no-aot."),
+          : "Fix the errors (sk explain <CODE> says how), or build with --no-aot."),
     );
   }
   for (const d of report.diagnostics) progress.warn(diagnosticLine(d));
   return report;
 }
-
-/** Where the image goes: a container file beside the payload, or sections of the exe ("publishSingleFile"). */
-export type ImagePlace = { place: "beside"; file: string } | { place: "executable" };
 
 export interface NativeBuild {
   /** The payload entry that makes an app native: the manifest. The image itself is never in the payload. */
@@ -269,6 +254,7 @@ export function compileKernels(exe: string, plans: Uint8Array): Uint8Array | und
 /** The app's image and its manifest, written also to `work` for inspection. */
 export async function buildNative(options: {
   source: Uint8Array;
+  container: string | null;
   kernels?: Uint8Array | undefined;
   aot: HostAot;
   compilerPath: string | undefined;
@@ -276,14 +262,10 @@ export async function buildNative(options: {
   /** The engine features the workload leaves out, and its name. */
   removed: readonly string[];
   workload: string;
-  place: ImagePlace;
   progress: Progress;
   log: (line: string) => void;
 }): Promise<NativeBuild> {
   const { progress, log, aot, work } = options;
-  const closed = options.removed.includes("Interpreter");
-  if (closed && aot.closedTransform !== CLOSED_PRELUDES_TRANSFORM)
-    throw new AotError("this strict host predates closed application images; rebuild the workload with this SDK");
   progress.step("AOT toolchain");
   const compiler = await resolveAotCompiler(aot, options.compilerPath, log, (done, total) =>
     progress.bytes(done, total),
@@ -292,17 +274,19 @@ export async function buildNative(options: {
   progress.step("native image");
   const source = new TextDecoder().decode(options.source);
   const preludes = aot.preludeScripts;
-  const native = await compileNative({ compiler: compiler.path, source, work, preludes, closed });
+  if (!preludes) throw new AotError("Mini requires both startup scripts. Use a matching Mini workload.");
+  const native = await compileNative({ compiler: compiler.path, source, work, preludes });
   const problem = removedFeatureProblem(native, source, options.removed, options.workload, preludes);
   if (problem) throw new AotError(problem);
   progress.detail(`${(native.image.length / 2 ** 20).toFixed(1)} MiB`);
   const manifest = {
     ...nativeManifest(compiler.info, native, {
-      image: options.place.place === "beside" ? options.place.file : "",
+      image: options.container ?? "",
       preludeSha256: aot.preludeSha256,
-      includesPreludes: !!preludes,
+      includesPreludes: true,
     }),
-    place: options.place.place,
+    place: options.container ? "beside" : "executable",
+    sourceLineCount: source.split("\n").length - Number(source.endsWith("\n")),
     ...(options.kernels?.length ? { kernelF32Sha256: sha256(options.kernels) } : {}),
   };
   const text = JSON.stringify(manifest, null, 2);
@@ -343,11 +327,11 @@ const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes
 /** One image per worker and worklet module, compiled side by side (each compile is an sk-aot process of its own). */
 export async function buildScriptImages(options: {
   scripts: readonly ScriptSource[];
+  platform: Platform;
   compiler: CompilerChoice;
   work: string;
   removed: readonly string[];
   workload: string;
-  platform: Platform;
   progress: Progress;
 }): Promise<ScriptImages> {
   const { scripts, compiler, work, progress } = options;
@@ -376,7 +360,6 @@ export async function buildScriptImages(options: {
         source,
         work: join(work, "scripts", `${kind}-${key.split("/")[2]}`),
         script: { file: key, label },
-        closed: options.removed.includes("Interpreter"),
       });
       if (native.sourceBundleSha256 !== sha256(bytes))
         throw new AotError(`${label}: the image was compiled from other text than the payload stores under ${key}`);

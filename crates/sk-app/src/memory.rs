@@ -1,4 +1,4 @@
-//! `"memory": "low"` in sk.config.json: the allocators in the process keep no memory in reserve.
+//! The app's memory policy for allocators and the Windows renderer.
 
 #[cfg(not(feature = "mini"))]
 mod allocator {
@@ -29,7 +29,10 @@ fn low(from_env: Option<&str>, configured: Option<&str>) -> bool {
 pub(crate) fn apply(standalone: bool) {
     let from_env = std::env::var("SK_MEMORY").ok();
     let configured = crate::boot_mode::memory();
-    if !low(from_env.as_deref(), configured.as_deref()) {
+    let low_memory = low(from_env.as_deref(), configured.as_deref());
+    #[cfg(windows)]
+    gpui_platform_windows::set_builtin_pipeline_prewarm(!low_memory);
+    if !low_memory {
         return;
     }
     configure_driver(standalone);

@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import timings from "../../benches/intrinsics/results/skathi-0-13.json";
+import { AOT_ERRORS } from "../../packages/cli/check/codes";
+import { runtimeMemory } from "../src/data/comparison";
 import { entries } from "../src/data/css/entries";
 import { locales } from "../src/i18n";
 import type { SearchData } from "../src/lib/search";
@@ -176,6 +178,55 @@ describe("built documentation (run bun run build first)", () => {
     }
     expect(read("guides/memory.md").match(/^# Memory use$/gm)).toHaveLength(1);
     expect(read("comparison.md")).toContain("| On disk | Skathi, One exe | 73.8 MiB |");
+  });
+
+  test("the reference identifies errors specific to Mini AOT", () => {
+    const index = read("sk-check.md");
+    for (const code of AOT_ERRORS) {
+      const slug = `sk-check/${code.toLowerCase()}`;
+      expect(index).toContain(`${slug}.md) (warning, error in Mini AOT)`);
+      expect(read(`${slug}.md`)).toContain("Severity: warning, error in Mini AOT");
+      expect(read(pagePath(slug))).toContain("Warning, error in Mini AOT");
+    }
+    expect(read("sk-check/sk2011.md")).toContain("Mini AOT always reports SK2011");
+    expect(read("sk-config.md")).not.toContain("publishJit");
+  });
+
+  test("the AOT tab and localized memory charts use the recorded idle medians", () => {
+    const file = new URL("../../benches/comparison/results/2026-12-29/runtimes.jsonl", import.meta.url);
+    const samples = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const row: unknown = JSON.parse(line);
+        if (!row || typeof row !== "object" || !("app" in row) || !("idle" in row)) throw Error(line);
+        return { app: row.app, idle: row.idle };
+      });
+    for (const runtime of runtimeMemory) {
+      const runs = samples.filter((r) => r.app === `runtime-${runtime.engine}`);
+      expect(runs).toHaveLength(3);
+      const median = (key: string) => {
+        const values = runs.map(({ idle }) => {
+          const value: unknown = idle && typeof idle === "object" && Reflect.get(idle, key);
+          if (typeof value !== "number") throw Error(key);
+          return value;
+        });
+        return values.sort((a, b) => a - b)[1]!.toFixed(1);
+      };
+      expect(runtime.resident.toFixed(1)).toBe(median("private_ws_mb"));
+      expect(runtime.total.toFixed(1)).toBe(median("ws_mb"));
+      expect(runtime.commit.toFixed(1)).toBe(median("commit_mb"));
+      for (const { path, copy } of locales) {
+        const prefix = path.slice(1);
+        const home = read(`${prefix}index.html`);
+        expect(home).toContain(`href="${path}comparison/#skathi-runtime-comparison"`);
+        expect(home).toContain(`${runtime.resident.toFixed(1)} MiB`);
+        const labels = copy.charts.runtimes;
+        const row = `| ${labels.resident} | ${labels[runtime.engine]} | ${runtime.resident.toFixed(1)} MiB |`;
+        expect(read(`${prefix}comparison.md`)).toContain(row);
+        if (path === "/") expect(read("guides/memory.md")).toContain(row);
+      }
+    }
   });
 
   const release = pagePath("blog/skathi-0-13");

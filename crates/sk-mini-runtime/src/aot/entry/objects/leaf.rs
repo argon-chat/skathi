@@ -55,7 +55,8 @@ fn address(c: &mut Calls<'_>, base: u64, key: u32, fields_only: bool) -> Option<
     Some(o.address() + (index * 8) as u64)
 }
 
-unsafe extern "sysv64" fn by_key(base: u64, property: u64, fields_only: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn by_key(base: u64, property: u64, fields_only: u32) -> u64 {
     // SAFETY: this leaf runs within the current image's synchronous entry.
     let c = unsafe { active_calls() };
     let Some(k) = key(c, property) else { return 0 };
@@ -67,7 +68,8 @@ unsafe extern "sysv64" fn by_key(base: u64, property: u64, fields_only: u32) -> 
     data(c, base, k).unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn under_key(base: u64, property: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn under_key(base: u64, property: u64) -> u64 {
     // SAFETY: the stub keeps the object and string rooted.
     let c = unsafe { active_calls() };
     if !matches!(c.vm.native_cell(base),Some(NativeCell::Object(o)) if Header::kind(o[0])==ty::FINAL_OBJECT)
@@ -78,7 +80,8 @@ unsafe extern "sysv64" fn under_key(base: u64, property: u64) -> u64 {
     key(c, property).and_then(|k| data(c, base, k)).unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn keyed_address(
+#[skathi_macros::aot_fn]
+unsafe fn keyed_address(
     base: u64,
     property: u64,
     fields_only: u32,
@@ -92,13 +95,8 @@ unsafe extern "sysv64" fn keyed_address(
         .unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn named_address(
-    p: InstancePtr,
-    base: u64,
-    key: u32,
-    lookup: u32,
-    _cache: usize,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn named_address(p: InstancePtr, base: u64, key: u32, lookup: u32, _cache: usize) -> u64 {
     const FINDS_AGAIN: u32 = 2;
     // SAFETY: the image retains the receiver through the immediately following store.
     let c = unsafe { calls(p) };
@@ -119,18 +117,21 @@ unsafe extern "sysv64" fn named_address(
     0
 }
 
-unsafe extern "sysv64" fn moved(p: InstancePtr, base: u64, key: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn moved(p: InstancePtr, base: u64, key: u32) -> u64 {
     // SAFETY: the static field belongs to the active image.
     let c = unsafe { calls(p) };
     data(c, base, key).unwrap_or_else(|| c.fail("Missing relocated static field.".into()))
 }
 
-unsafe extern "sysv64" fn barrier(base: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn barrier(base: u64) {
     // SAFETY: this leaf follows the direct store to the live receiver.
     unsafe { active_calls() }.vm.native_store(base);
 }
 
-unsafe extern "sysv64" fn default_has_instance(mut base: u64) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn default_has_instance(mut base: u64) -> usize {
     // SAFETY: no user code may run during this probe.
     let c = unsafe { active_calls() };
     let Some(NativeCell::Symbol(sym)) =

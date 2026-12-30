@@ -1,6 +1,6 @@
 ---
 title: Memory use
-description: 'Where a Skathi app''s memory goes, how to read the numbers, and the settings that lower them: "memory": "low", the AOT memory profile and what the GPU driver holds.'
+description: 'Where a Skathi app''s memory goes, how to read the numbers, and the settings that lower them: "memory": "low", Mini AOT and what the GPU driver holds.'
 section: Guides
 group: Performance
 order: 6.5
@@ -64,7 +64,7 @@ Skathi's at all: it is the graphics driver's user-mode half, which every GPU-ren
 
 ## "memory": "low"
 
-The JS engine's allocator (mimalloc) commits a page whole when it takes one and keeps freed memory
+JavaScriptCore's allocator (mimalloc) commits a page whole when it takes one and keeps freed memory
 for a moment, because it is likely to be asked for again. `"memory": "low"` in
 [sk.config.json](/sk-config/#memory) turns both off:
 
@@ -94,7 +94,12 @@ buffers took about 1.3 times as long in this mode. Steady work that allocates li
 affected.
 
 Choose `low` for an app that sits in the tray or stays open all day. Leave the default for one that
-builds large data in bursts.
+builds large data in bursts. With Mini, the driver can still pick up the environment settings.
+The JavaScriptCore allocator settings do not apply.
+
+On Windows, `low` also creates common Direct3D 12 pipelines on first use. This saves memory in
+small windows, especially with the WARP software renderer. The first frame that uses a new
+pipeline can take longer. The GPU selection and the app's `effects.prewarm` setting stay the same.
 
 ### Try it without rebuilding
 
@@ -107,17 +112,19 @@ SK_MEMORY=low ./my-app
 
 ## AOT builds
 
-A process running an [ahead-of-time image](/guides/aot/) commits more than the same app under the
-JIT, in pages it mostly never touches:
+On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/#mini-aot-without-javascriptcore) uses its own allocator
+and garbage collector. JavaScriptCore memory profiles have no effect on Mini.
 
-- With the `compact` memory profile, the default, the difference is about 35 to 50 MB of commit on
-  Windows. Most of it is one block of about 58 MB per JavaScript VM, a worker's included, for the
-  engine's property-cache tables. No option changes its size.
-- With `SK_AOT_MEMORY_PROFILE=default` the engine keeps its own sizes, which commit about 325 MB
-  more on Windows. Use it only when an app runs out of the compact capacities.
+The chart shows a December 29, 2026 Windows test of a Vue app with 1,000 rows. The two AOT builds ran
+the same image on Mini and on the former JavaScriptCore AOT runtime. The JIT build ran the same
+production bundle.
 
-Neither raises the working set by much. The details are in
-[Commit charge on Windows](/guides/aot/#commit-charge-on-windows).
+<BarChart {...measurements.comparisonRuntimes} />
+
+Compared with JavaScriptCore AOT, Mini lowered private commit from 187.4 to 179.5 MiB, while its
+private working set rose from 82.9 to 99.5 MiB in that revision. The
+[runtime comparison](/comparison/#skathi-runtime-comparison) includes startup time,
+executable size and the test conditions.
 
 ## What the app itself holds
 
@@ -126,7 +133,7 @@ The settings above trim what is held in reserve. What is live is the app's own:
 - **JS objects.** A list of 100,000 rows kept in reactive state costs memory whether it is on screen
   or not. [Virtualize long lists](/guides/best-practices/#virtualize-long-lists) so that only the
   visible rows have elements. [Heap snapshots](/devtools/performance/#heap-snapshots-what-is-holding-javascript-objects)
-  show which objects are alive and what holds them.
+  in a JavaScriptCore build show which objects are alive and what holds them.
 - **Images.** A decoded image is width × height × 4 bytes whatever the file weighs. Ship images at
   the size they are shown.
 - **Native memory that grows.** The

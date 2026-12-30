@@ -1,25 +1,20 @@
 //! The app and its workers share a kernel table in the module containing the main image.
 
-use super::{container, field, Image, Json};
-use sk_intrinsics::kernel::{image, Kernel, Lane};
+#[cfg(not(test))]
+use super::{container, manifest};
+use sk_intrinsics::kernel::image;
+#[cfg(not(test))]
+use sk_intrinsics::kernel::{Kernel, Lane};
 use std::io::{self, Read, Write};
+#[cfg(not(test))]
 use std::sync::OnceLock;
 
+#[cfg(not(test))]
 static KERNELS: OnceLock<image::Image> = OnceLock::new();
 
-pub(crate) fn answer_query() {
-    if !std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--sk-compile-kernels")
-        || crate::payload::embedded_present()
-    {
-        return;
-    }
-    if let Err(error) = compile(io::stdin().lock(), io::stdout().lock()) {
-        eprintln!("Cannot compile SIMD kernels: {error}");
-        std::process::exit(1);
-    }
-    std::process::exit(0);
+pub(super) fn answer_query() -> Result<(), String> {
+    compile(io::stdin().lock(), io::stdout().lock())
+        .map_err(|error| format!("Cannot compile SIMD kernels: {error}"))
 }
 
 fn compile(input: impl Read, mut output: impl Write) -> io::Result<()> {
@@ -33,17 +28,10 @@ fn compile(input: impl Read, mut output: impl Write) -> io::Result<()> {
     output.flush()
 }
 
-pub(super) fn prepare(manifest: &Json, image: &Image) -> Result<(), String> {
-    let key = "kernelF32Sha256";
-    if manifest.get(key).is_none() {
-        return Ok(());
-    }
-    let expected = field(manifest, key)?;
-    let (Image::Mapped(app) | Image::Module(app)) = image else {
-        return Err("the SIMD kernel section requires a mapped app image".into());
-    };
-    let section = container::kernels(app).ok_or("missing or invalid SIMD kernel section")?;
-    if sk_runtime::redjs::aot::digest_hex(section) != expected {
+#[cfg(not(test))]
+pub(super) fn prepare(expected: &str, bytes: &'static [u8]) -> Result<(), String> {
+    let section = container::kernels(bytes).ok_or("missing or invalid SIMD kernel section")?;
+    if manifest::digest_hex(section) != expected {
         return Err("the SIMD kernels differ from the ones built with the app".into());
     }
     // SAFETY: the same trusted manifest as the main image covers these bytes, in the same
@@ -55,6 +43,7 @@ pub(super) fn prepare(manifest: &Json, image: &Image) -> Result<(), String> {
         .map_err(|_| "the app already loaded its SIMD kernels".into())
 }
 
+#[cfg(not(test))]
 pub(crate) fn lookup(source: &str) -> Option<Kernel> {
     let kernel = KERNELS.get()?.lookup(source)?;
     if crate::perf::enabled() {

@@ -350,13 +350,14 @@ impl Vm {
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn host_throws_preserve_native_identity_and_error_type() {
-    use super::{vm, Object, G};
+    use super::{vm, G};
     use crate::aot::{
         entry::{tests::compile, Instance},
         Image,
     };
 
-    unsafe extern "sysv64" fn raise(g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn raise(g: G, frame: G) -> u64 {
         // SAFETY: the module supplies one rooted argument in the current redjs frame.
         unsafe {
             redjs::glue::rjs_throw(g, redjs::webapi::util::cf_arg(frame, 0));
@@ -377,11 +378,7 @@ fn host_throws_preserve_native_identity_and_error_type() {
     // SAFETY: the host callback runs synchronously on the pinned module.
     unsafe {
         let host = vm(m.context());
-        let function = host.alloc(Cell::Host(
-            raise as *const () as usize,
-            0,
-            Object::default(),
-        ));
+        let function = host.alloc(Cell::host(raise as *const () as usize, 0, U, 1));
         host.define_data(host.global, "raise", function, 0);
         m.import_global("raise").unwrap();
         m.evaluate(1).unwrap();

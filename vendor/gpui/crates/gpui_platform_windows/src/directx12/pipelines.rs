@@ -211,6 +211,7 @@ pub(super) struct Pipelines {
     cache: Vec<CachedPipeline>,
     final_color_seen: Weak<gpui::FinalColorShaders>,
     final_color: Option<[ID3D12PipelineState; 2]>,
+    prewarm_builtins: bool,
     /// Pipelines a background thread created ahead of their first use.
     warmed: Arc<Mutex<Vec<CachedPipeline>>>,
     /// Synced at the first frame that draws an app effect, from the warmup.
@@ -370,6 +371,7 @@ impl Pipelines {
             cache: Vec::new(),
             final_color_seen: Weak::new(),
             final_color: None,
+            prewarm_builtins: super::PREWARM_BUILTINS.load(Ordering::Relaxed),
             warmed: Arc::default(),
             app_effects: Default::default(),
             app_warmup: Default::default(),
@@ -396,6 +398,16 @@ impl Pipelines {
                 .filter_map(Weak::upgrade)
                 .collect::<Vec<_>>()
         };
+        let modules = if self.prewarm_builtins {
+            WARM_MODULES.as_slice()
+        } else {
+            &[]
+        };
+        let drawing = gpui::vn_drawings_expected().then_some((ShaderModule::VnDrawing, 1));
+        if modules.is_empty() && drawing.is_none() && fragments.is_empty() {
+            self.warm_app_effects();
+            return;
+        }
         let device = self.device.clone();
         let root = self.root_signature.clone();
         let warmed = Arc::downgrade(&self.warmed);
@@ -403,8 +415,7 @@ impl Pipelines {
         let spawned = std::thread::Builder::new()
             .name("dx12-pso-warmup".into())
             .spawn(move || {
-                let drawing = gpui::vn_drawings_expected().then_some((ShaderModule::VnDrawing, 1));
-                for (module, samples) in WARM_MODULES.into_iter().chain(drawing) {
+                for (module, samples) in modules.iter().copied().chain(drawing) {
                     // Stop once this device generation is gone.
                     let Some(warmed) = warmed.upgrade() else {
                         return;

@@ -9,14 +9,9 @@
 // On macOS (or `--platform macos` with `--host <mac sk-app>`) the last step is macos-bundle.ts:
 // the host is copied into `<exeName>.app`, app.skpk goes in Contents/Resources, and the bundle
 // is signed (ad hoc unless an identity is given). On Linux the payload is appended to a
-// copy of the host ELF (elf.ts). `PACKAGERS` holds the three. With `--aot` (Windows x64), aot-build.ts compiles
-// the app's native image: its manifest goes in the payload, the image into `app.image.dll` beside the payload (a copy
-// of the workload's empty skimage.dll, image-sections.ts), and each worker's and worklet module's image into a
-// container of its own (listed in sk/scripts.native.json). With `--aot` on macOS arm64
-// the containers are dylibs (image-macho.ts) in the bundle's Contents/Frameworks. The app's effect shaders go in
-// as `sk/effects/*` (effects.ts). A host that links only the root ICU locale gets the rest as `icu.skpk`
-// beside the payload, unless sk.config.json says "intl": "invariant". `sk publish` with "publishSingleFile"
-// writes nothing beside the exe: the ICU data and every asset go in the payload, the images into its own sections.
+// copy of the host ELF (elf.ts). On Windows x64, Mini runs the main AOT image from the exe's
+// sections and worker and worklet images from separate DLLs. macOS arm64 loads all Mini
+// images from signed dylibs in Contents/Frameworks.
 
 import { createHash } from "node:crypto";
 import {
@@ -63,9 +58,7 @@ import {
   ConfigError,
   DESKTOP,
   loadAppConfig,
-  NO_JIT_DEVTOOLS_VARIANT,
-  NO_JIT_VARIANT,
-  noJitVariant,
+  miniVariant,
   parseVariant,
   requireBuildableEdition,
   type AppConfig,
@@ -85,8 +78,6 @@ import {
   installCommand,
   PKG_DIR,
   REPO_RELEASE_EXE,
-  resolveEmbedderHost,
-  resolveMiniHost,
   type ResolvedHost,
   workloadCpu,
 } from "./host";
@@ -153,7 +144,7 @@ export interface BuildOptions {
   aotInputs?: boolean;
   /** Compile the app to a native image (over sk.config.json "aot"). */
   aot?: boolean | undefined;
-  /** Embed the same AOT image without app.prod.js in a Windows x64 mini workload. */
+  /** @deprecated Use aot. */
   mini?: boolean;
   /** The sk-aot to use instead of the checkout's or the release's. */
   aotCompiler?: string | undefined;
@@ -187,10 +178,10 @@ export interface BuildOptions {
 }
 
 /** The variant a mode builds when `--variant` names none. */
-export function modeVariant(config: AppConfig, mode: BuildOptions["mode"], aot = false): Variant {
-  if (mode !== "release") return "standard";
-  if (aot && !config.publishJit) return config.publishDevtools ? NO_JIT_DEVTOOLS_VARIANT : NO_JIT_VARIANT;
-  return config.publishDevtools ? "standard" : "no-devtools";
+export function modeVariant(config: AppConfig, mode: BuildOptions["mode"], aot = config.aot): Variant {
+  const devtools = mode !== "release" || config.publishDevtools;
+  if (aot) return devtools ? "mini" : "mini-no-devtools";
+  return devtools ? "standard" : "no-devtools";
 }
 
 interface BuilderAsset {
@@ -294,7 +285,7 @@ export interface BuildResult {
   native: {
     manifest: string;
     imageBytes: number;
-    /** The container beside the exe that holds the image; null when the image is sections of the exe. */
+    /** The signed dylib on macOS, or null for the image embedded in a Windows executable. */
     container: string | null;
     entry: number;
     compiler: string;
@@ -326,7 +317,9 @@ function stampedPayload(inputs: SkpkInput[], host: ResolvedHost) {
 }
 
 function miniDevtools(config: AppConfig, host: ResolvedHost | null, mode: BuildOptions["mode"]): boolean {
-  return host?.info.variant === "mini" && host.info.devtools && (mode !== "release" || config.publishDevtools);
+  return (
+    !!host && miniVariant(host.info.variant) && host.info.devtools && (mode !== "release" || config.publishDevtools)
+  );
 }
 
 /** The META entry. No timestamps — two builds of one tree are byte-identical. */
@@ -347,8 +340,7 @@ export function appMeta(
     skathi: CLI_VERSION,
     host: { version: host?.info.skathi ?? CLI_VERSION, variant },
     runtime: runtimeStamp(),
-    ...(host?.info.features.includes("no-jit") && { publishDevtools: config.publishDevtools }),
-    ...(variant === "mini" && { publishDevtools: miniDevtools(config, host, mode) }),
+    ...(miniVariant(variant) && { publishDevtools: miniDevtools(config, host, mode) }),
     entry,
     assets: assetCount,
     launch: config.launch,
@@ -430,19 +422,14 @@ function writeSidecars(dir: string, { packs, icu, containers }: Sidecars) {
   }
 }
 
-function readTemplate(host: ResolvedHost, platform: Platform): Uint8Array {
-  const path = imageTemplatePath(host, platform);
-  if (!existsSync(path) && host.info.variant === "mini") {
-    const template = REPO_RELEASE_EXE && imageTemplatePath({ exe: REPO_RELEASE_EXE }, platform);
+function readTemplate(host: ResolvedHost): Uint8Array {
+  const path = imageTemplatePath(host);
+  if (!existsSync(path)) {
+    const template = REPO_RELEASE_EXE && imageTemplatePath({ exe: REPO_RELEASE_EXE });
     if (template && existsSync(template)) return new Uint8Array(readFileSync(template));
     throw new HostError(
-      `Worker and AudioWorklet images require ${basename(path)}. Copy the empty container from a Windows x64 AOT workload beside ${host.exe}.`,
-    );
-  }
-  if (!existsSync(path)) {
-    throw new HostError(
-      `the workload has no ${basename(path)} beside ${host.exe}: the empty container a native image is written into — ` +
-        `reinstall the workload (${installCommand(host.info.variant, hostEdition(host.info))})`,
+      `Mini requires ${basename(path)} beside ${host.exe} to package native libraries. ` +
+        `Copy it from a matching Mini workload or run ${installCommand(host.info.variant, hostEdition(host.info))}.`,
     );
   }
   return new Uint8Array(readFileSync(path));
@@ -597,14 +584,16 @@ function macBundle({
   }
   const { files, programs } = appSidecars(config, "macos", keepFile);
   const info = macInfoFor(config, !!icon);
-  const noJit = host.info.features.includes("no-jit");
   const entitlementsPath = join(work, "entitlements.plist");
-  writeFileSync(entitlementsPath, plistXml({ ...entitlements(info, !noJit), ...m.entitlements }));
+  const mini = miniVariant(host.info.variant);
+  writeFileSync(entitlementsPath, plistXml({ ...entitlements(info, !mini), ...m.entitlements }));
 
   const out = join(outDir, `${m.exeName}.app`);
   const onMac = process.platform === "darwin";
   const codesign = onMac ? Bun.which("codesign") : null;
   const plan = signPlan({ want: options.sign ?? m.sign, app: out, entitlements: entitlementsPath, codesign, onMac });
+  if (mini && !plan.identity)
+    warnings.push("Sign the Mini dylibs in Contents/Frameworks and then the .app bundle before running it.");
   if (files.length && !onMac) {
     warnings.push(
       `"permissions": ${files.join(", ")} went into Contents/Frameworks unsigned — on the Mac, codesign each of them before the bundle`,
@@ -620,25 +609,12 @@ function macBundle({
     infoPlist: plistXml(infoPlist(info)),
     finish(app) {
       writeSidecars(join(app, "Contents", "Resources"), { ...sidecars, containers: new Map() });
-      for (const [file, bytes] of sidecars.containers) {
-        if (!bytes) continue;
+      // Hardened runtime library validation requires the app and its libraries to share an identity.
+      const writeLibrary = (file: string, bytes: Uint8Array) => {
         const relativePath = join("Contents", "Frameworks", file);
         writeSignedImage(
           join(app, relativePath),
           bytes,
-          join(out, relativePath),
-          join(work, file + ".signature"),
-          codesign,
-          plan.identity,
-          log,
-        );
-      }
-      // Signed with the app's identity, so the hardened runtime's library validation accepts them.
-      for (const file of files) {
-        const relativePath = join("Contents", "Frameworks", file);
-        writeSignedImage(
-          join(app, relativePath),
-          readFileSync(join(config.appRoot, file)),
           join(out, relativePath),
           join(work, file.replace(/[\\/]/g, "_") + ".signature"),
           codesign,
@@ -646,7 +622,16 @@ function macBundle({
           log,
         );
         if (programs.includes(file)) chmodSync(join(app, relativePath), 0o755);
+      };
+      for (const [file, bytes] of sidecars.containers) {
+        if (!bytes) continue;
+        if (files.some((other) => other.toLowerCase() === file.toLowerCase()))
+          throw new ConfigError(
+            `${file} conflicts with a Mini image in Contents/Frameworks. Rename the app library or program.`,
+          );
+        writeLibrary(file, bytes);
       }
+      for (const file of files) writeLibrary(file, readFileSync(join(config.appRoot, file)));
       if (codesign && plan.identity) signBundle(codesign, app, plan.identity, entitlementsPath, log);
     },
     log,
@@ -711,39 +696,29 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     windowsSigningHook(platform, config.windows.sign, signingOptions);
   requireAppDependencies(config.appRoot, dirname(config.entry));
   const warnings = [...config.warnings];
-  const mini = options.mini === true;
-  if (mini) {
-    if (platform !== "windows" || process.platform !== "win32" || process.arch !== "x64" || config.edition !== DESKTOP)
-      throw new ConfigError("--mini requires a Windows x64 desktop build on Windows x64.");
-    if (options.aot === false || options.payloadOnly || options.variant !== undefined)
-      throw new ConfigError("--mini requires an embedded AOT image. Omit --no-aot, --payload-only and --variant.");
-  }
-  const aot = mini || (options.aot ?? config.aot);
-  let variant: Variant = mini
-    ? "mini"
-    : options.variant === undefined
-      ? modeVariant(config, options.mode, aot)
-      : parseVariant(options.variant, "--variant");
-  if (noJitVariant(variant) && !aot) {
-    throw new ConfigError(
-      `the ${variant} workload has no JIT and runs only native images — build with --aot (or "aot": true in sk.config.json)`,
-    );
-  }
-  if (!config.publishJit && options.mode === "release" && !aot) {
-    warnings.push('"publishJit": false applies to AOT builds (--aot or "aot": true); this build keeps the JIT');
-  }
+  if (options.mini && options.aot === false) throw new ConfigError("Mini requires AOT. Omit --no-aot.");
+  const aot = options.aot ?? (options.mini || config.aot);
   if (aot) {
     const problem = aotPlatformProblem(platform);
     if (problem) throw new ConfigError(problem);
-    if (options.payloadOnly && !options.host)
-      throw new ConfigError(
-        "--aot --payload-only needs --workload <exe> to compile against your embedder's native AOT loader",
-      );
+    if (config.edition !== DESKTOP)
+      throw new ConfigError("Mini AOT requires the desktop edition. Build with --no-aot.");
+    if (options.payloadOnly)
+      throw new ConfigError("Mini AOT requires a packaged app. Omit --payload-only or use --no-aot.");
   }
-  const singleFile = mini || (config.publishSingleFile && options.mode === "release" && !options.payloadOnly);
+  let variant =
+    options.variant === undefined ? modeVariant(config, options.mode, aot) : parseVariant(options.variant, "--variant");
+  if (miniVariant(variant) !== aot)
+    throw new ConfigError(
+      aot
+        ? `Mini AOT cannot use the ${variant} workload. Omit --variant or build with --no-aot.`
+        : `The ${variant} workload requires --aot. Omit --variant to build with JavaScriptCore.`,
+    );
+  const singleFile =
+    (aot && platform === "windows") || (config.publishSingleFile && options.mode === "release" && !options.payloadOnly);
   if (singleFile && platform === "macos") {
     throw new ConfigError(
-      '"publishSingleFile": true has no macOS form. Distribute the .app bundle, which contains its resources and native image libraries. Remove this option for --platform macos.',
+      '"publishSingleFile": true has no macOS form. Distribute the .app bundle, which contains its resources. Remove this option for --platform macos.',
     );
   }
   const outDir = resolve(options.out ?? join(config.appRoot, "dist", ...(options.mode ? [options.mode] : [])));
@@ -753,14 +728,12 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   // The host first: a missing or mismatched host should fail before a bundle is spent on it.
   if (!options.payloadOnly || options.host) progress.step("workload");
   let host: ResolvedHost | null;
-  if (mini) host = resolveMiniHost(options.host, options.allowHostMismatch);
-  else if (aot && options.payloadOnly && options.host)
-    host = resolveEmbedderHost(options.host, options.allowHostMismatch, config.edition);
-  else if (options.payloadOnly && !options.host) host = null;
+  if (options.payloadOnly && !options.host) host = null;
   else
     host = await resolveOrFetchHost({
       host: options.host,
       variant,
+      acceptNamedMini: aot && options.variant === undefined,
       allowMismatch: options.allowHostMismatch,
       platform,
       edition: config.edition,
@@ -768,7 +741,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       onBytes: (done, total) => progress.bytes(done, total),
     });
   if (host) {
-    if (options.payloadOnly) variant = host.info.variant;
+    variant = host.info.variant;
     progress.detail(`${host.info.variant} · Skathi ${host.info.skathi} ${host.info.profile} · ${host.source}`);
     if (host.unverified) warnings.push(host.unverified);
   }
@@ -779,14 +752,10 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const trimmable = trim && !untrimmed ? openTrimmable(trim) : null;
   const format = payloadFormat(host);
   const hostNative = aot && host ? hostAot(host) : null;
-  const noJit = host?.info.features.includes("no-jit") ?? false;
-  if (mini && options.mode === "release" && config.publishDevtools && !host?.info.devtools) {
+  if (aot && options.mode === "release" && config.publishDevtools && !host?.info.devtools) {
     throw new HostError(
       'This mini workload has no DevTools. Use a mini workload with DevTools or set "publishDevtools": false.',
     );
-  }
-  if (noJit && config.publishDevtools && !host?.info.devtools) {
-    throw new HostError('this no-JIT host has no devtools — use a devtools workload or set "publishDevtools": false');
   }
 
   const effects: BuiltEffects | null = await buildAppEffects({
@@ -872,15 +841,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   const msBundle = performance.now() - tb;
   if (aot) {
     const color = options.color ?? false;
-    await aotCheck(
-      options.target,
-      options.configPath,
-      progress,
-      color,
-      host?.info.stdModules,
-      options.shaderCompiler,
-      mini,
-    );
+    await aotCheck(options.target, options.configPath, progress, color, host?.info.stdModules, options.shaderCompiler);
   } else {
     const allow = parseCheckConfig(config.raw.check).allow;
     const framework = frameworkBuildLines({ appRoot: config.appRoot, entry: config.entry, styles, allow });
@@ -917,7 +878,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   const keepAsset = signingFileFilter(signingFiles);
   if (keepAsset) collected.files = collected.files.filter((asset) => keepAsset(asset.path));
-  if (mini && scripts.length) {
+  if (aot && scripts.length) {
     const keys = new Set(scripts.map((s) => s.key));
     const keepAssetFile = excludeFiles(scripts.map((s) => s.source));
     collected.files = collected.files.filter((file) => !keys.has(file.key) && keepAssetFile(file.path));
@@ -951,7 +912,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       data: enc.encode(appMeta(config, variant, host, collected.files.length, packs, options.mode)),
     },
     { name: NAMES.WINDOW, kind: KIND.WINDOW, data: windowJson },
-    ...(mini ? [] : [{ name: NAMES.SCRIPT, kind: KIND.SCRIPT, data: script }]),
+    ...(aot ? [] : [{ name: NAMES.SCRIPT, kind: KIND.SCRIPT, data: script }]),
     ...split.own.map((f) => ({ name: f.key, kind: KIND.ASSET, data: new Uint8Array(readFileSync(f.path)) })),
     ...(effects?.inputs ?? []),
     ...shaderInputs(shadersJson),
@@ -988,6 +949,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   progress.detail(`${collected.files.length} files · ${kib(collected.totalBytes)}`);
 
   const appContainer = containerName(platform);
+  const library = platform === "macos" ? appContainer : null;
   const containers = new Map<string, Uint8Array | null>([[appContainer, null]]);
   for (const dir of [outDir, work]) {
     for (const file of existsSync(dir) ? readdirSync(dir) : [])
@@ -997,9 +959,9 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   let native: NativeBuild | null = null;
   let scriptImages: ScriptImages | null = null;
   const tn = performance.now();
-  if (hostNative) {
+  if (hostNative && host) {
     const kernels =
-      kernelTarget && existsSync(kernelPlans) ? compileKernels(host!.exe, readFileSync(kernelPlans)) : undefined;
+      kernelTarget && existsSync(kernelPlans) ? compileKernels(host.exe, readFileSync(kernelPlans)) : undefined;
     if (kernels) {
       const label =
         formatKernels === 5
@@ -1009,30 +971,21 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     }
     native = await buildNative({
       source: script,
+      container: library,
       kernels,
       aot: hostNative,
-      compilerPath: options.aotCompiler ?? (mini ? (process.env.SK_AOT_COMPILER ?? process.env.SK_AOT_EXE) : undefined),
+      compilerPath: options.aotCompiler,
       work: join(work, "aot"),
-      removed: removedFeatures(host?.info.features ?? []),
-      workload: host?.info.variant ?? variant,
-      place: singleFile ? { place: "executable" } : { place: "beside", file: appContainer },
+      removed: removedFeatures(host.info.features),
+      workload: variant,
       progress,
       log,
     });
     inputs.push(...native.inputs);
-    if (singleFile) images.push({ image: native.image, names: APP_SECTIONS, kernels });
-    else if (platform === "macos") {
-      containers.set(appContainer, appendMachOImage(readTemplate(host!, platform), native.image, kernels));
-    } else {
-      const container = appendImageSections(readTemplate(host!, platform), native.image, APP_SECTIONS, kernels);
-      containers.set(appContainer, withUnwindTable(container, [APP_SECTIONS]));
-    }
-    if (scripts.length && singleFile && !mini) {
-      progress.info(
-        `the app's ${scripts.length} worker and worklet script(s) run from their JavaScript: ` +
-          `"publishSingleFile" builds compile only the app into an image`,
-      );
-    } else if (scripts.length) {
+    const template = library || scripts.length ? readTemplate(host) : null;
+    if (library && template) containers.set(library, appendMachOImage(template, native.image, kernels));
+    else images.push({ image: native.image, names: APP_SECTIONS, kernels });
+    if (scripts.length && template) {
       const sources = scripts.map((s): ScriptSource => {
         const asset = known.get(s.key);
         if (!asset) throw new Error(`${s.key}: the bundle of ${s.source} is not among the app's assets`);
@@ -1045,15 +998,14 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       });
       scriptImages = await buildScriptImages({
         scripts: sources,
+        platform,
         compiler: native.compiler,
         work: join(work, "aot"),
-        removed: removedFeatures(host?.info.features ?? []),
-        workload: host?.info.variant ?? variant,
-        platform,
+        removed: removedFeatures(host.info.features),
+        workload: variant,
         progress,
       });
       inputs.push(...scriptImages.inputs);
-      const template = readTemplate(host!, platform);
       for (const { file, image } of scriptImages.images) {
         containers.set(
           file,
@@ -1066,44 +1018,29 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   }
   const msNative = performance.now() - tn;
   const sidecars: Sidecars = { packs, icu, containers };
-  if (options.payloadOnly && platform === "windows" && windowsSign) {
-    if (signingOptions && signingOptions.enabled !== false && ![...containers.values()].some(Boolean)) {
-      throw new ConfigError(
-        "this --payload-only build produced no Windows DLL to sign; build the executable to sign it",
-      );
-    }
-    const dir = mkdtempSync(join(work, "windows-sign-"));
-    try {
-      for (const [file, bytes] of containers) {
-        if (!bytes) continue;
-        const path = join(dir, file);
-        writeFileSync(path, bytes);
-        await windowsSign(path);
-        containers.set(file, readFileSync(path));
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
+  if (
+    options.payloadOnly &&
+    platform === "windows" &&
+    windowsSign &&
+    signingOptions &&
+    signingOptions.enabled !== false
+  )
+    throw new ConfigError("Signing requires an executable. Omit --payload-only or disable signing.");
   writeSidecars(work, sidecars);
-  if (mini) {
-    if (!host || !native) throw new HostError("--mini requires a workload and a native AOT image.");
+  if (native && host) {
     progress.step("verify mini image");
+    if (platform === "macos" && scriptImages) {
+      const codesign = Bun.which("codesign");
+      if (!codesign)
+        throw new HostError("Mini requires codesign to validate script images. Run xcode-select --install.");
+      for (const { file } of scriptImages.images) signBundle(codesign, join(work, file), AD_HOC, null, log);
+    }
     const warning = checkMiniImage(
       host.exe,
       native.manifestPath,
       scriptImages && { manifest: scriptImages.manifestPath, directory: work },
     );
     if (warning) warnings.push(warning);
-  }
-  // The host refuses an unsigned image library; an embedder who bundles it signs it again.
-  if (options.payloadOnly && platform === "macos" && process.platform === "darwin") {
-    const codesign = Bun.which("codesign");
-    const want = options.sign ?? config.macos.sign;
-    const identity = want === false ? null : (want ?? AD_HOC);
-    for (const [file, bytes] of containers) {
-      if (bytes && codesign && identity) signBundle(codesign, join(work, file), identity, null, log);
-    }
   }
 
   let trimmed: Trimmed | null = null;
@@ -1163,17 +1100,17 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     .update(readPayload(packaged?.payload ?? workPayload).index)
     .digest("hex");
   let image: ImageSymbols | null = null;
-  const holder = singleFile
-    ? packaged && { module: basename(packaged.exe), bytes: new Uint8Array(readFileSync(packaged.exe)) }
-    : { module: appContainer, bytes: containers.get(appContainer) };
-  if (native && holder?.bytes) {
+  const libraryDir = packaged?.bundle ? join(packaged.bundle.app, "Contents", "Frameworks") : outDir;
+  const container = library ? join(libraryDir, library) : null;
+  if (native && packaged) {
     const written = await imageSymbols(native.compiler.path, join(work, "aot"));
-    const address =
-      platform === "macos" ? machOImageAddress(holder.bytes) : imageSectionsAddress(holder.bytes, APP_SECTIONS);
+    const holder = container ?? packaged.exe;
+    const bytes = new Uint8Array(readFileSync(holder));
+    const address = container ? machOImageAddress(bytes) : imageSectionsAddress(bytes, APP_SECTIONS);
     if ("problem" in written)
       warnings.push(`sk symbolicate will not name the functions of the native image: ${written.problem}`);
     else if (address !== null)
-      image = { symbols: written.path, module: holder.module, address, lineOffset: native.lineOffset };
+      image = { symbols: written.path, module: basename(holder), address, lineOffset: native.lineOffset };
   }
   const about = {
     app: { name: config.name, version: config.version, build: payloadHash },
@@ -1218,21 +1155,14 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     native: native && {
       manifest: native.manifestPath,
       imageBytes: native.imageBytes,
-      container: singleFile
-        ? null
-        : join(
-            packaged?.bundle ? join(packaged.bundle.app, "Contents", "Frameworks") : packaged ? outDir : work,
-            appContainer,
-          ),
+      container,
       entry: native.entry,
       compiler: native.compiler.path,
       ms: Math.round(msNative),
       scripts: scriptImages && {
         manifest: scriptImages.manifestPath,
         imageBytes: scriptImages.imageBytes,
-        containers: scriptImages.images.map(({ file }) =>
-          join(packaged?.bundle ? join(packaged.bundle.app, "Contents", "Frameworks") : packaged ? outDir : work, file),
-        ),
+        containers: scriptImages.images.map(({ file }) => join(libraryDir, file)),
       },
     },
     payloadBytes: workPayload.length,
@@ -1302,7 +1232,7 @@ export function summary(r: BuildResult, color = false): string {
   lines.push(
     row(
       "bundle",
-      `${kib(r.bundleBytes)} ${r.variant === "mini" ? "AOT input" : "script"}, ${r.assets.length} asset(s) ${kib(r.assets.reduce((n, a) => n + a.size, 0))}`,
+      `${kib(r.bundleBytes)} ${r.native ? "AOT input" : "script"}, ${r.assets.length} asset(s) ${kib(r.assets.reduce((n, a) => n + a.size, 0))}`,
     ),
     row("payload", `${kib(r.payloadBytes)} ${p.dim(r.skpk)}`),
   );
@@ -1315,7 +1245,7 @@ export function summary(r: BuildResult, color = false): string {
     lines.push(
       row(
         "native",
-        `${mib(r.native.imageBytes)} image ${r.native.container ? `in ${basename(r.native.container)} beside the exe` : "in the exe"}, entry ${r.native.entry} ` +
+        `${mib(r.native.imageBytes)} image in ${r.native.container ? basename(r.native.container) : "the exe"}, entry ${r.native.entry} ` +
           p.dim(r.native.manifest),
       ),
     );

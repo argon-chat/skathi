@@ -7,6 +7,22 @@ mod data;
 mod direct;
 mod module;
 
+/// Selects the calling convention of a compiled Mini operation on the target.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn aot_fn(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut function = syn::parse_macro_input!(item as syn::ItemFn);
+    function.sig.abi = Some(syn::parse_quote!(extern "sysv64"));
+    let x64 = quote::quote!(#[cfg(target_arch = "x86_64")] #function);
+    function.sig.abi = Some(syn::parse_quote!(extern "C"));
+    quote::quote! {
+        #x64
+        #[cfg(target_arch = "aarch64")]
+        #function
+    }
+    .into()
+}
+
 /// Links a mini runtime class and its Rust methods to the pinned AOT table.
 #[doc(hidden)]
 #[proc_macro_attribute]

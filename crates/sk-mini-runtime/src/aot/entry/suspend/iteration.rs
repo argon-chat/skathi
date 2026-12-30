@@ -199,18 +199,15 @@ operation!(word suspended(
     at(c, subject, position, table, kind, before != 0)
 });
 
-unsafe extern "sysv64" fn step_iteration(p: *const *const RuntimeTable, state: u64) -> Step {
+#[skathi_macros::aot_fn]
+unsafe fn step_iteration(p: *const *const RuntimeTable, state: u64) -> Step {
     // SAFETY: the stub retains the active instance and state until both results are read.
     let c = unsafe { calls(p) };
     let result = step(c, state, None);
     Step::finish(c, result)
 }
-unsafe extern "sysv64" fn step_delegation(
-    p: *const *const RuntimeTable,
-    state: u64,
-    sent: u64,
-    mode: u32,
-) -> Step {
+#[skathi_macros::aot_fn]
+unsafe fn step_delegation(p: *const *const RuntimeTable, state: u64, sent: u64, mode: u32) -> Step {
     // SAFETY: the active image holds the iterator and sent value.
     let c = unsafe { calls(p) };
     let result = step(c, state, Some((mode, sent)));
@@ -225,11 +222,8 @@ operation!(value open_enumeration(c, object: u64) {
     state(c, &[enumerator, enc_i32(0)])
 });
 
-unsafe extern "sysv64" fn step_enumeration(
-    p: *const *const RuntimeTable,
-    state: u64,
-    object: u64,
-) -> Step {
+#[skathi_macros::aot_fn]
+unsafe fn step_enumeration(p: *const *const RuntimeTable, state: u64, object: u64) -> Step {
     // SAFETY: both arguments are retained by the executing enumeration stub.
     let c = unsafe { calls(p) };
     let result = (|| {

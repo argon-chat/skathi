@@ -75,7 +75,6 @@ export const groups: readonly ConfigGroup[] = [
       "aot",
       "intl",
       "publishDevtools",
-      "publishJit",
       "publishSingleFile",
       "trim",
       "keep",
@@ -335,36 +334,30 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
     example: "iot",
   },
   aot: {
-    platforms: "Windows x64 only: building for another OS, or on another machine, needs `--no-aot`.",
+    platforms: "Desktop apps built natively on Windows x64 or macOS arm64.",
+    notes: [
+      "[Mini AOT](/guides/aot/) runs a native image without JavaScriptCore. Apple silicon requires a [local toolchain](/guides/aot/#building-on-apple-silicon). Use `--no-aot` for other targets and embedded hosts.",
+      "`sk dev` always runs the JavaScript with hot reload.",
+    ],
     example: true,
   },
   intl: {
     platforms: "Windows and Linux. macOS apps use the system's ICU and always have every locale.",
     notes: [
       "`sk dev` always has every locale.",
-      'With `"full"`, `icu.skpk` ships beside the exe and the app reads it at start. Without it, the app runs as if `"invariant"` and says so on stderr.',
+      'With `"full"`, Mini AOT and single-file builds embed the locale data. Other builds ship `icu.skpk` beside the executable. If the file is missing, the app runs as if `"invariant"` and says so on stderr.',
       "[Best practices](/guides/best-practices/#choose-how-much-locale-data-to-ship) shows what changes in invariant mode.",
     ],
     example: "invariant",
     since: "0.4.0",
   },
   publishDevtools: { example: true },
-  publishJit: {
-    platforms: "Windows x64, with `aot`.",
-    notes: [
-      "Read by `sk publish --aot`; debug builds and builds without AOT keep the JIT. `false` with `publishDevtools` is an error.",
-      "The workload has no WebAssembly either: `sk publish` refuses an app whose image names `WebAssembly`, and lists where.",
-      "[AOT compilation](/guides/aot/#ship-without-the-jit) gives the size and speed measured.",
-    ],
-    example: false,
-    since: "0.6.0",
-  },
   trim: {
     platforms: "Windows x64. On other systems `sk publish` keeps every feature and says so.",
     since: "0.15.0",
     notes: [
       "Experimental: what it finds and cuts may still change. Try the published app before you ship it.",
-      "Read by `sk publish` only; `sk dev` and `sk build` keep every feature. `sk publish --trim` turns it on for one build.",
+      "Read by `sk publish` only. `sk publish --trim` turns it on for one build. Trimming requires a build without AOT.",
       "Code that can make up a name at run time (`eval`, `window[name]`, `'sk-' + kind`, `import(url)`, a worker loaded by URL, `skathi:isolator`, `skathi:ffi`) keeps every feature that `remove` does not name.",
       "[Leave out features the app does not use](/guides/best-practices/#leave-out-features-the-app-does-not-use) has the sizes and what a removed feature does.",
     ],
@@ -375,9 +368,8 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   publishSingleFile: {
     platforms: "Windows and Linux. A macOS app is a bundle: `sk publish` refuses the option for macOS.",
     notes: [
-      "Read by `sk publish` only; `sk build` keeps writing the files beside the exe.",
-      "Without it, `sk publish` writes beside the exe `icu.skpk`, the `packs`, and with AOT `app.image.dll`. With it, all of them go inside the exe and nothing is written beside it.",
-      "The native images stay uncompressed in the exe, so the exe grows by their size; nothing is expanded at start. [AOT compilation](/guides/aot/#one-file-publishsinglefile) has the measurements.",
+      "For JavaScriptCore releases, this setting puts asset packs and any ICU data inside the executable. It has no effect on debug builds.",
+      "On Windows, [Mini AOT](/guides/aot/#what-you-ship) always embeds the main image, assets and ICU data. Worker and audio worklet images still ship beside the executable.",
     ],
     example: true,
     since: "0.6.0",

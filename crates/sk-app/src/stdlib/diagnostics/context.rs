@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
+#[cfg(not(feature = "mini"))]
 use sha2::{Digest, Sha256};
 
 /// The renderer's adapter, as the primary window first reports it.
@@ -20,10 +21,13 @@ pub(crate) fn set_gpu(gpu: Gpu) {
     let _ = GPU.set(gpu);
 }
 
-/// The UUID `sk publish` writes into `symbols/` for a script: the first 16 bytes of its SHA-256 as a
-/// version 4 UUID.
+#[cfg(not(feature = "mini"))]
 pub(crate) fn debug_id(script: &[u8]) -> String {
-    let digest = Sha256::digest(script);
+    debug_id_from_digest(&Sha256::digest(script).into())
+}
+
+/// `sk publish` uses the first 16 bytes of the SHA-256 as a version 4 UUID.
+fn debug_id_from_digest(digest: &[u8; 32]) -> String {
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -34,8 +38,11 @@ pub(crate) fn debug_id(script: &[u8]) -> String {
 pub(crate) fn app_debug_id() -> Option<&'static str> {
     static ID: OnceLock<Option<String>> = OnceLock::new();
     ID.get_or_init(|| {
-        let script = crate::payload::get()?.payload.script()?;
-        Some(debug_id(script.as_bytes()))
+        #[cfg(feature = "mini")]
+        let id = debug_id_from_digest(&crate::mini::SOURCE.get()?.bundle_sha256);
+        #[cfg(not(feature = "mini"))]
+        let id = debug_id(crate::payload::get()?.payload.script()?.as_bytes());
+        Some(id)
     })
     .as_deref()
 }
@@ -44,17 +51,6 @@ fn payload_hash() -> Option<&'static str> {
     static HASH: OnceLock<Option<String>> = OnceLock::new();
     HASH.get_or_init(|| crate::payload::get().map(|l| crate::payload::pack_id(&l.payload)))
         .as_deref()
-}
-
-/// Lines of `sk://app.prod.js` in the native image's input, while the app runs from it.
-pub(super) fn aot_app_lines() -> Option<(u32, u32)> {
-    #[cfg(feature = "native-aot")]
-    if crate::stdlib::runtime::app_native() {
-        let offset = crate::native_aot::source_line_offset()?;
-        let lines = crate::payload::get()?.payload.script()?.lines().count() as u32;
-        return Some((offset, lines.max(1)));
-    }
-    None
 }
 
 struct Machine {
@@ -117,11 +113,7 @@ pub(super) fn context(start_ms: u64) -> Value {
         app.insert("build".into(), json!(hash));
     }
 
-    let engine = if crate::stdlib::runtime::app_native() {
-        "aot"
-    } else {
-        "jit"
-    };
+    let engine = if cfg!(feature = "mini") { "aot" } else { "jit" };
     let mut out = Map::new();
     out.insert("os".into(), Value::Object(os_ctx));
     out.insert("device".into(), Value::Object(device));

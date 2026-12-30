@@ -67,7 +67,7 @@ pub(super) struct Collector {
     since_full: usize,
     todo: Vec<V>,
     marked: Vec<bool>,
-    young: Vec<usize>,
+    reused: Vec<usize>,
     dirty: Vec<bool>,
     remembered: Vec<usize>,
     weak_collections: HashSet<usize>,
@@ -132,7 +132,10 @@ impl Collector {
         let extra = match cell {
             Cell::Aot(cell) => cell.bytes(),
             Cell::Str(s) | Cell::Native(s) => s.capacity(),
-            Cell::List(xs) | Cell::Func(_, xs, _) => xs.capacity() * size_of::<V>(),
+            Cell::List(xs) => xs.capacity() * size_of::<V>(),
+            Cell::Func(_, xs, _) => size_of::<Object>() + xs.capacity() * size_of::<V>(),
+            Cell::Obj(_) => size_of::<Object>(),
+            Cell::Host(_, _, props) if props.object.get().is_some() => size_of::<Object>(),
             Cell::Continue(c, false) => size_of_val(&*c.saved),
             Cell::Map(xs) => xs.capacity() * size_of::<(V, V)>(),
             _ => 0,
@@ -189,6 +192,7 @@ impl Vm {
         self.gc.charge(Collector::bytes(&cell));
         let index = if let Some(i) = self.free.pop() {
             self.gc.reset_slot(i);
+            self.gc.reused.push(i);
             self.heap[i] = Some(cell);
             i
         } else {
@@ -201,7 +205,6 @@ impl Vm {
             self.gc.peak_slots = self.gc.peak_slots.max(self.heap.len());
             self.heap.len() - 1
         };
-        self.gc.young.push(index);
         if matches!(
             self.heap[index],
             Some(Cell::Aot(NativeCell::WeakCollection(_)))
@@ -347,6 +350,13 @@ impl Vm {
         }
         let v = BASE + i as V;
         self.bridge.buffers.trace(v, todo);
+        // Tracing an untouched host function must not materialize its property maps.
+        if let Some(Cell::Host(_, _, props)) = &self.heap[i]
+            && props.object.get().is_none()
+        {
+            todo.push(props.name);
+            return;
+        }
         if let Some(o) = self.props(v) {
             todo.extend(
                 o.fields
@@ -529,8 +539,9 @@ impl Vm {
                 }
             }
         } else {
-            // Every survivor is promoted. No old-to-young edges remain after this sweep.
-            for &i in &self.gc.young {
+            // The dirty bitmap ends at the previous sweep. All slots appended since are young.
+            let appended = self.gc.dirty.len()..self.heap.len();
+            for i in self.gc.reused.iter().copied().chain(appended) {
                 if marked[i] {
                     self.gc.promoted += 1;
                     let cell = self.heap[i].as_ref().unwrap();
@@ -557,7 +568,7 @@ impl Vm {
         let after = before - self.gc.retired.len();
         self.gc.reclaimed += before - after;
         self.gc.allocated = 0;
-        self.gc.young.clear();
+        self.gc.reused.clear();
         for i in self.gc.remembered.drain(..) {
             self.gc.dirty[i] = false;
         }
@@ -587,8 +598,15 @@ impl Vm {
         self.gc.finalizing = true;
         finalizers.run();
         self.gc.finalizing = false;
-        self.free.append(&mut self.gc.retired);
-        if full && self.heap.len() > 2 * after + 2048 {
+        if self.free.is_empty() {
+            std::mem::swap(&mut self.free, &mut self.gc.retired);
+        } else {
+            self.free.append(&mut self.gc.retired);
+        }
+        if !full {
+            return;
+        }
+        if self.heap.len() > 2 * after + 2048 {
             while self.heap.last().is_some_and(Option::is_none) {
                 self.heap.pop();
             }
@@ -599,6 +617,18 @@ impl Vm {
             self.gc.marked.truncate(self.heap.len());
             self.gc.dirty.truncate(self.heap.len());
         }
+        for slots in [
+            &mut self.free,
+            &mut self.gc.retired,
+            &mut self.gc.reused,
+            &mut self.gc.remembered,
+        ] {
+            let reserve = slots.len() + 1024;
+            if slots.capacity() > 2 * reserve {
+                slots.shrink_to(reserve);
+            }
+        }
+        self.native_cells.trim();
     }
 
     fn timing(&mut self, elapsed: Duration, full: bool, previous: Duration) {
@@ -663,6 +693,60 @@ mod tests {
         vm.gc.verify = true;
         vm.gc.slice_stress = true;
         vm
+    }
+
+    #[test]
+    fn promise_all_traces_partial_results_until_settlement() {
+        let mut vm = test_vm();
+        let first = vm.string("first".into());
+        let last = vm.promise_new();
+        let input = vm.array(vec![first, last]);
+        let group = vm.aggregate("Promise.all", input);
+        vm.scoped_roots(&[group, last], |vm| {
+            vm.drain_jobs();
+            vm.collect(true);
+            assert_eq!(vm.promise_state(group), None);
+            assert_eq!(vm.str_ref(first), Some("first"));
+            let second = vm.string("second".into());
+            vm.promise_settle(last, false, second);
+            vm.drain_jobs();
+            vm.collect(false);
+            vm.collect_incremental();
+            let result = vm.promise_state(group).unwrap().unwrap();
+            assert_eq!(vm.items(result).unwrap(), &[first, second]);
+            assert_eq!(vm.str_ref(second), Some("second"));
+        });
+    }
+
+    #[test]
+    fn host_function_properties_are_lazy_and_trace_only_the_current_name() {
+        let mut vm = test_vm();
+        let name = vm.string("callback".into());
+        let function = vm.alloc(Cell::host(0, 0, name, 2));
+        vm.scoped_roots(&[function], |vm| {
+            vm.collect(true);
+            assert!(
+                matches!(vm.cell(function), Some(Cell::Host(_, _, p)) if p.object.get().is_none())
+            );
+            assert_eq!(vm.str_ref(name), Some("callback"));
+            assert_eq!(vm.host_descriptor(function, "name"), Some((name, 4, None)));
+            assert_eq!(
+                vm.host_descriptor(function, "length"),
+                Some((num(2.), 4, None))
+            );
+            assert!(vm.host_keys(function, false).is_empty());
+
+            let renamed = vm.string("renamed".into());
+            vm.define_data(function, "name", renamed, 0);
+            vm.collect(false);
+            vm.collect_incremental();
+            assert!(vm.cell(name).is_none());
+            assert_eq!(
+                vm.host_descriptor(function, "name"),
+                Some((renamed, 7, None))
+            );
+            assert_eq!(vm.str_ref(renamed), Some("renamed"));
+        });
     }
 
     #[test]
@@ -864,5 +948,55 @@ mod tests {
             Some(MAX_IMAGE_CELLS - 1)
         );
         assert_eq!(idx(atoms::ATOMS), None);
+    }
+
+    #[test]
+    fn minor_sweeps_both_reused_and_appended_slots() {
+        let mut vm = test_vm();
+        vm.array(vec![]);
+        vm.array(vec![]);
+        let tail = vm.array(vec![]);
+        vm.scoped_roots(&[tail], |vm| vm.collect(true));
+        let old_len = vm.heap.len();
+        let reused = vm.array(vec![]);
+        let dead_reused = vm.array(vec![]);
+        for _ in 0..vm.free.len() {
+            vm.array(vec![]);
+        }
+        let appended = vm.array(vec![]);
+        let dead_appended = vm.array(vec![]);
+        assert!(idx(dead_reused).unwrap() < old_len);
+        assert_eq!(idx(appended), Some(old_len));
+        vm.scoped_roots(&[reused, appended], |vm| vm.collect(false));
+        assert_eq!(vm.gc.promoted, 2);
+        assert!(vm.gc.was_marked(reused));
+        assert!(vm.gc.was_marked(appended));
+        assert!(vm.cell(dead_reused).is_none());
+        assert!(vm.cell(dead_appended).is_none());
+    }
+
+    #[test]
+    fn full_sweeps_release_large_scratch_buffers_and_reuse_holes() {
+        let mut vm = test_vm();
+        for _ in 0..8192 {
+            vm.array(vec![]);
+        }
+        let tail = vm.array(vec![]);
+        let len = vm.heap.len();
+        assert!(vm.gc.reused.is_empty());
+        vm.scoped_roots(&[tail], |vm| {
+            vm.collect(true);
+            assert!(vm.free.len() >= 8192);
+            assert!(vm.gc.retired.capacity() < 8192);
+            for _ in 0..8192 {
+                vm.array(vec![]);
+            }
+            assert_eq!(vm.heap.len(), len);
+            assert!(vm.gc.reused.capacity() >= 8192);
+            vm.collect(true);
+            assert!(vm.gc.reused.capacity() < 8192);
+            assert!(vm.gc.retired.capacity() < 8192);
+            assert!(vm.gc.was_marked(tail));
+        });
     }
 }

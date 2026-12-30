@@ -161,12 +161,14 @@ impl StringImpl {
     }
 }
 
-unsafe extern "sysv64" fn compare(a: &StringImpl, b: &StringImpl) -> i64 {
+#[skathi_macros::aot_fn]
+unsafe fn compare(a: &StringImpl, b: &StringImpl) -> i64 {
     // SAFETY: the AOT stub handles ropes before passing the two flat strings.
     unsafe { a.units().cmp(b.units()) as i64 }
 }
 
-unsafe extern "sysv64" fn equal(a: &StringImpl, b: &StringImpl) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn equal(a: &StringImpl, b: &StringImpl) -> usize {
     // SAFETY: both operations take the same resolved StringImpl pointers.
     usize::from(a.length == b.length && unsafe { compare(a, b) } == 0)
 }

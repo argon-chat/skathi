@@ -187,33 +187,31 @@ const page = {
                     <p class="bench-unit">{group.unit}</p>
                     <dl class="call-group">
                       {group.rows.map((row) => (
-                        <div class="call-row" data-ours={row.name === "Skathi" ? "" : undefined}>
+                        <div class="call-row" data-ours={row.name === group.highlight ? "" : undefined}>
                           <dt class="call-name">{row.name}</dt>
                           <dd class="call-track" aria-hidden="true">
                             <span class="call-bar" style={`--share: ${(row.value / group.max) * 100}%`} />
                           </dd>
                           <dd class="call-value">
-                            <strong class:list={{ "candy-text": row.name === "Skathi" }}>{row.label}</strong>
+                            <strong class:list={{ "candy-text": row.name === group.highlight }}>{row.label}</strong>
                             <small>{row.how}</small>
                           </dd>
                         </div>
                       ))}
                     </dl>
+                    <div class="bench-foot">
+                      <span>{group.setup}</span>
+                      <span class="bench-links">
+                        <a href={`${guides.comparison}#${group.anchor}`}>{copy.bench.method}</a>
+                        <a href={`${repository}/tree/master/benches/comparison`} target="_blank" rel="noreferrer">
+                          {copy.bench.reproduce}
+                        </a>
+                      </span>
+                    </div>
                   </div>
                 ))
               }
             </div>
-            <figcaption class="bench-foot">
-              <span>
-                {copy.bench.setup}
-              </span>
-              <span class="bench-links">
-                <a href={`${guides.comparison}#how-it-was-measured`}>{copy.bench.method}</a>
-                <a href={`${repository}/tree/master/benches/comparison`} target="_blank" rel="noreferrer"
-                  >{copy.bench.reproduce}</a
-                >
-              </span>
-            </figcaption>
           </figure>
         </div>
       </section>

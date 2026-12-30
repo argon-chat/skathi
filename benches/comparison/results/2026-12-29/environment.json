@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-29",
+  "os": "Microsoft Windows 11 Pro Insider Preview",
+  "os_build": "29683",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "cores": 16,
+  "logical_cpus": 32,
+  "installed_ram_bytes": 103079215104.0,
+  "graphics": [
+    {
+      "name": "NVIDIA GeForce RTX 5070",
+      "driver": "32.0.16.1692",
+      "width": 2560,
+      "height": 1440,
+      "hz": 164
+    },
+    {
+      "name": "NVIDIA GeForce RTX 3070 Ti",
+      "driver": "32.0.16.1692",
+      "width": 2560,
+      "height": 1440,
+      "hz": 164
+    },
+    {
+      "name": "AMD Radeon(TM) Graphics",
+      "driver": "32.0.21043.1005",
+      "width": 3840,
+      "height": 2160,
+      "hz": 60
+    }
+  ],
+  "windows_power_scheme": "Power Scheme GUID: 9c4fe4d6-637b-4f7f-8996-3d4e1eaa542f  (Ultimate Performance)",
+  "skathi_revision": "d3be1c2b914b5d0164abcdc3293690fdff21f0da",
+  "bun": "1.5.0",
+  "node": "v24.19.0",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "vue": "3.5.45",
+  "runtime_max_prelaunch_system_cpu_pct": 15,
+  "runtime_max_average_system_cpu_pct": 25,
+  "redjs_revision": "9c12f1cedeef49bcf5b666ee8db54b255d26039c",
+  "runtime_runs": 3,
+  "vue_table_version": "3.5.41",
+  "vue_table_max_prelaunch_system_cpu_pct": 15,
+  "vue_table_bundle_sha256": "bdc4cecde760525c5d985044ab3d78146b53042c2ed4494449e3897a0cac517c",
+  "vue_table_image_sha256": "af7ec648bcf6fc59d7547741e1011bf65dddcb17f001dce3903c0f24675e9bb9",
+  "bundle_sha256": "ce498d579fd2013460669791101e1591b7e6d73d48b75ec9ce06bfa420009a87",
+  "image_sha256": "e3c458f8d1be12dada89fdae0515805b76923e4e04929f8c60622a3ab85ad76c"
+}

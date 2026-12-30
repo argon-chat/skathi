@@ -63,7 +63,7 @@ describe("pretty output", () => {
         "  = help: Fix the syntax error; if the file is valid for the bundler, report it as a bug in sk check.",
         "  = see: sk explain SK0002",
         "",
-        "warning[SK2001]: `eval` runs interpreted under AOT, without a JIT",
+        "warning[SK2001]: `eval` is unavailable in Mini AOT",
         " --> utf16.ts:1:44",
         "  |",
         '1 | export const run = (face = "😀") => face + eval("1");',

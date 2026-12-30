@@ -238,6 +238,36 @@ fn native_cold_atlas_cancels_evictions_and_batches_oversized_tiles() -> Result<(
 
 #[test]
 #[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
+fn native_cold_atlas_reuses_small_uploads_and_grows_for_busy_frames() -> Result<()> {
+    let device = Device::new()?;
+    let atlas = Atlas::new(device.clone());
+    let pool = || {
+        let state = atlas.state.lock();
+        let uploads = &state.backend.uploads;
+        (uploads.allocations(), uploads.pooled_bytes())
+    };
+    let tile = cached(&atlas, &glyph(0, false), size(5, 3), &[73; 15])?;
+    assert_eq!(read_tile(&device, &atlas, tile, 1)?, vec![73; 15]);
+    assert_eq!(pool(), (1, 256 * 1024));
+
+    let pixels = vec![42; 256 * 1024];
+    let first = cached(&atlas, &image(1), size(256, 256), &pixels)?;
+    let next = cached(&atlas, &image(2), size(1, 1), &[19; 4])?;
+    assert_eq!(read_tile(&device, &atlas, first, 4)?, pixels);
+    assert_eq!(read_tile(&device, &atlas, next, 4)?, vec![19; 4]);
+    assert_eq!(pool(), (2, 256 * 1024 + 4 * 1024 * 1024));
+
+    let photo = vec![99; 512 * 512 * 4];
+    for index in 3..8 {
+        cached(&atlas, &image(index), size(512, 512), &photo)?;
+    }
+    atlas.snapshot(std::iter::empty())?;
+    assert_eq!(pool(), (3, 8 * 1024 * 1024));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native D3D12 hardware adapter; run explicitly on Windows"]
 fn native_cold_atlas_one_submit_per_photo_frame_and_reuses_retired_pages() -> Result<()> {
     let device = Device::new()?;
     let atlas = Atlas::new(device.clone());

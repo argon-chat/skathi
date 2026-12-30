@@ -15,6 +15,7 @@ export default defineConfig({
   site,
   output: "static",
   redirects: {
+    "/compare": "/comparison/",
     "/std/declarations": "/std/",
     "/web-platform/declarations": "/web-platform/",
   },

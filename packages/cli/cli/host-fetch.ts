@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { dirname, join } from "node:path";
 import type { CompilerInfo } from "../aot/pin";
 import { unpackSymbols } from "./breakpad";
-import { DESKTOP, EDITIONS, type Edition, isEdition, type Variant } from "./config";
+import { DESKTOP, EDITIONS, type Edition, isEdition, miniVariant, type Variant } from "./config";
 import {
   CLI_VERSION,
   cachedHost,
@@ -46,7 +46,7 @@ export interface HostManifestEntry {
   info: HostInfo;
   /** A host that links only the root ICU locale: the full data, gzipped (`<package>.dat` once cached). */
   icu?: { file: string; sha256: string; size: number };
-  /** A host with the native AOT loader: the empty container native images are written into, gzipped (`skimage.dll` once cached). */
+  /** Mini's empty image container, gzipped (skimage.dll or libskimage.dylib). */
   imageTemplate?: { file: string; sha256: string; size: number };
   /** Where the parts of the host lie that `sk publish` can cut out, gzipped (`trim.json` once cached). */
   trim?: { file: string; sha256: string; size: number };
@@ -356,7 +356,8 @@ export async function resolveOrFetchHost(options: ResolveOptions): Promise<Resol
   try {
     return resolveHost(options);
   } catch (e) {
-    const named = options.host ?? process.env.SK_HOST;
+    const named =
+      options.host ?? (miniVariant(options.variant) ? process.env.SK_MINI_HOST : undefined) ?? process.env.SK_HOST;
     const cross = (options.platform ?? currentPlatform()) !== currentPlatform();
     if (!(e instanceof HostError) || named || cross || process.env.SK_HOST_OFFLINE === "1") throw e;
     try {

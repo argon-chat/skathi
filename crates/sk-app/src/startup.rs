@@ -32,8 +32,6 @@ fn run_host(standalone: bool) {
     #[cfg(sk_devtools)]
     let process_ns = sk_tree::surface::monotonic_ns();
     isolator::run_helper_if_requested();
-    #[cfg(sk_aot_kernels)]
-    crate::native_aot::kernels::answer_query();
     // The one parse of the command line; consumers never read `std::env::args()`.
     let args = sk_desktop::args::process();
     #[cfg(sk_devtools)]
@@ -151,9 +149,9 @@ fn start(cx: &mut App) {
     shutdown::observe_appkit_termination();
     #[cfg(target_os = "macos")]
     graphics::observe_metal_device_loss(cx);
-    #[cfg(all(sk_devtools, any(feature = "no-jit", feature = "mini")))]
+    #[cfg(all(sk_devtools, feature = "mini"))]
     let devtools_available = crate::prod::devtools_allowed();
-    #[cfg(all(sk_devtools, not(any(feature = "no-jit", feature = "mini"))))]
+    #[cfg(all(sk_devtools, not(feature = "mini")))]
     let devtools_available = true;
     sk_elements::init(cx);
     publish_app_root();
@@ -201,19 +199,6 @@ fn start(cx: &mut App) {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     sk_desktop::touch::install(None);
 
-    #[cfg(feature = "native-aot")]
-    if let Err(summary) = crate::native_aot::prepare() {
-        eprintln!("[native-aot] {summary}");
-        let embedded =
-            payload::get().is_some_and(|l| matches!(l.source, payload::Source::Embedder(_)));
-        if !embedded {
-            payload::message_box(&summary);
-            std::process::exit(3);
-        }
-        embed::finished(false, summary);
-        cx.quit();
-        return;
-    }
     let setup_result = jsc::install(
         cx,
         &cfg,

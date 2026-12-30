@@ -19,7 +19,8 @@ fn caught(c: &mut Calls<'_>, token: u64) -> ResultOf<u64> {
 
 macro_rules! operation {
     ($slot:ident, $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(p: Ptr, $($arg: $ty),*) -> OperationResult {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(p: Ptr, $($arg: $ty),*) -> OperationResult {
             // SAFETY: the stub supplies this instance and keeps its arguments live.
             let $c = unsafe { calls(p) };
             let run = |$c: &mut Calls<'_>| -> ResultOf<u64> { $body };
@@ -30,7 +31,8 @@ macro_rules! operation {
         }
     };
     (leaf $slot:ident, $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(p: Ptr, $($arg: $ty),*) -> u64 {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(p: Ptr, $($arg: $ty),*) -> u64 {
             // SAFETY: the stub supplies this instance and keeps its arguments live.
             let $c = unsafe { calls(p) };
             let run = |$c: &mut Calls<'_>| -> ResultOf<u64> { $body };
@@ -38,7 +40,8 @@ macro_rules! operation {
         }
     };
     (void $slot:ident, $name:ident($c:ident $(, $arg:ident: $ty:ty)*) $body:block) => {
-        unsafe extern "sysv64" fn $name(p: Ptr, $($arg: $ty),*) -> u64 {
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(p: Ptr, $($arg: $ty),*) -> u64 {
             // SAFETY: the stub supplies this instance and keeps its arguments live.
             let $c = unsafe { calls(p) };
             let run = |$c: &mut Calls<'_>| -> ResultOf<()> { $body };
@@ -59,13 +62,18 @@ macro_rules! register {
     (@one $kind:ident $($rest:tt)*) => {operation!($kind $($rest)*);};
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn is_namespace() {
+unsafe fn is_namespace() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!("mov x2, x26", "b {target}", target = sym namespace_owner);
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!("mov rdx, r13", "jmp {target}", target = sym namespace_owner);
 }
 
-unsafe extern "sysv64" fn namespace_owner(value: u64, id: u32, p: Ptr) -> u64 {
-    // SAFETY: the leaf ABI omits the instance, pinned in r13 by the caller.
+#[skathi_macros::aot_fn]
+unsafe fn namespace_owner(value: u64, id: u32, p: Ptr) -> u64 {
+    // SAFETY: the leaf ABI omits the instance, pinned by the caller.
     u64::from(unsafe { calls(p) }.globals.loader.owners.get(&value) == Some(&id))
 }
 

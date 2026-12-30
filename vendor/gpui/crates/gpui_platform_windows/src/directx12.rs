@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use windows::{Win32::Graphics::Direct3D12::ID3D12Device, core::Interface};
 
@@ -13,6 +14,13 @@ pub use video::{RendererD3D11Handle, ensure_renderer_d3d11_device, renderer_d3d1
 
 pub use adapter::gpu_adapters;
 pub use renderer::DirectXRenderer;
+
+static PREWARM_BUILTINS: AtomicBool = AtomicBool::new(true);
+
+/// Whether new D3D12 renderers prepare built-in pipelines before their first use.
+pub fn set_builtin_pipeline_prewarm(enabled: bool) {
+    PREWARM_BUILTINS.store(enabled, Ordering::Relaxed);
+}
 
 struct Published {
     generation: u64,

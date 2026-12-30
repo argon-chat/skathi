@@ -9,7 +9,7 @@ import { readHandshake, Wire } from "../src/wire";
 import { session } from "./_devtools-session";
 import { until } from "./_edited-app";
 import { withFirstFrame } from "./_first-frame";
-import { build, miniHost, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
+import { build, miniHost, miniPlatform, miniWorkDir, removeMiniWorkDir } from "./_mini-app";
 import { controls } from "./_native-inspector";
 
 const enabled = miniHost && hostInfo(miniHost).devtools;
@@ -21,7 +21,7 @@ test.skipIf(!enabled)(
     const target = join(work, "source");
     const name = "mini-devtools";
     try {
-      create(target, { name, template: "minimal", platforms: ["windows"], agents: "none" });
+      create(target, { name, template: "minimal", platforms: [miniPlatform], agents: "none" });
       appendFileSync(
         join(target, "src", "main.ts"),
         `

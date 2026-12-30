@@ -1,0 +1,148 @@
+:root {
+  background-color: #121b22;
+}
+.page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 28px;
+  gap: 20px;
+  font-family: "Segoe UI";
+  color: #eff5f8;
+  font-size: 15px;
+  background: linear-gradient(140deg, #162630, #111a23);
+}
+.top,
+.rail,
+.line,
+.menu,
+footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.top,
+footer {
+  justify-content: space-between;
+}
+section {
+  display: flex;
+  flex-direction: column;
+}
+.overline {
+  color: #79d9be;
+  font-size: 11px;
+  letter-spacing: 2px;
+  font-weight: 700;
+}
+h1 {
+  margin: 4px 0 0;
+  font-size: 31px;
+  font-weight: 600;
+}
+.count {
+  padding: 8px 14px;
+  background-color: #213e40;
+  border-radius: 20px;
+  font-size: 14px;
+  color: #94f4d0;
+  font-weight: 600;
+}
+.rail {
+  width: 100%;
+  gap: 5px;
+  height: 6px;
+}
+.block {
+  height: 6px;
+  flex: 1;
+  background-color: #354c5b;
+  border-radius: 3px;
+  min-width: 0;
+}
+.filled {
+  background-color: #81e9c2;
+}
+button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  font-family: "Segoe UI";
+  font-size: 14px;
+  color: #e8f4fa;
+  border: 1px solid #405663;
+  border-radius: 9px;
+  background-color: #253948;
+  font-weight: 600;
+  white-space: nowrap;
+}
+button:hover {
+  background-color: #39556a;
+}
+button:disabled {
+  opacity: 0.4;
+}
+.menu button {
+  flex: 1;
+}
+.list {
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.line {
+  background-color: #20303c;
+  border-radius: 12px;
+  padding: 13px 10px 13px 14px;
+  gap: 16px;
+}
+.mark {
+  width: 76px;
+  background-color: #7ce0bb;
+  border-color: #7ce0bb;
+  color: #102920;
+}
+.mark:hover {
+  background-color: #b1f5da;
+}
+.packed {
+  background-color: #284341;
+  border-color: #41655d;
+  color: #9de4cc;
+}
+.packed:hover {
+  background-color: #386451;
+}
+.label {
+  flex: 1;
+  font-weight: 600;
+  font-size: 16px;
+}
+.muted {
+  color: #9eb4bf;
+}
+.remove {
+  background-color: transparent;
+  border-color: transparent;
+  color: #91a9b9;
+  font-size: 13px;
+  font-weight: 400;
+}
+.remove:hover {
+  background-color: #493034;
+  color: #ffb6b0;
+}
+footer {
+  border-top: 1px solid #374951;
+  padding-top: 16px;
+}
+.hint {
+  color: #a4b9c9;
+}
+.ready {
+  color: #8af1bc;
+}

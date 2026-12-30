@@ -56,7 +56,7 @@ A call into the host is not free: it crosses out of JavaScript and checks every 
 | 1,024 floats     | about 490 ns    | about 310 ns     | `Simd`         |
 | 1,048,579 floats | about 520 µs    | about 131 µs     | `Simd`, by far |
 
-The table rounds the AOT rows of the chart. So: pass a whole batch in one call, never one call per element. And measure with the sizes your app really has. The crossover moves with the formula.
+The table rounds the AOT rows of the chart, measured on the former JavaScriptCore AOT runtime in Skathi 0.13. Pass a whole batch in one call. And measure with the sizes your app really has. The crossover moves with the formula.
 
 ## What Simd can do
 
@@ -149,7 +149,7 @@ try {
 
 Four `Simd` calls are four passes over the data, and the results in between need arrays to live in. A kernel describes the whole expression once and runs it in one pass.
 
-<KernelDiagram caption="The length of 1,048,579 2D vectors under AOT on Windows x64: four calls against one kernel over the same Float32Array views." />
+<KernelDiagram caption="The length of 1,048,579 2D vectors under JavaScriptCore AOT in Skathi 0.13 on Windows x64, four calls against one kernel over the same Float32Array views." />
 
 ```ts
 import { Simd } from "skathi:intrinsics";
@@ -228,13 +228,13 @@ No array of differences is ever written. For a sum of squared differences, `cons
 
 How a kernel runs depends on how it was written and how the app was built:
 
-| Kernel                               | Under the JIT          | With `sk build --aot`                                       |
-| ------------------------------------ | ---------------------- | ----------------------------------------------------------- |
-| A common shape, such as a length     | a built-in native loop | a built-in native loop                                      |
-| An inline arrow with its own formula | a plan, run in blocks  | a loop of its own: AVX2 on Windows x64, NEON on macOS arm64 |
-| A named function passed in           | a plan, run in blocks  | a plan, run in blocks                                       |
+| Kernel                               | Under the JIT          | With `sk build --aot`                    |
+| ------------------------------------ | ---------------------- | ---------------------------------------- |
+| A common shape, such as a length     | a built-in native loop | a built-in native loop                   |
+| An inline arrow with its own formula | a plan, run in blocks  | AVX2 on Windows or NEON on Apple silicon |
+| A named function passed in           | a plan, run in blocks  | a plan, run in blocks                    |
 
-A plan processes the batch in blocks and keeps the values in between in a small scratch area. A generated loop keeps them in registers. On a relative difference, `|x − y| / (|x| + |y|)`, over a million pairs, the inline kernel took 93 µs under AOT and the named one 223 µs.
+A plan processes the batch in blocks and keeps the values in between in a small scratch area. A generated loop keeps them in registers. On a relative difference, `|x − y| / (|x| + |y|)`, over a million pairs, the inline kernel took 93 µs under JavaScriptCore AOT in Skathi 0.13 and the named one 223 µs.
 
 So write the arrow inline in the `Simd.kernelF32(…)` call when the formula is yours. A generated loop is small: around 120 bytes for that formula. The [AOT guide](/guides/aot/#tight-loops) covers the build side.
 

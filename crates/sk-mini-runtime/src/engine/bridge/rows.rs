@@ -53,11 +53,11 @@ unsafe extern "C" fn rjs_row_shape(
         ) => None,
         Some(_) => Some(base),
     };
-    enc(m.alloc(Cell::Obj(Object {
+    enc(m.alloc(Cell::Obj(Box::new(Object {
         fields,
         proto,
         ..Default::default()
-    })))
+    }))))
 }
 
 #[unsafe(no_mangle)]
@@ -93,11 +93,11 @@ unsafe extern "C" fn rjs_row_make(
         *dest = value;
     }
     let proto = shape.proto;
-    enc(m.alloc(Cell::Obj(Object {
+    enc(m.alloc(Cell::Obj(Box::new(Object {
         fields,
         proto,
         ..Default::default()
-    })))
+    }))))
 }
 
 #[cfg(test)]

@@ -59,12 +59,17 @@ impl Calls<'_> {
     }
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn poison_cell() {
+unsafe fn poison_cell() {
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!("mov x3, x29", "b {check}", check = sym poison_at_frame);
+    #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!("mov rcx, rbp", "jmp {check}", check = sym poison_at_frame);
 }
 
-unsafe extern "sysv64" fn poison_at_frame(p: Ptr, value: u64, function: u32, frame: usize) {
+#[skathi_macros::aot_fn]
+unsafe fn poison_at_frame(p: Ptr, value: u64, function: u32, frame: usize) {
     const ENGINE_FRAME: u32 = 1 << 30;
     const LENT: u32 = 1 << 31;
     // Mini has no interpreted JSFunction callees to inspect on an engine call frame.
@@ -94,7 +99,8 @@ fn header(cell: &NativeCell) -> u64 {
     unsafe { (cell.address() as *const u64).read() }
 }
 
-unsafe extern "sysv64" fn host_result(p: Ptr, value: u64, function: u64, kinds: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn host_result(p: Ptr, value: u64, function: u64, kinds: u32) {
     // SAFETY: the stub retains the function and result while reporting this mismatch.
     let c = unsafe { calls(p) };
     c.fail(format!(
@@ -115,7 +121,8 @@ fn integer_as_written(value: u64, written: u32) -> bool {
         })
 }
 
-unsafe extern "sysv64" fn check_integer(p: Ptr, value: u64, written: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn check_integer(p: Ptr, value: u64, written: u32) {
     if !integer_as_written(value, written) {
         // SAFETY: the stub reports a result from the current invocation.
         unsafe { calls(p) }.fail(format!(
@@ -125,14 +132,8 @@ unsafe extern "sysv64" fn check_integer(p: Ptr, value: u64, written: u32) {
     }
 }
 
-unsafe extern "sysv64" fn check_fresh(
-    p: Ptr,
-    result: u64,
-    before: u64,
-    builtin: u32,
-    receiver: u64,
-    first: u64,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn check_fresh(p: Ptr, result: u64, before: u64, builtin: u32, receiver: u64, first: u64) {
     // SAFETY: the caller holds all three values live across the check.
     let c = unsafe { calls(p) };
     if !c
@@ -164,13 +165,8 @@ unsafe extern "sysv64" fn check_fresh(
     ));
 }
 
-unsafe extern "sysv64" fn false_proof(
-    p: Ptr,
-    value: u64,
-    function: u32,
-    position: u32,
-    proof: u32,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn false_proof(p: Ptr, value: u64, function: u32, position: u32, proof: u32) {
     // SAFETY: the reporting stub holds this frame until it returns to the guard.
     unsafe { calls(p) }.fail(format!(
         "AOT proof {} failed at function {function}, position {position}. Expected mask {:#x}, found {value:#x}.",
@@ -178,7 +174,8 @@ unsafe extern "sysv64" fn false_proof(
     ));
 }
 
-unsafe extern "sysv64" fn stale_load(p: Ptr, function: u32, position: u32) {
+#[skathi_macros::aot_fn]
+unsafe fn stale_load(p: Ptr, function: u32, position: u32) {
     // SAFETY: the reporting stub holds this frame until it returns to the guard.
     unsafe { calls(p) }.fail(format!(
         "AOT load elimination check failed at function {function}, position {position}. Memory changed after the first load."

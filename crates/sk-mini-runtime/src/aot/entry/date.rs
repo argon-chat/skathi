@@ -321,7 +321,8 @@ fn field(id: u32, instant: i64) -> Result<u64, String> {
     } as i32))
 }
 
-unsafe extern "sysv64" fn iso(p: *const *const RuntimeTable, ms: f64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn iso(p: *const *const RuntimeTable, ms: f64) -> u64 {
     // SAFETY: the stub supplies the current instance and an unboxed timestamp.
     let c = unsafe { super::operations::calls(p) };
     if !ms.is_finite() || ms.abs() > calendar::LIMIT {
@@ -332,7 +333,8 @@ unsafe extern "sysv64" fn iso(p: *const *const RuntimeTable, ms: f64) -> u64 {
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn now(_instance: *const *const RuntimeTable) -> f64 {
+#[skathi_macros::aot_fn]
+unsafe fn now(_instance: *const *const RuntimeTable) -> f64 {
     now_ms()
 }
 
@@ -384,6 +386,7 @@ mod tests {
 
     #[test]
     fn parse_utc_local_and_annotated_time_zones() {
+        #[cfg(windows)]
         redjs::icu::initialize().unwrap();
         for ms in [
             -8640000000000000,

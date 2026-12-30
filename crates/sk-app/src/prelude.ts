@@ -10,8 +10,7 @@ globalThis.__SK_CSS__ = [];
 // polyfill cannot half-succeed at rewriting it.
 Object.defineProperty(globalThis, "isSk", { value: true, writable: false, enumerable: true, configurable: false });
 
-// AOT locks engine builtins before entering the compiled application. Keep
-// public event methods stable and change only their private delegate on reload.
+// Keep public event methods stable and change only their private delegate on reload.
 (() => {
   type Method = (...args: unknown[]) => unknown;
   type Methods = { add?: Method | undefined; remove?: Method | undefined; dispatch?: Method | undefined };
@@ -51,8 +50,7 @@ Object.defineProperty(globalThis, "isSk", { value: true, writable: false, enumer
           const method = delegate?.[key] ?? native[key];
           return method ? method(...args) : key === "dispatch" ? true : undefined;
         },
-        // The window prelude still composes its bootstrap wrapper; AOT applies
-        // its existing builtin locks after both preludes have completed.
+        // The window prelude wraps these methods during bootstrap.
         configurable: true,
         writable: true,
       });

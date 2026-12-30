@@ -275,7 +275,8 @@ fn collection(c: &mut Calls<'_>, request: u32, map: bool) -> Result<u64, String>
     collections::from_data(c, map, Some(root), pairs)
 }
 
-pub(super) unsafe extern "sysv64" fn collection_from_data<const MAP: bool>(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn collection_from_data<const MAP: bool>(
     instance: *const *const RuntimeTable,
     request: u32,
 ) -> OperationResult {
@@ -287,7 +288,8 @@ pub(super) unsafe extern "sysv64" fn collection_from_data<const MAP: bool>(
     }
 }
 
-pub(super) unsafe extern "sysv64" fn new_from_data(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn new_from_data(
     instance: *const *const RuntimeTable,
     request: u32,
 ) -> OperationResult {

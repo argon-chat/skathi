@@ -219,13 +219,8 @@ fn matches_answer(c: &mut Calls<'_>, base: u64, answer: u64, key: u32, flags: u3
     }
 }
 
-pub(super) unsafe extern "sysv64" fn stale_answer(
-    p: Ptr,
-    base: u64,
-    answer: u64,
-    key: u32,
-    flags: u32,
-) {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn stale_answer(p: Ptr, base: u64, answer: u64, key: u32, flags: u32) {
     // SAFETY: this inquiry uses the current instance without invoking getters or proxy traps.
     let c = unsafe { calls(p) };
     if matches_answer(c, base, answer, key, flags) == Some(false) {
@@ -240,7 +235,8 @@ pub(super) unsafe extern "sysv64" fn stale_answer(
     }
 }
 
-pub(super) unsafe extern "sysv64" fn stale_member(p: Ptr, receiver: u64, read: u64, form: u32) {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn stale_member(p: Ptr, receiver: u64, read: u64, form: u32) {
     // SAFETY: the stub holds the receiver and any previously read callee live.
     let c = unsafe { calls(p) };
     if let Some(&id) = BOXED_METHODS.get(form as usize)

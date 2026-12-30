@@ -18,6 +18,15 @@ const labels = {
     electron: "含 73 个文件的目录",
     tauri: "单个 exe 文件和 WebView2",
   },
+  runtimes: {
+    title: "Skathi 在 Windows x64 上的内存占用（3 次启动的中位数）",
+    resident: "空闲时的专用工作集",
+    total: "空闲时的总工作集",
+    commit: "空闲时的专用提交量",
+    jit: "JavaScriptCore JIT",
+    aot: "JavaScriptCore AOT（旧版）",
+    mini: "Mini AOT",
+  },
   calls: {
     title: "原生调用耗时（5 次测试的中位数）",
     add: "单次调用 `add(a, b)`",

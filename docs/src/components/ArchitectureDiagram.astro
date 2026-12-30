@@ -30,9 +30,9 @@ const stages = [
   {
     y: 172,
     tone: "pink",
-    title: "JavaScriptCore",
+    title: "Script runtime",
     chips: ["Vue", "Svelte"],
-    lines: ["Your components and the Skathi runtime.", "Handlers, timers and promises run here."],
+    lines: ["JavaScriptCore by default, Mini for AOT.", "Handlers, timers and promises run here."],
   },
   {
     y: 296,
@@ -90,7 +90,7 @@ const chipWidth = (label: string) => Math.round(label.length * 7.4 + 22);
   <svg
     viewBox="0 0 1200 882"
     role="img"
-    aria-label="Skathi's architecture. An app's components, styles and configuration are built into a payload, with a native image under AOT. In the host process, one UI thread runs JavaScriptCore, the element tree, style and layout, and paint, which goes to the GPU and the window. Rust platform services sit beside it and are called from JavaScript. Other threads decode images, play video, render audio, and run tasks and Web Workers, and hand over finished work or messages."
+    aria-label="Skathi's architecture. An app's components, styles and configuration are built into a payload, with a native image under AOT. In the host process, one UI thread runs JavaScriptCore or Mini, the element tree, style and layout, and paint, which goes to the GPU and the window. Rust platform services sit beside it and are called from JavaScript. Other threads decode images, play video, render audio, and run tasks and Web Workers, and hand over finished work or messages."
   >
     <defs>
       <marker id="arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">

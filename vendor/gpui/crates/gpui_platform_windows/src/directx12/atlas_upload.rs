@@ -14,6 +14,7 @@ use super::{
     device::{Device, KeepAlive, TextureLocation, transitions},
 };
 
+const SMALL_PAGE_BYTES: usize = 256 * 1024;
 const PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IDLE_PAGES: usize = 2;
 const IDLE_FLUSHES: u8 = 4;
@@ -115,14 +116,18 @@ impl UploadBatch {
             .is_none_or(|p| length > p.capacity.saturating_sub(offset))
         {
             let completed = gpu.completed_value();
+            let capacity = if self.active.is_empty() && length <= SMALL_PAGE_BYTES {
+                SMALL_PAGE_BYTES
+            } else {
+                length.max(PAGE_BYTES)
+            };
             let page = if let Some(i) = self
                 .pool
                 .iter()
-                .position(|(fence, p)| *fence <= completed && length <= p.capacity)
+                .position(|(fence, p)| *fence <= completed && capacity <= p.capacity)
             {
                 self.pool.swap_remove(i).1
             } else {
-                let capacity = length.max(PAGE_BYTES);
                 let resource = gpu.create_buffer(
                     capacity as u64,
                     D3D12_HEAP_TYPE_UPLOAD,
@@ -242,11 +247,22 @@ impl UploadBatch {
         };
         self.copies.clear();
         for mut page in self.active.drain(..) {
-            if page.capacity == PAGE_BYTES && self.pool.len() < MAX_IDLE_PAGES {
-                page.used = 0;
-                page.idle_flushes = 0;
-                self.pool.push((fence, page));
+            if page.capacity > PAGE_BYTES {
+                continue;
             }
+            if self.pool.len() == MAX_IDLE_PAGES {
+                let Some(i) = self
+                    .pool
+                    .iter()
+                    .position(|(_, p)| p.capacity < page.capacity)
+                else {
+                    continue;
+                };
+                self.pool.swap_remove(i);
+            }
+            page.used = 0;
+            page.idle_flushes = 0;
+            self.pool.push((fence, page));
         }
         Ok(())
     }
@@ -364,6 +380,11 @@ impl UploadBatch {
     #[cfg(test)]
     pub(super) fn pooled_pages(&self) -> usize {
         self.pool.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pooled_bytes(&self) -> usize {
+        self.pool.iter().map(|(_, p)| p.capacity).sum()
     }
 
     #[cfg(test)]

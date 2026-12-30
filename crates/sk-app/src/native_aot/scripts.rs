@@ -1,47 +1,15 @@
 //! Each bundled worker and audio worklet has a native image in its own container.
-//! The mini host verifies all images before startup. A JSC host may fall back to source.
 use super::container;
-#[cfg(not(feature = "mini"))]
-use super::image_directory;
-use crate::aot_manifest::{compiler, digest_hex, equal, field, identity, positive_integer, TARGET};
+use super::manifest::{
+    compiler, digest_hex, equal, field, identity, positive_integer, MAX_IMAGE_BYTES, TARGET,
+};
 use crate::json::{self, Json};
-#[cfg(not(feature = "mini"))]
-use sk_runtime::redjs::aot;
 use sk_runtime::redjs::webapi::worker::{self, ScriptKind};
-#[cfg(not(feature = "mini"))]
-use std::sync::OnceLock;
 use std::{collections::HashMap, path::Path};
 
 const SCHEMA: &str = "skathi.native-aot.scripts";
 const TRANSFORM: &str = "opaque-host-script-v1";
 pub(super) const MAX_MANIFEST_BYTES: usize = 1 << 20;
-
-#[cfg(not(feature = "mini"))]
-struct Script {
-    kind: ScriptKind,
-    bytes: &'static [u8],
-    identity: [u8; 16],
-    entry: u32,
-    image_sha256: String,
-    source_sha256: String,
-    container: String,
-    /// Whether the image is the one the manifest names; hashed once, when the script first runs.
-    intact: OnceLock<bool>,
-}
-
-#[cfg(not(feature = "mini"))]
-static SCRIPTS: OnceLock<HashMap<String, Script>> = OnceLock::new();
-#[cfg(not(feature = "mini"))]
-static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(not(feature = "mini"))]
-fn report_once(key: &str, why: &str) {
-    let mut reported = REPORTED.lock().unwrap();
-    if !reported.iter().any(|seen| seen == key) {
-        reported.push(key.to_string());
-        eprintln!("[native-aot] {key} runs from its source: {why}");
-    }
-}
 
 struct Entry {
     kind: ScriptKind,
@@ -49,8 +17,6 @@ struct Entry {
     container: String,
     image_sha256: String,
     image_bytes: u64,
-    #[cfg(not(feature = "mini"))]
-    source_sha256: String,
     identity: [u8; 16],
     entry: u32,
 }
@@ -76,14 +42,8 @@ fn entry(script: &Json) -> Result<Entry, String> {
         key: field(script, "script")?.to_string(),
         container: container.to_string(),
         image_sha256: field(script, "imageSha256")?.to_string(),
-        image_bytes: positive_integer(
-            script,
-            "imageBytes",
-            crate::aot_manifest::MAX_IMAGE_BYTES as f64,
-        )
-        .ok_or("invalid native image size")? as u64,
-        #[cfg(not(feature = "mini"))]
-        source_sha256: field(script, "sourceBundleSha256")?.to_string(),
+        image_bytes: positive_integer(script, "imageBytes", MAX_IMAGE_BYTES as f64)
+            .ok_or("invalid native image size")? as u64,
         identity: identity(field(script, "identity")?)?,
         entry: positive_integer(script, "entry", u32::MAX as f64).ok_or("invalid AOT entry")?
             as u32,
@@ -91,7 +51,7 @@ fn entry(script: &Json) -> Result<Entry, String> {
 }
 
 /// The scripts a manifest lists, once it is known to be for this host.
-fn entries(text: &str) -> Result<Vec<Result<Entry, String>>, String> {
+fn entries(text: &str) -> Result<Vec<Entry>, String> {
     if text.len() > MAX_MANIFEST_BYTES {
         return Err("the manifest is too large".into());
     }
@@ -109,151 +69,14 @@ fn entries(text: &str) -> Result<Vec<Result<Entry, String>>, String> {
     let Some(Json::Arr(scripts)) = manifest.get("scripts") else {
         return Err("the manifest lists no scripts".into());
     };
-    Ok(scripts.iter().map(entry).collect())
+    scripts.iter().map(entry).collect()
 }
 
-/// The containers of the script images the payload lists.
-#[cfg(target_os = "macos")]
-pub(super) fn containers(
-    payload: &crate::payload::AppPayload,
-    beside: Option<&Path>,
-) -> Vec<std::path::PathBuf> {
-    let (Some(text), Some(dir)) = (
-        payload.scripts_native_manifest(),
-        beside.map(image_directory),
-    ) else {
-        return Vec::new();
-    };
-    entries(text)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| Some(dir.join(entry.ok()?.container)))
-        .collect()
-}
-
-/// Maps the container of every script image the payload lists and has the engine make room for
-/// them. Call it on the VM thread after the app's image is selected and before the first context.
-/// A script whose image cannot be used is left out, and runs from its source.
-#[cfg(not(feature = "mini"))]
-pub(super) fn prepare(payload: &crate::payload::AppPayload, beside: Option<&Path>) {
-    let Some(text) = payload.scripts_native_manifest() else {
-        return;
-    };
-    let listed = match entries(text) {
-        Ok(listed) => listed,
-        Err(error) => {
-            eprintln!(
-                "[native-aot] the images of this app's workers and worklets are not used ({error}); they run from their source"
-            );
-            return;
-        }
-    };
-    let Some(dir) = beside.map(image_directory) else {
-        return;
-    };
-    let mut mapped = Vec::new();
-    for listed in listed {
-        let found = listed.and_then(|entry| {
-            let path = dir.join(&entry.container);
-            let bytes = container::load(&path, container::APP_SECTION)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            if bytes.len() as u64 != entry.image_bytes {
-                return Err(format!(
-                    "{} differs from the one this app was built with",
-                    path.display()
-                ));
-            }
-            Ok((entry, bytes))
-        });
-        match found {
-            Ok(found) => mapped.push(found),
-            Err(error) => eprintln!("[native-aot] a script image is not used: {error}"),
-        }
-    }
-    if mapped.is_empty() {
-        return;
-    }
-    let images: Vec<&'static [u8]> = mapped.iter().map(|(_, bytes)| *bytes).collect();
-    // SAFETY: each image lies in a module the loader mapped, which is never freed.
-    let admitted = unsafe { aot::admit_further_images(&images) };
+pub(super) fn prepare(text: &str, dir: &Path) -> Result<(), String> {
     let mut scripts = HashMap::new();
-    for ((entry, bytes), admitted) in mapped.into_iter().zip(admitted) {
-        if !admitted {
-            eprintln!(
-                "[native-aot] {} cannot be placed beside the app's image in this process; {} runs from its source",
-                entry.container, entry.key
-            );
-            continue;
-        }
-        scripts.insert(
-            entry.key,
-            Script {
-                kind: entry.kind,
-                bytes,
-                identity: entry.identity,
-                entry: entry.entry,
-                image_sha256: entry.image_sha256,
-                source_sha256: entry.source_sha256,
-                container: entry.container,
-                intact: OnceLock::new(),
-            },
-        );
-    }
-    eprintln!(
-        "[native-aot] {} script images beside the app's",
-        scripts.len()
-    );
-    if SCRIPTS.set(scripts).is_ok() {
-        worker::set_script_images(|request| image_for(request.kind, request.path, request.source));
-    }
-}
-
-/// The image built from exactly `source`, the script stored under `key`. Any thread.
-#[cfg(not(feature = "mini"))]
-fn image_for(kind: ScriptKind, key: &str, source: &[u8]) -> Option<worker::ScriptImage> {
-    let script = SCRIPTS.get()?.get(key)?;
-    if script.kind != kind {
-        report_once(key, "its image was built for another kind of script");
-        return None;
-    }
-    if digest_hex(source) != script.source_sha256 {
-        report_once(key, "its image was built from a different script");
-        return None;
-    }
-    let intact = *script.intact.get_or_init(|| {
-        let intact = digest_hex(script.bytes) == script.image_sha256;
-        if intact {
-            eprintln!(
-                "[native-aot] {key} runs from its image in {}",
-                script.container
-            );
-        }
-        intact
-    });
-    if !intact {
-        report_once(
-            key,
-            &format!(
-                "{} was changed or damaged after the build",
-                script.container
-            ),
-        );
-        return None;
-    }
-    Some(worker::ScriptImage {
-        bytes: script.bytes,
-        identity: script.identity,
-        entry: script.entry,
-    })
-}
-
-#[cfg(feature = "mini")]
-pub(super) fn prepare_mini(text: &str, dir: &Path) -> Result<(), String> {
-    let mut scripts = HashMap::new();
-    for listed in entries(text)? {
-        let entry = listed?;
+    for entry in entries(text)? {
         let path = dir.join(&entry.container);
-        let bytes = container::load(&path, container::APP_SECTION)
+        let bytes = container::load(&path)
             .map_err(|error| format!("Cannot load {}: {error}", path.display()))?;
         if bytes.len() as u64 != entry.image_bytes || digest_hex(bytes) != entry.image_sha256 {
             return Err(format!(
@@ -349,14 +172,13 @@ mod tests {
     }
 
     #[test]
-    fn one_bad_script_does_not_take_the_others_with_it() {
+    fn one_bad_script_rejects_the_manifest_before_any_container_is_loaded() {
         let mut escaping = script();
         change(&mut escaping, "image", Json::s("../worker.image.dll"));
         let mut other_transform = script();
         change(&mut other_transform, "transform", Json::s("opaque-host-v1"));
-        let listed =
-            entries(&manifest(vec![escaping, script(), other_transform]).to_json()).unwrap();
-        let usable: Vec<bool> = listed.iter().map(Result::is_ok).collect();
-        assert_eq!(usable, [false, true, false]);
+        for bad in [escaping, other_transform] {
+            assert!(entries(&manifest(vec![script(), bad]).to_json()).is_err());
+        }
     }
 }

@@ -9,7 +9,7 @@ section: Getting started
 import BarChart from "../../src/components/blog/BarChart.astro";
 import { measurements } from "../../src/i18n/zh-cn/charts";
 
-Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系统提供的 WebView 显示网页界面，Rust 后端在另一个进程中运行。Skathi 用 JavaScriptCore 运行 Vue 或 Svelte，通过自己的渲染器绘制界面，和你的 Rust 代码共用一个进程。
+Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系统提供的 WebView 显示网页界面，Rust 后端在另一个进程中运行。Skathi 通过自己的渲染器绘制 Vue 或 Svelte 界面，和你的 Rust 代码共用一个进程。默认运行时是 JavaScriptCore，Windows x64 和 macOS arm64 上还可以选择无需 JavaScriptCore 的 [Mini AOT](/guides/aot/)。
 
 我们在同一台 Windows 电脑上用同一个 Vue 应用做了测试。三个框架的对比表中，每行最低的数值都用粗体标出，并列最低的也会标出。条形图中高亮显示的是 Skathi。平台支持和工具链信息来自各项目的文档，详见[参考资料](#sources)。
 
@@ -49,7 +49,35 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 
 各项指标均包含应用及其子进程。CPU 占用率以一个逻辑核心为基准。在本次采样时长下，Windows 每多记一个计时单位，读数就会增加约 0.16 个百分点。
 
+### <span id="skathi-runtime-comparison">Skathi 运行时对比</span>
+
+2026 年 12 月 29 日，我们在三种 Skathi 运行模式下测试了同一个包含 1,000 行数据的 Vue 应用。**JavaScriptCore JIT** 运行生产构建的脚本。**JavaScriptCore AOT** 和 **Mini AOT** 运行嵌入 exe 的同一份原生映像。现在 AOT 构建只使用 Mini。这里保留旧版 JavaScriptCore AOT 的数据，便于比较。
+
+**与 JavaScriptCore AOT 相比，Mini 的可执行文件缩小了 38%。** 它的专用提交量也是三者中最低的。不过，在当时的版本中，Mini 的专用工作集比 JavaScriptCore AOT **高出 16.6 MiB**。
+
+| Windows x64 发布版 | EXE       | 首帧耗时中位数 | 3 次启动的耗时范围 |
+| ------------------ | --------- | -------------- | ------------------ |
+| JavaScriptCore JIT | 107.8 MiB | 1,059 ms       | 1,026–1,272 ms     |
+| JavaScriptCore AOT | 113.1 MiB | 1,106 ms       | 1,087–1,178 ms     |
+| Mini AOT           | 70.2 MiB  | 946 ms         | 932–980 ms         |
+
+<div class="wide">
+
+<BarChart {...measurements.comparisonRuntimes} />
+
+</div>
+
+专用工作集只统计当前驻留在物理内存中的专用页。总工作集还包括共享页。专用提交量还包含 Windows 已承诺分配、但可能从未驻留在物理内存中的页。三项数据有重叠，不能相加。详见[如何理解内存指标](/guides/memory/#which-number-to-read)。
+
+三种构建均使用同一台 Windows x64 电脑、Skathi 开发版本 `d3be1c2b9`、Vue 3.5.45 和默认内存设置。发布版宿主启用了音频、剪贴板、存储、IndexedDB 和 WebGPU，关闭了开发者工具。各构建先预热一次，再轮换启动顺序测试三轮。11 月的框架对比使用较早版本的 SDK 和功能较少的嵌入式宿主。
+
+首帧耗时从进程启动算到第二次动画帧回调。我们在启动 5 秒后采集内存数据。每次启动前系统 CPU 占用率均低于 15%，有两次采样期间平均占用率达到 25% 的阈值，测试程序自动重测。两种 AOT 构建都创建了全部 1,000 行，初始画面一致。由于 Mini 报告的列表高度为零，第一次滚动 100 像素就发出了完成信号，因此本次对比不包含滚动后的数据。
+
+[Mini AOT 的要求和限制](/guides/aot/#mini-aot-without-javascriptcore) · [12 月的原始数据和构建详情](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-29)
+
 ### Skathi 的内存配置与空闲模式
+
+以下 11 月的测试均使用 JavaScriptCore，包括移除了 JIT 和 WebAssembly 的构建。
 
 <div class="wide">
 
@@ -66,7 +94,7 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 
 </div>
 
-未设置 `SK_AOT_MEMORY_PROFILE` 时，Skathi 选用 `compact`。在常规 AOT 宿主上，与引擎默认容量相比，紧凑配置的专用提交量减少了 332.7 MiB。两种配置的常驻专用工作集中位数分别为 51.2 MiB（引擎默认容量）和 51.1 MiB（紧凑容量），运行的是同一份可执行文件和原生映像。精简版的引擎单独链接，连同映像 DLL 一起压缩成 ZIP 后为 25.3 MiB。详见 [AOT 构建](/embedding/shipping/#leave-out-the-jit-and-webassembly)。
+旧版 JavaScriptCore AOT 宿主默认使用 `compact`。与引擎默认容量相比，紧凑配置的专用提交量减少了 332.7 MiB。两种配置的常驻专用工作集中位数分别为 51.2 MiB（引擎默认容量）和 51.1 MiB（紧凑容量），运行的是同一份可执行文件和原生映像。精简版的引擎单独链接，连同映像 DLL 一起压缩成 ZIP 后为 25.3 MiB。[Mini 使用自己的内存分配器](/guides/memory/#aot-builds)。
 
 **在本次测试的版本中，低内存模式是否生效取决于启动入口。** 上表中的嵌入式宿主通过 `skathi::Builder::spawn()` 启动，跳过了 `SK_MEMORY=low` 对应的内存分配器配置。作为对照，我们让 SDK 独立可执行文件 `sk-app` 在启用相同最小功能集的情况下加载同一份生产包。它通过 `run_exe()` 启动，在加载渲染器前就应用了内存设置。详见[内存设置](/guides/memory/)。
 
@@ -109,9 +137,11 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 
 ### <span id="how-it-was-measured">测试方法</span>
 
+以下是 11 月 22 日框架对比的测试方法。12 月的[运行时对比](#skathi-runtime-comparison)单独列出了构建和采样条件。
+
 - **测试环境。** Windows 11 Pro Insider 内部版本 29683，Ryzen 9 9950X（16 核 32 线程），96 GB 内存，GeForce RTX 5070 和 RTX 3070 Ti（驱动版本 32.0.16.1692），主显示器分辨率 2560×1440。Windows 全程使用“卓越性能”电源计划。
 - **构建版本。** Skathi 0.7 开发版，提交 `2a884cbe`。Electron 45.3.3，使用 `@electron/packager` 20.3.0 打包。Tauri 2.12.6，搭配 wry 0.57.2 和 Evergreen WebView2 157.0.4341.60。三套测试界面都锁定 Vue 3.5.45，Web 前端使用 Vite 8.3.8。
-- **Skathi 配置。** Vue 生产包使用不随区域设置变化的语言环境数据。Rust 可执行文件嵌入该包，关闭 Cargo 默认功能，启用 `prod`、`icu-root` 和 `no-devtools`。构建采用 SDK 以体积为优先的发布配置和 `rust-lld`。完整宿主启用 SDK 的默认功能，界面包保持不变。AOT 构建同时分发可执行文件和映像 DLL。详见[嵌入功能选项](/embedding/features/)和[打包分发](/embedding/shipping/)。
+- **Skathi 配置。** Vue 生产包使用不随区域设置变化的语言环境数据。Rust 可执行文件嵌入该包，关闭 Cargo 默认功能，启用 `prod`、`icu-root` 和 `no-devtools`。构建采用 SDK 以体积为优先的发布配置和 `rust-lld`。完整宿主启用 SDK 的默认功能，界面包保持不变。11 月测试的 AOT 构建同时分发可执行文件和映像 DLL。详见[嵌入功能选项](/embedding/features/)和[打包分发](/embedding/shipping/)。
 - **测试轮次。** 每轮各应用依次运行。测量窗口前，测试程序先将每个应用打开再关闭一次，预热缓存。随后三个框架对比测 5 轮，Skathi 的各项配置和独立宿主分配器对照组各测 3 轮。原生调用测 5 轮。测试程序先核对每次加法和每批字节传输的结果，再采纳该次计时。
 - **首帧耗时。** 计时从启动进程前一刻开始。各应用在挂载后的第二次动画帧回调中设置窗口标题。测试程序按 1 ms 的目标间隔轮询所启动进程 PID 对应的可见窗口。
 - **内存。** 启动 5 秒后，测试程序统计整棵进程树的专用工作集（常驻内存的专用页面）、专用提交量（专用字节数）和工作集总和。计算工作集总和时，共享页面在每个进程中各计一次。专用显存数据取自 Windows 按 PID 统计的 GPU 计数器。在框架对比测试中，应用发出滚动结束信号 3 秒后再采样一次。
@@ -125,7 +155,7 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 |                                    | Skathi                                                                       | Electron                                                             | Tauri 2                                             |
 | ---------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
 | 界面渲染                           | Skathi 渲染器<sup>1</sup>                                                    | 每个应用自带一份 Chromium                                            | 系统 WebView<sup>2</sup>                            |
-| JavaScript 引擎                    | 各系统使用同一版本的 JavaScriptCore                                          | 每个应用自带 V8                                                      | Windows 使用 V8，macOS 和 Linux 使用 JavaScriptCore |
+| JavaScript 引擎                    | 默认使用 JavaScriptCore，Windows x64 和 macOS arm64 可选 Mini AOT            | 每个应用自带 V8                                                      | Windows 使用 V8，macOS 和 Linux 使用 JavaScriptCore |
 | 引擎版本由谁决定                   | ✓ 应用                                                                       | ✓ 应用，Chromium 每 8 周发布一个大版本<sup>3</sup>                   | ✗ 操作系统<sup>4</sup>                              |
 | Windows、macOS 和 Linux 上的一致性 | ✓ 渲染一致，系统服务有差异<sup>5</sup>                                       | ✓ 每个应用自带一份 Chromium 运行时                                   | ✗ 需测试三种引擎<sup>6</sup>                        |
 | Web 平台支持                       | 部分支持<sup>7</sup>                                                         | **✓ Chromium 的全部功能及 Node.js**                                  | 取决于操作系统<sup>8</sup>                          |
@@ -142,7 +172,7 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 2. Windows 使用 WebView2（Chromium），macOS 使用 WKWebView（WebKit），Linux 使用 WebKitGTK。
 3. 只有最近三个大版本会收到修复。
 4. WebView2 自动更新，WebKit 随 macOS 提供，WebKitGTK 随 Linux 发行版提供。
-5. 各系统采用相同的渲染器、CSS 引擎、JavaScriptCore 版本和 sRGB 色彩处理流程。系统服务因平台而异，各项功能的[参考文档](/web-platform/)列出了支持的平台。
+5. 默认构建在各系统上采用相同的渲染器、CSS 引擎、JavaScriptCore 版本和 sRGB 色彩处理流程。系统服务因平台而异，各项功能的[参考文档](/web-platform/)列出了支持的平台。
 6. 各引擎对 CSS 和 API 的支持、GPU 渲染路径、色彩处理和渲染缺陷各不相同。WebKitGTK 在 Linux 上还有文档中列出的 GPU 问题。
 7. 支持 Flexbox、网格布局、Canvas 2D、WebGPU、`fetch`、WebSocket、IndexedDB 和 [Web Workers](/guides/workers/)。CSS 可根据系统电源方案或 CPU 压力切换到开销更小的特效。详见 [Web 平台](/web-platform/)、[CSS](/css/) 和[自适应特效](/guides/adaptive-effects/)。不支持 WebGL、WebRTC 或 Shadow DOM。
 8. 各 WebView 的支持范围不同。例如，Safari 只支持部分 WebGPU 功能。

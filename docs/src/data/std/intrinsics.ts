@@ -17,7 +17,7 @@ const kernelReduction =
 const kernelBuild =
   "Define the kernel once and reuse it across batches. In development the host calls the callback once to build a plan. The build can compile an inline callback without calling it. Use a named function only when the checker can see its definition.";
 const kernelAot =
-  "[AOT builds](/guides/aot/#tight-loops) can generate a dedicated AVX2 loop on Windows x64 or a NEON loop on macOS arm64 for an inline expression. These loops broadcast scalars across vector lanes. The app and its workers share the code. Without a matching loop the host uses bounded temporary storage to process the plan in blocks.";
+  "[AOT builds](/guides/aot/#tight-loops) can turn an inline expression into an AVX2 loop on Windows x64 or a NEON loop on macOS arm64. These loops broadcast scalars across vector lanes. The app and its workers share the code. Without a matching loop the host uses bounded temporary storage to process the plan in blocks.";
 const kernelErrors = [
   "Call the factory directly or keep a `const` reference such as `const make = Simd.kernelF32` for reliable build checks. A property write in a loop or a `Reflect.set` that can fail may leave the factory unknown. The host validates every kernel it creates.",
   "`sk check` and the build check a call if it survives in the app or any worker. For example, an invalid call inside `if (__DEV__)` is ignored when the production bundles all remove it. If the checker cannot map a call back to its source, it keeps the diagnostic.",

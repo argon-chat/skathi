@@ -95,7 +95,8 @@ pub(super) fn formal_count(c: &Calls<'_>, callee: u64) -> Result<usize, String> 
     Ok(ClosureInfo::read(&c.image, closure.number())?.length)
 }
 
-unsafe extern "sysv64" fn create(
+#[skathi_macros::aot_fn]
+unsafe fn create(
     instance: InstancePtr,
     callee: u64,
     count: u32,
@@ -123,13 +124,15 @@ fn parameter(c: &mut Calls<'_>, base: u64, index: u32, value: Option<u64>) -> Re
     }
 }
 
-unsafe extern "sysv64" fn get(instance: InstancePtr, base: u64, index: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn get(instance: InstancePtr, base: u64, index: u32) -> u64 {
     // SAFETY: the stub retains the arguments object through the slot read.
     let c = unsafe { calls(instance) };
     parameter(c, base, index, None).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn set(instance: InstancePtr, base: u64, index: u32, value: u64) {
+#[skathi_macros::aot_fn]
+unsafe fn set(instance: InstancePtr, base: u64, index: u32, value: u64) {
     // SAFETY: the stub retains the arguments object and boxed value through the store.
     let c = unsafe { calls(instance) };
     if let Err(e) = parameter(c, base, index, Some(value)) {

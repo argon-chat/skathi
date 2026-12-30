@@ -2,36 +2,23 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     if std::env::var_os("CARGO_FEATURE_MINI").is_some() {
-        println!("cargo:rustc-env=SK_AOT_TARGET=x86_64-windows");
+        let target = match std::env::var("TARGET").unwrap().as_str() {
+            "x86_64-pc-windows-msvc" => "x86_64-windows",
+            "aarch64-apple-darwin" => "aarch64-macos",
+            _ => panic!("Mini requires x86_64-pc-windows-msvc or aarch64-apple-darwin"),
+        };
+        println!("cargo:rustc-env=SK_AOT_TARGET={target}");
         println!("cargo:rustc-env=SK_MINI_PROFILE={}", profile_dir().unwrap());
         assert!(
-            std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc"),
-            "The mini runtime requires x86_64-pc-windows-msvc"
+            std::env::var_os("CARGO_FEATURE_DEBUGGER").is_none(),
+            "Mini has no JavaScript debugger. Build sk-app with --no-default-features --features mini,full"
         );
-        for flag in ["FULL", "DEBUGGER", "NATIVE_AOT"] {
-            assert!(
-                std::env::var_os(format!("CARGO_FEATURE_{flag}")).is_none(),
-                "Build sk-app with --no-default-features --features mini"
-            );
-        }
     }
     if let Some(header) = std::env::var_os("DEP_REDJS_MIMALLOC_HEADER") {
         println!(
             "cargo:rustc-env=SK_MIMALLOC_HEADER={}",
             Path::new(&header).display()
         );
-    }
-    println!("cargo::rustc-check-cfg=cfg(sk_aot_kernels)");
-    if std::env::var_os("CARGO_FEATURE_NATIVE_AOT").is_some() {
-        let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-        let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
-        println!("cargo:rustc-env=SK_AOT_TARGET={arch}-{os}");
-        if matches!(
-            (arch.as_str(), os.as_str()),
-            ("x86_64", "windows") | ("aarch64", "macos")
-        ) {
-            println!("cargo:rustc-cfg=sk_aot_kernels");
-        }
     }
     println!("cargo::rustc-check-cfg=cfg(sk_devtools)");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
@@ -66,15 +53,6 @@ fn main() {
              `devtools` is a no-op (every build has them);\n\
              `no-devtools` is the opt-OUT. Drop one — almost certainly `devtools`.\n"
         );
-    }
-    if std::env::var_os("CARGO_FEATURE_NO_JIT").is_some() {
-        assert!(
-            std::env::var_os("CARGO_FEATURE_PROD").is_some(),
-            "no-jit requires prod"
-        );
-    }
-    if std::env::var_os("CARGO_FEATURE_NO_INTERPRETER").is_some() {
-        assert!(opted_out, "no-interpreter requires no-devtools");
     }
     println!("cargo::rustc-check-cfg=cfg(sk_debugger)");
     if !opted_out {
@@ -174,6 +152,9 @@ fn link_map(msvc: bool) {
 fn macos_link() {
     println!("cargo:rustc-link-arg-bins=-Wl,-ObjC");
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift");
+    if std::env::var_os("CARGO_FEATURE_MINI").is_some() {
+        return;
+    }
     println!("cargo:rustc-link-arg-bins=-Wl,-no_deduplicate");
     for symbol in [
         "Bun__reportUnhandledError",

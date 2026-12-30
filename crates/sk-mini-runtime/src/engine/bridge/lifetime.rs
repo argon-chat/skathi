@@ -314,6 +314,24 @@ pub unsafe extern "C" fn rjs_heap_usage(g: G, out: *mut ffi::RjsHeapUsage) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn physical_memory() -> u64 {
+    let mut bytes = 0u64;
+    let mut size = size_of_val(&bytes);
+    // SAFETY: hw.memsize writes a 64-bit byte count to the supplied buffer.
+    unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            std::ptr::from_mut(&mut bytes).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+    bytes
+}
+
+#[cfg(windows)]
 fn physical_memory() -> u64 {
     #[link(name = "kernel32")]
     unsafe extern "system" {

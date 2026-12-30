@@ -1192,23 +1192,26 @@ fn bigint_view_writes_convert_before_storing_and_reject_numbers() {
 
 #[test]
 fn bigint_writes_use_number_hint_without_an_image() {
-    use crate::engine::{Object, T};
+    use crate::engine::T;
     use redjs::webapi::util::{cf_arg, cf_this};
 
-    unsafe extern "sysv64" fn value_of(g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn value_of(g: G, frame: G) -> u64 {
         // SAFETY: the receiver belongs to this synchronous host call.
         let (m, receiver) = unsafe { (vm(g), dec(cf_this(frame))) };
         enc(m.get(receiver, "result"))
     }
 
-    unsafe extern "sysv64" fn primitive(g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn primitive(g: G, frame: G) -> u64 {
         // SAFETY: the conversion hook receives its hint and receiver in this frame.
         let (m, receiver, hint) = unsafe { (vm(g), dec(cf_this(frame)), dec(cf_arg(frame, 0))) };
         m.set(receiver, "hint", hint);
         enc(m.get(receiver, "exotic"))
     }
 
-    unsafe extern "sysv64" fn throw_receiver(g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn throw_receiver(g: G, frame: G) -> u64 {
         // SAFETY: the receiver is rooted by this host call.
         unsafe { vm(g).raise(dec(cf_this(frame))) };
         enc(T)
@@ -1217,11 +1220,7 @@ fn bigint_writes_use_number_hint_without_an_image() {
     let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
     let view = m.aot_typed_new(10, &[num(1.)]).unwrap();
     let object = m.object(None);
-    let ordinary = m.alloc(Cell::Host(
-        value_of as *const () as usize,
-        0,
-        Object::default(),
-    ));
+    let ordinary = m.alloc(Cell::host(value_of as *const () as usize, 0, U, 0));
     m.set(object, "valueOf", ordinary);
     m.set(object, "result", T);
     m.set(view, "0", object);
@@ -1237,11 +1236,7 @@ fn bigint_writes_use_number_hint_without_an_image() {
 
     let symbol = m.get(m.global, "Symbol");
     let key = m.get(symbol, "toPrimitive");
-    let hook = m.alloc(Cell::Host(
-        primitive as *const () as usize,
-        0,
-        Object::default(),
-    ));
+    let hook = m.alloc(Cell::host(primitive as *const () as usize, 0, U, 1));
     m.set(object, &m.text(key), hook);
     let exact = m.string("9007199254740993".into());
     m.set(object, "exotic", exact);
@@ -1257,11 +1252,7 @@ fn bigint_writes_use_number_hint_without_an_image() {
     assert_eq!(m.text(name), "TypeError");
     assert_eq!(m.bigint_word(view, 0), Some((10, 9007199254740993)));
 
-    let throwing = m.alloc(Cell::Host(
-        throw_receiver as *const () as usize,
-        0,
-        Object::default(),
-    ));
+    let throwing = m.alloc(Cell::host(throw_receiver as *const () as usize, 0, U, 0));
     m.set(object, &m.text(key), throwing);
     m.set(view, "0", object);
     assert_eq!(m.take_exception(), object);
@@ -1304,7 +1295,8 @@ fn bigint_host_writes_coerce_image_objects_and_propagate_exceptions() {
 
 #[test]
 fn pinned_writes_are_visible_inside_the_next_host_callback() {
-    unsafe extern "sysv64" fn read(g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn read(g: G, frame: G) -> u64 {
         // SAFETY: red_call supplies this VM's context and call frame.
         let (m, receiver) = unsafe { (vm(g), redjs::webapi::util::cf_this(frame)) };
         enc(m.get(dec(receiver), "0"))

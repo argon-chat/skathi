@@ -151,6 +151,7 @@ pub fn after_wave(rt: &sk_runtime::JsRuntime, focused: bool, hidden: bool) {
     let Some(release) = release.or(settled.then_some(Release::Data)) else {
         return;
     };
+    sk_runtime::with_app(gpui::App::trim_element_arena);
     let started = Instant::now();
     unsafe {
         match release {

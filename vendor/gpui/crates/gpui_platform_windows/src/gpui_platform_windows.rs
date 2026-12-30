@@ -63,7 +63,8 @@ pub(crate) use directx12::{DirectXDevices, DirectXRenderer};
 pub use directx12::{
     RendererD3D11Handle, RendererD3D12Handle, active_gpu_adapter, ensure_renderer_d3d11_device,
     gpu_adapters, install_renderer_d3d12_generation_observer, publish_test_renderer,
-    renderer_d3d11_device, renderer_d3d12_device, renderer_submissions, wait_for_renderer,
+    renderer_d3d11_device, renderer_d3d12_device, renderer_submissions,
+    set_builtin_pipeline_prewarm, wait_for_renderer,
 };
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 

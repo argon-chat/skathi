@@ -69,6 +69,7 @@ function image() {
   header.setUint32(40, page, true);
   header.setUint32(64, page, true);
   header.setUint32(72, 6, true);
+  header.setUint8(91, 1);
   header.setUint8(93, 1);
   header.setUint32(120, 1024, true);
   header.setUint32(124, 8, true);
@@ -180,7 +181,10 @@ describe("Mach-O native image container", () => {
     }
   });
 
-  test("rejects an absolute image, an invalid command, and a truncated payload", () => {
+  test("rejects wide references, absolute images, invalid commands and truncated payloads", () => {
+    const wide = image();
+    wide[91] = 0;
+    expect(() => appendMachOImage(template(), wide)).toThrow("narrow references");
     const input = image();
     input[93] = 0;
     expect(() => appendMachOImage(template(), input)).toThrow("position-independent");

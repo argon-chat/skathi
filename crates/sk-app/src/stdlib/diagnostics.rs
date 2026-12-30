@@ -36,8 +36,6 @@ const FLUSH_AT_EXIT: Duration = Duration::from_secs(2);
 const MAX_QUEUED_EVENTS: usize = 1000;
 const MAX_CONSOLE_LINE: usize = 8 * 1024;
 const MAX_SESSION_DATA: usize = 64 * 1024;
-/// The URL JSC gives the native image's frames: sk-aot compiles `native-input.js` from its folder.
-const AOT_INPUT_URL: &str = "./native-input.js";
 const APP_URL: &str = "sk://app.prod.js";
 
 fn now_ms() -> u64 {
@@ -475,9 +473,13 @@ std_fn!(fn debug_ids(g, _args) {
 std_fn!(fn source_sections(g, _args) {
     begin();
     let list = new_array(g);
-    if let Some((offset, lines)) = context::aot_app_lines() {
+    #[cfg(feature = "mini")]
+    if let Some(source) = crate::mini::SOURCE.get()
+        && let Some(lines) = source.line_count
+    {
+        let offset = source.line_offset;
         let s = new_object(g, UNDEF);
-        define(g, s, "url", js_string(g, AOT_INPUT_URL), 0);
+        define(g, s, "url", js_string(g, "./native-input.js"), 0);
         define(g, s, "firstLine", enc_f64(f64::from(offset) + 1.0), 0);
         define(g, s, "lastLine", enc_f64(f64::from(offset) + f64::from(lines)), 0);
         define(g, s, "target", js_string(g, APP_URL), 0);

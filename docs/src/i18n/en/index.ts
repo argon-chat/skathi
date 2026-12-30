@@ -68,7 +68,7 @@ export default {
   hero: {
     release: "Release notes",
     heading: "Desktop apps from Vue, **without a browser.**",
-    lead: "Write Vue 3 or Svelte 5 components in TypeScript. Skathi [renders them on the GPU](/architecture/), runs the script in JavaScriptCore or [compiles it ahead of time](/guides/aot/) to machine code, and ships one app for Windows, macOS and Linux.",
+    lead: "Write Vue 3 or Svelte 5 components in TypeScript. Skathi [renders them on the GPU](/architecture/) on Windows, macOS and Linux. Run scripts in JavaScriptCore, or [compile them ahead of time](/guides/aot/) for Windows x64 and macOS arm64.",
   },
   bench: {
     label: "Skathi, Electron and Tauri, measured",
@@ -99,6 +99,16 @@ export default {
       electron: "4 processes",
       tauri: "7 processes",
     },
+    runtimes: {
+      gain: "1,000 rows",
+      tab: "AOT",
+      title: "Skathi memory at idle",
+      unit: "Private working set in MiB · lower is better",
+      jsc: "JavaScriptCore",
+      legacy: "JavaScriptCore (legacy)",
+      mini: "Rust runtime",
+      setup: "One Vue app · Windows 11 x64, Ryzen 9 9950X · medians of 3 · 29 December 2026",
+    },
     setup: "The same Vue app in each framework · Windows 11 x64, Ryzen 9 9950X · medians of 5 · 22 November 2026",
     method: "How it was measured",
     reproduce: "reproduce",
@@ -117,7 +127,7 @@ export default {
     },
     web: {
       title: "Web APIs, written in Rust",
-      text: "Your script runs in JavaScriptCore. fetch, IndexedDB, Web Animations, Pointer Lock and View Transitions are native code.",
+      text: "Skathi runs your script in JavaScriptCore by default. Rust provides fetch, IndexedDB, Web Animations, Pointer Lock and View Transitions.",
     },
     devtools: {
       title: "Hot reload and devtools",

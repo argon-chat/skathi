@@ -1,4 +1,4 @@
-import { ALL_CODES, RANGES, RETIRED, type CodeInfo } from "../../../packages/cli/check/codes";
+import { ALL_CODES, AOT_ERRORS, RANGES, RETIRED, type CodeInfo } from "../../../packages/cli/check/codes";
 
 export type { CodeInfo };
 
@@ -22,7 +22,7 @@ const about: Record<number, Pick<CheckGroup, "title" | "more">> = {
     more: [{ label: "Built-ins are read-only", href: "/guides/aot/#built-ins-are-read-only" }],
   },
   2000: {
-    title: "Slower under AOT",
+    title: "AOT compatibility and performance",
     more: [
       { label: "Code made at run time", href: "/guides/aot/#code-made-at-run-time" },
       { label: "Tight loops", href: "/guides/aot/#tight-loops" },
@@ -78,10 +78,20 @@ export function codeMarkdownUrl(code: string): string {
   return `/${checkPage.id}/${code.toLowerCase()}.md`;
 }
 
+export function aotError(info: CodeInfo): boolean {
+  return AOT_ERRORS.includes(info.code);
+}
+
+export function severityLabel(info: CodeInfo, capitalize = false): string {
+  const label = aotError(info) ? "warning, error in Mini AOT" : info.severity;
+  return capitalize ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+}
+
 /** Whether `check.allow` can hide it, and why not. */
 export function allowance(info: CodeInfo): { allowed: boolean; note: string } {
   if (info.fatal) return { allowed: false, note: "It stops the check, with exit code 2, and cannot be allowed." };
-  if (info.firm) return { allowed: false, note: "It is an error in the app's permissions and cannot be allowed." };
+  if (info.firm) return { allowed: false, note: "This error cannot be suppressed with check.allow." };
+  if (info.code === "SK2011") return { allowed: true, note: "Mini AOT always reports SK2011, even if you allow it." };
   return { allowed: true, note: "" };
 }
 
@@ -107,9 +117,9 @@ export function codeMarkdown(info: CodeInfo, site: URL): string {
     "",
     `Source: ${new URL(codeUrl(info.code), site).href}`,
     "",
-    `- Severity: ${info.severity}`,
+    `- Severity: ${severityLabel(info)}`,
     `- Range: ${group.label}, ${group.what}`,
-    `- check.allow: ${allow.allowed ? "can hide it for a package or a glob" : allow.note}`,
+    `- check.allow: ${allow.note || "can hide it for a package or a glob"}`,
     "",
     info.explanation,
     "",
@@ -132,7 +142,7 @@ export function checkMarkdown(site: URL): string {
     lines.push(`## ${group.label}: ${group.title}`, "", `${group.what}.`, "");
     for (const info of group.codes) {
       lines.push(
-        `- [${info.code}](${new URL(codeMarkdownUrl(info.code), site).href}) (${info.severity}): ${info.title}`,
+        `- [${info.code}](${new URL(codeMarkdownUrl(info.code), site).href}) (${severityLabel(info)}): ${info.title}`,
       );
     }
     lines.push("");

@@ -55,7 +55,8 @@ impl Lookup {
     }
 }
 
-unsafe extern "sysv64" fn before_loop<const OP: usize>(p: InstancePtr, base: u64, key: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn before_loop<const OP: usize>(p: InstancePtr, base: u64, key: u32) -> u64 {
     // SAFETY: the stub holds the receiver and its identifier alive until this lookup returns.
     let c = unsafe { calls(p) };
     let found = lookup(c, base, key, false);
@@ -73,7 +74,8 @@ unsafe extern "sysv64" fn before_loop<const OP: usize>(p: InstancePtr, base: u64
     }
 }
 
-unsafe extern "sysv64" fn generic(p: InstancePtr, base: u64, uid: *const u8) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn generic(p: InstancePtr, base: u64, uid: *const u8) -> u64 {
     // SAFETY: GetGeneric supplies a live UniquedStringImpl owned by the active frame.
     let c = unsafe { calls(p) };
     let Ok(key) = (unsafe { uid_key(c, uid) }) else {
@@ -101,7 +103,8 @@ pub(in super::super) fn get_own(c: &mut Calls<'_>, base: u64, key: u32) -> Resul
     Ok(UNDEF)
 }
 
-unsafe extern "sysv64" fn get_own_property(p: InstancePtr, base: u64, key: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn get_own_property(p: InstancePtr, base: u64, key: u32) -> OperationResult {
     // SAFETY: the caller keeps the object rooted across its own getter.
     let c = unsafe { calls(p) };
     let value = get_own(c, base, key).unwrap_or_else(|e| c.fail(e));
@@ -121,12 +124,8 @@ fn half(c: &Calls<'_>, cell: u64, setter: bool) -> Result<u64, String> {
     Ok(words[1 + usize::from(setter)])
 }
 
-unsafe extern "sysv64" fn call_getter(
-    p: InstancePtr,
-    base: u64,
-    cell: u64,
-    _reason: u32,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn call_getter(p: InstancePtr, base: u64, cell: u64, _reason: u32) -> OperationResult {
     // SAFETY: the image roots the receiver and the GetterSetter cell across the call.
     let c = unsafe { calls(p) };
     let value = half(c, cell, false)
@@ -141,7 +140,8 @@ unsafe extern "sysv64" fn call_getter(
     }
 }
 
-unsafe extern "sysv64" fn call_setter(
+#[skathi_macros::aot_fn]
+unsafe fn call_setter(
     p: InstancePtr,
     base: u64,
     cell: u64,

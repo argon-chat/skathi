@@ -2,6 +2,20 @@ use super::{arrays::access, numbers, objects, Calls, NativeCell, UNDEF};
 use redjs::webapi::util::NULL;
 use std::ffi::{c_char, c_void, CStr, CString};
 
+#[cfg(windows)]
+macro_rules! icu_symbol {
+    ($name:literal) => {
+        concat!($name, "_", env!("SK_ICU_MAJOR"))
+    };
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! icu_symbol {
+    ($name:literal) => {
+        $name
+    };
+}
+
 mod calendar;
 mod number;
 pub(super) use number::number;
@@ -62,8 +76,9 @@ fn output(mut format: impl FnMut(*mut u16, i32, *mut i32) -> i32) -> Result<Vec<
     Ok(buffer)
 }
 
+#[cfg_attr(target_os = "macos", link(name = "icucore"))]
 unsafe extern "C" {
-    #[link_name = concat!("uloc_forLanguageTag_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_forLanguageTag")]
     fn language_tag(
         tag: *const c_char,
         out: *mut c_char,
@@ -71,15 +86,15 @@ unsafe extern "C" {
         parsed: *mut i32,
         status: *mut i32,
     ) -> i32;
-    #[link_name = concat!("uloc_getDefault_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_getDefault")]
     fn default_locale() -> *const c_char;
-    #[link_name = concat!("uloc_countAvailable_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_countAvailable")]
     fn locale_count() -> i32;
-    #[link_name = concat!("uloc_getAvailable_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_getAvailable")]
     fn locale_id(index: i32) -> *const c_char;
-    #[link_name = concat!("uloc_toLegacyType_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_toLegacyType")]
     fn legacy_type(key: *const c_char, value: *const c_char) -> *const c_char;
-    #[link_name = concat!("uloc_setKeywordValue_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("uloc_setKeywordValue")]
     fn set_keyword(
         key: *const c_char,
         value: *const c_char,

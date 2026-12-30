@@ -301,8 +301,7 @@ pub(crate) fn host_roots() -> Vec<PathBuf> {
     }
     #[cfg(feature = "webview")]
     roots.push(crate::webview_dir());
-    #[cfg(all(feature = "prod", not(feature = "no-interpreter")))]
-    #[cfg(not(feature = "mini"))]
+    #[cfg(all(feature = "prod", not(feature = "mini")))]
     roots.extend(crate::bytecode::cache_folder());
     #[cfg(all(feature = "notifications", any(target_os = "macos", windows)))]
     roots.extend(crate::notifications::image::cache::cache_root().ok());

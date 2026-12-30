@@ -9,7 +9,7 @@ import { checkAppShaders } from "../effects/gpu-shader";
 import { resolveCompiler, ShaderCompilerError } from "../effects/redslangc";
 import { quietProgress, type Progress } from "../cli/term";
 import { Builtins } from "./builtins";
-import { REGISTRY } from "./codes";
+import { AOT_ERRORS, REGISTRY } from "./codes";
 import { parseCheckConfig } from "./config";
 import { cssFindings, readStyleSources } from "./css";
 import { diagnosticsOf, PLATFORM, posix, rangeOf, ZERO_RANGE, type Finding } from "./finding";
@@ -37,7 +37,7 @@ export class CheckSetupError extends Error {}
 
 export interface CheckOptions {
   target: string;
-  mini?: boolean;
+  aot?: boolean;
   configPath?: string | undefined;
   /** Check node_modules too (default); false: the app's own code only. */
   deps?: boolean;
@@ -51,7 +51,7 @@ export interface CheckOptions {
 
 export interface AnalyzeInput {
   typescript: TypeScript;
-  mini?: boolean;
+  aot?: boolean;
   root: string;
   entry: string;
   modules: string[];
@@ -188,7 +188,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   progress.detail(`${graph.modules.length} files`);
   return analyze({
     ...base,
-    mini: options.mini ?? false,
+    aot: options.aot ?? config.aot,
     modules: graph.modules,
     aliases: graph.aliases,
     declarations: graph.declarations,
@@ -448,14 +448,11 @@ function report(
   scores: ReturnType<Typing["results"]>,
 ): CheckReport {
   const allow = new Map(input.allow);
-  if (input.mini) allow.delete("SK2011");
+  if (input.aot) allow.delete("SK2011");
   const { diagnostics, suppressed } = diagnosticsOf(findings, root, packages, allow);
-  if (input.mini) {
-    for (const diagnostic of diagnostics) {
-      if (diagnostic.code !== "SK2011") continue;
-      diagnostic.severity = "error";
-      diagnostic.message =
-        "The mini host only runs bundled script images. Use a static new URL with import.meta.url or a ?worker or ?worklet import.";
+  if (input.aot) {
+    for (const d of diagnostics) {
+      if (AOT_ERRORS.includes(d.code)) d.severity = "error";
     }
   }
   const owners = new Set<string>();

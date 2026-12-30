@@ -408,7 +408,8 @@ fn stores_pass(c: &Calls<'_>, base: u64) -> Result<bool, String> {
     Ok(true)
 }
 
-unsafe extern "sysv64" fn probe<const OP: usize>(p: InstancePtr, base: u64) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn probe<const OP: usize>(p: InstancePtr, base: u64) -> usize {
     // SAFETY: the stub retains the compiled object until this non-allocating test returns.
     let c = unsafe { calls(p) };
     let result = if OP == op::ARE_HELD_FIELDS_FILLED {
@@ -421,13 +422,8 @@ unsafe extern "sysv64" fn probe<const OP: usize>(p: InstancePtr, base: u64) -> u
         .unwrap_or_else(|e| c.fail(e) as usize)
 }
 
-unsafe extern "sysv64" fn read(
-    p: InstancePtr,
-    base: u64,
-    header: u64,
-    payload: u64,
-    _reason: u32,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn read(p: InstancePtr, base: u64, header: u64, payload: u64, _reason: u32) -> u64 {
     // SAFETY: the image supplied the two words of a cached field slot.
     let c = unsafe { calls(p) };
     Field::from_stub(c, base, header, payload)
@@ -435,7 +431,8 @@ unsafe extern "sysv64" fn read(
         .unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn write<const CREATE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn write<const CREATE: bool>(
     p: InstancePtr,
     base: u64,
     header: u64,
@@ -489,7 +486,8 @@ fn named(c: &mut Calls<'_>, base: u64, key: u32, operation: usize) -> Result<u64
     field.read(c, base)
 }
 
-unsafe extern "sysv64" fn by_key<const OP: usize>(p: InstancePtr, base: u64, key: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn by_key<const OP: usize>(p: InstancePtr, base: u64, key: u32) -> u64 {
     // SAFETY: the field owner belongs to the executing image.
     let c = unsafe { calls(p) };
     named(c, base, key, OP).unwrap_or_else(|e| c.fail(e))
@@ -542,14 +540,8 @@ fn transition(
     Ok(())
 }
 
-unsafe extern "sysv64" fn add(
-    p: InstancePtr,
-    base: u64,
-    header: u64,
-    payload: u64,
-    value: u64,
-    _reason: u32,
-) {
+#[skathi_macros::aot_fn]
+unsafe fn add(p: InstancePtr, base: u64, header: u64, payload: u64, value: u64, _reason: u32) {
     // SAFETY: the caller holds the object and the new property value during the transition.
     let c = unsafe { calls(p) };
     if let Err(e) = transition(c, base, header, payload, value) {

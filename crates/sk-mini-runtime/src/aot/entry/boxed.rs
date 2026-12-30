@@ -132,7 +132,8 @@ impl Boolean {
 
 type Ptr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn to_object(p: Ptr, value: u64, _message: u32) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn to_object(p: Ptr, value: u64, _message: u32) -> OperationResult {
     // SAFETY: the stub keeps the operand live through object allocation.
     let c = unsafe { calls(p) };
     let value = object(c, value).unwrap_or_else(|e| c.fail(e));
@@ -142,7 +143,8 @@ unsafe extern "sysv64" fn to_object(p: Ptr, value: u64, _message: u32) -> Operat
     }
 }
 
-unsafe extern "sysv64" fn to_this(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn to_this(p: Ptr, value: u64) -> u64 {
     // SAFETY: the current instance owns the global object and any boxed receiver.
     let c = unsafe { calls(p) };
     if matches!(value, NULL | UNDEF) {
@@ -152,13 +154,15 @@ unsafe extern "sysv64" fn to_this(p: Ptr, value: u64) -> u64 {
     }
 }
 
-unsafe extern "sysv64" fn new_string(p: Ptr, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new_string(p: Ptr, value: u64) -> u64 {
     // SAFETY: NewStringObject supplies a live primitive string.
     let c = unsafe { calls(p) };
     object(c, value).unwrap_or_else(|e| c.fail(e))
 }
 
-unsafe extern "sysv64" fn to_tag(p: Ptr, value: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn to_tag(p: Ptr, value: u64) -> OperationResult {
     // SAFETY: the caller keeps the receiver live through symbol lookup.
     let c = unsafe { calls(p) };
     let value = c.object_tag(value).unwrap_or_else(|e| c.fail(e));
@@ -168,7 +172,8 @@ unsafe extern "sysv64" fn to_tag(p: Ptr, value: u64) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn to_key(p: Ptr, value: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn to_key(p: Ptr, value: u64) -> OperationResult {
     // SAFETY: the caller roots the operand through property-key conversion.
     let c = unsafe { calls(p) };
     let value = numbers::primitive(c, value, "string")

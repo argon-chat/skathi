@@ -1,4 +1,4 @@
-//! Borrowed tables of the pinned Windows x64 Bun AOT image.
+//! Borrowed tables of the pinned Bun AOT image.
 
 mod abi;
 pub use abi::{BUILD_TABLE_ID, ENGINE_VERSION, FRONTEND_REVISION};
@@ -22,6 +22,8 @@ const PROGRAM_TABLES: usize = 22;
 const MODULES: usize = 68 + 66 * 8;
 const MODULE_SIZE: usize = 40;
 const ENTRIES_USED: usize = 388;
+const ARCHITECTURE: u8 = cfg!(target_arch = "x86_64") as u8;
+const CODE_OFFSET_UNIT: usize = if cfg!(target_arch = "aarch64") { 4 } else { 1 };
 pub const ENTRY_COUNT: usize = abi::OPERATIONS.len();
 pub const MATH_TANH: usize = abi::op::MATH_TANH;
 
@@ -52,9 +54,9 @@ impl<'a> Image<'a> {
         if bytes.len() < HEADER_SIZE || !bytes.starts_with(b"BUNAOT01") || word(bytes, 72) != 6 {
             return Err("Expected a Bun AOT v6 image. Rebuild with the SDK's sk-aot.".into());
         }
-        if bytes[90] != 1 || bytes[91] != 1 || bytes[93] != 1 || wide(bytes, 56) != 0 {
+        if bytes[90] != ARCHITECTURE || bytes[91] != 1 || bytes[93] != 1 || wide(bytes, 56) != 0 {
             return Err(
-                "Expected an x64 position-independent AOT image with narrow references.".into(),
+                "Expected a position-independent AOT image with narrow references for this CPU. Rebuild with the SDK's sk-aot.".into(),
             );
         }
         let start = wide(bytes, 40);
@@ -162,16 +164,10 @@ impl<'a> Image<'a> {
 
     pub fn check_application(&self, module: u32, _closed: bool) -> Result<(), String> {
         self.check_entry(module)?;
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            self.initializer(module)?;
-            let mut layout = layout::Layout::new(self)?;
-            layout.link_handlers(self, self.code.as_ptr().cast_mut())?;
-            entry::validate_statics(&mut layout, self)?;
-            Ok(())
-        }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        Err("The mini runtime requires Windows x64.".into())
+        self.initializer(module)?;
+        let mut layout = layout::Layout::new(self)?;
+        layout.link_handlers(self, self.code.as_ptr().cast_mut())?;
+        entry::validate_statics(&mut layout, self)
     }
 }
 
@@ -191,7 +187,7 @@ mod tests {
         ] {
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
-        bytes[90..94].copy_from_slice(&[1, 1, 0, 1]);
+        bytes[90..94].copy_from_slice(&[ARCHITECTURE, 1, 0, 1]);
         for i in 0..SECTION_COUNT {
             let at = SECTIONS + 8 * i;
             let offset = if i <= PROGRAM_TABLES { 592u32 } else { 1616 };
@@ -207,6 +203,13 @@ mod tests {
         bytes[entry + 15] = 27;
         bytes[ENTRIES_USED + MATH_TANH / 8] = 1 << (MATH_TANH % 8);
         bytes
+    }
+
+    #[test]
+    fn refuses_images_for_the_other_cpu() {
+        let mut bytes = sample();
+        bytes[90] ^= 1;
+        assert!(Image::parse(&bytes).is_err());
     }
 
     #[test]

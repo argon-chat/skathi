@@ -53,7 +53,8 @@ export function entry(value: unknown, id: number) {
     symbol: value.isSymbolName,
     kind: value.kind,
     host: value.origin === "Host",
-    enabled: !value.isSymbolName && value.platforms.includes("Windows"),
+    windows: value.platforms.includes("Windows"),
+    macos: value.platforms.includes("Darwin"),
     freshArray: "overloads" in value && Array.isArray(value.overloads) && value.overloads.some(freshArray),
   };
 }
@@ -81,7 +82,7 @@ export function hostTable(dump: unknown): string {
       throw Error("Invalid AOT class at " + id);
     if (value.origin === "Host") classes.set(value.token, id);
   });
-  const entries = dump.entries.map(entry).filter((row) => row.enabled);
+  const entries = dump.entries.map(entry).filter((row) => !row.symbol && (row.windows || row.macos));
   const namespaces = new Set(entries.filter((row) => row.host && row.kind === "Function").map((row) => row.holder));
   const globals = new Map<string, string>();
   const constructors = new Map<string, number>();
@@ -122,6 +123,7 @@ export function hostTable(dump: unknown): string {
           arrays.push(`        (${JSON.stringify(proto)}, ${JSON.stringify(row.name)}),`);
       } else continue;
     }
+    if (!row.windows || !row.macos) cells.push(`        #[cfg(target_os = "${row.windows ? "windows" : "macos"}")]`);
     cells.push(`        (${row.id}, Owner::${owner}, ${JSON.stringify(row.name)}),`);
   }
   return [

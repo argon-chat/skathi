@@ -1383,6 +1383,13 @@ impl App {
         app
     }
 
+    /// Releases excess element storage between draws, keeping one chunk for the next frame.
+    pub fn trim_element_arena(&mut self) {
+        if let Ok(mut arena) = self.element_arena.try_borrow_mut() {
+            arena.trim_if_idle();
+        }
+    }
+
     #[doc(hidden)]
     pub fn ref_counts_drop_handle(&self) -> impl Sized + use<> {
         self.entities.ref_counts_drop_handle()

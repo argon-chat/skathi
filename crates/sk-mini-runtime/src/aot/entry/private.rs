@@ -164,7 +164,8 @@ fn access(
 
 type InstancePtr = *const *const RuntimeTable;
 
-unsafe extern "sysv64" fn new_token(instance: InstancePtr, index: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new_token(instance: InstancePtr, index: u32) -> u64 {
     // SAFETY: the allocating stub borrows the active instance synchronously.
     let c = unsafe { calls(instance) };
     token(c.vm, &c.image, index)
@@ -174,7 +175,8 @@ unsafe extern "sysv64" fn new_token(instance: InstancePtr, index: u32) -> u64 {
 
 macro_rules! reader {
     ($name:ident, $action:ident) => {
-        unsafe extern "sysv64" fn $name(
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(
             instance: InstancePtr,
             object: u64,
             token: u64,
@@ -193,7 +195,8 @@ macro_rules! reader {
 }
 macro_rules! writer {
     ($name:ident, $action:ident) => {
-        unsafe extern "sysv64" fn $name(
+        #[skathi_macros::aot_fn]
+        unsafe fn $name(
             instance: InstancePtr,
             object: u64,
             token: u64,

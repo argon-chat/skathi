@@ -143,7 +143,8 @@ impl Access {
     }
 }
 
-unsafe extern "sysv64" fn access<const OP: usize>(
+#[skathi_macros::aot_fn]
+unsafe fn access<const OP: usize>(
     p: InstancePtr,
     words: *const Access,
     operand: u64,
@@ -157,7 +158,8 @@ unsafe extern "sysv64" fn access<const OP: usize>(
     }
 }
 
-unsafe extern "sysv64" fn finish(
+#[skathi_macros::aot_fn]
+unsafe fn finish(
     p: InstancePtr,
     target: u64,
     answer: u64,

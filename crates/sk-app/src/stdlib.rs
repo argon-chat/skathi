@@ -44,10 +44,6 @@ mod usb;
 #[cfg(all(feature = "webgpu", feature = "storages"))]
 pub(crate) use gpu::apply_pipeline_cache;
 pub(crate) use os::ARCH;
-#[cfg(sk_debugger)]
-pub(crate) use runtime::app_native;
-#[cfg(all(feature = "prod", any(feature = "native-aot", feature = "mini")))]
-pub(crate) use runtime::set_app_native;
 
 pub(crate) use diagnostics::{
     end_session as end_diagnostics_session, flush_at_exit as flush_diagnostics, lifecycle, set_gpu,
@@ -59,7 +55,7 @@ pub(crate) fn own_folder() -> Option<std::path::PathBuf> {
     Some(fs::dirs::layout()?.data.parent()?.to_path_buf())
 }
 
-pub(crate) use crate::std_modules::{carried, MODULES, WORKER_MODULES};
+pub(crate) use crate::std_modules::{MODULES, WORKER_MODULES};
 
 /// The property of `__sk_std` a module's TS part reads.
 fn std_key(module: &str) -> &str {

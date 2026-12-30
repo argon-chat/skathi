@@ -15,6 +15,15 @@ const PIN_FRONTEND: &str = env!("SK_AOT_PIN_FRONTEND");
 const PIN_ENGINE: &str = env!("SK_AOT_PIN_ENGINE");
 const PIN_TABLE: &str = env!("SK_AOT_PIN_TABLE");
 
+// Mini uses Cell32 on both platforms. The redjs macOS loader defaults to wide cells.
+#[cfg(target_os = "macos")]
+const COMPILE_OPTIONS: &str = concat!(
+    "aarch64;os=macos;references=narrow;image=pic;threads=1;default-options@",
+    env!("SK_AOT_PIN_ENGINE")
+);
+#[cfg(not(target_os = "macos"))]
+const COMPILE_OPTIONS: &str = redjs::aot::COMPILE_OPTIONS;
+
 const USAGE: &str = "usage: sk-aot info
        sk-aot ir INPUT OUT.ir [--include-builtins] [--types FILE.d.ts]... [--define NAME=VALUE]... [--option WORD]...
        sk-aot image IN.ir OUT.image [--option WORD]...
@@ -48,16 +57,16 @@ fn info() -> Result<String, String> {
         "{{\"target\":\"{}-{}\",\"frontend\":\"{PIN_FRONTEND}\",\"engine\":\"{PIN_ENGINE}\",\"tableId\":\"{PIN_TABLE}\",\"compileOptions\":\"{}\"}}",
         std::env::consts::ARCH,
         std::env::consts::OS,
-        redjs::aot::COMPILE_OPTIONS
+        COMPILE_OPTIONS
     ))
 }
 
 fn pinned_reference_option() -> Option<&'static str> {
     cfg!(all(target_os = "macos", target_arch = "aarch64")).then(|| {
-        redjs::aot::COMPILE_OPTIONS
+        COMPILE_OPTIONS
             .split(';')
             .find(|word| word.starts_with("references="))
-            .expect("redjs COMPILE_OPTIONS must name its reference width")
+            .expect("COMPILE_OPTIONS must name its reference width")
     })
 }
 
@@ -69,7 +78,7 @@ fn front_end(input: &str, ir: &str, flags: &Flags) -> Result<(), String> {
         ..
     } = flags;
     // Use the same reference width and admitted code as the backend's compile.
-    let pinned = redjs::aot::COMPILE_OPTIONS
+    let pinned = COMPILE_OPTIONS
         .split(';')
         .filter(|word| word.starts_with("admit="))
         .chain(pinned_reference_option())
@@ -118,7 +127,7 @@ fn image(ir: &str, out: &str, options: &[String]) -> Result<(), String> {
     let program = std::fs::read(ir).map_err(|error| format!("cannot read {ir}: {error}"))?;
     let image = match options {
         // SAFETY: the IR comes from this binary's front end, of the pinned schema.
-        [] => unsafe { redjs::aot::compile_ir(&program) }?,
+        [] if pinned_reference_option().is_none() => unsafe { redjs::aot::compile_ir(&program) }?,
         _ => probe::compile(&program, options)?,
     };
     let write = |path: String, bytes: &[u8]| {

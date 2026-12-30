@@ -1,5 +1,7 @@
 import type { Severity } from "./schema";
 
+export const AOT_ERRORS: readonly string[] = ["SK2001", "SK2002", "SK2009", "SK2011"];
+
 export interface CodeInfo {
   code: string;
   severity: Severity;
@@ -16,7 +18,7 @@ export interface CodeInfo {
 export const RANGES = [
   { from: 0, to: 999, what: "the check itself" },
   { from: 1000, to: 1999, what: "breaks under AOT" },
-  { from: 2000, to: 2999, what: "works under AOT, but slower" },
+  { from: 2000, to: 2999, what: "AOT compatibility and performance" },
   { from: 3000, to: 3999, what: "typing quality: code the type checker cannot vouch for" },
   { from: 4000, to: 4999, what: "CSS support and rendering compatibility" },
   { from: 5000, to: 5999, what: "Vue and Svelte features that do not work, or work differently, in Skathi" },
@@ -107,7 +109,7 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "a built-in method or property is replaced or deleted",
     explanation:
-      "In an AOT image the engine's built-in objects are read-only: replacing or deleting a member they already have throws a TypeError at run time (the build rejects it outright when the assignment is unconditional), even though the property descriptor still reports it as writable. Adding a new member works, except on Object.prototype, Promise.prototype and RegExp.prototype, which take no new members. The methods of `console` are read-only too: a logger that wraps `console.error` throws at its first line. A key that is one of a few literals (`console[level] = …` over a list of names) is checked for each of them, and so are a constant alias (`const AP = Array.prototype`, `const { prototype } = Array`) and a well-known symbol key (`Array.prototype[Symbol.iterator]`). Assignments guarded by a check for the member (polyfills such as `if (!Array.prototype.at) …`), assignments under `if (!Runtime.isAot())` and assignments that put back the value read from the same property are not reported.",
+      "The AOT compiler can assume that built-in methods keep their original definitions. Replacing or deleting methods, including console methods, can make compiled code behave differently. The check covers aliases, symbol keys and literal names. Guard polyfills with a feature check or move the patch behind `if (!Runtime.isAot())`.",
     example: "Array.prototype.push = function (...items) {\n  return items.length;\n};",
     fix: "Leave the built-in alone: call a helper function, or wrap or subclass the object instead of patching it.",
   },
@@ -116,7 +118,7 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "a built-in is redefined through Object.defineProperty, Object.assign or Reflect",
     explanation:
-      "Redefining an existing member of a built-in prototype or constructor through Object.defineProperty, Object.defineProperties, Object.assign, `__defineGetter__` or `__defineSetter__` throws a TypeError in an AOT image, as a plain assignment does. Reflect.set and Reflect.defineProperty do not throw: they return false and leave the built-in unchanged, so code that relies on the patch silently misbehaves.",
+      "The AOT compiler can rely on built-in properties even when a dynamic write succeeds. This check covers Object.defineProperty, Object.defineProperties, Object.assign, Reflect and legacy getter and setter methods.",
     example: 'Object.defineProperty(Array.prototype, "includes", { value: () => false });',
     fix: "Do not redefine built-ins; use a helper function or your own subclass.",
   },
@@ -125,7 +127,7 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "the prototype of a built-in is changed",
     explanation:
-      "Changing what a built-in prototype or constructor inherits from (Object.setPrototypeOf, Reflect.setPrototypeOf or a `__proto__` assignment) throws a TypeError in an AOT image; Reflect.setPrototypeOf returns false instead.",
+      "The AOT compiler can rely on the prototype chain of a built-in constructor or prototype. Rewiring the chain can change how compiled code behaves.",
     example: "Object.setPrototypeOf(Array.prototype, Object.create(null));",
     fix: "Build your own class hierarchy (class MyList extends Array) instead of rewiring the built-in one.",
   },
@@ -134,25 +136,25 @@ const CODES: CodeInfo[] = [
     severity: "error",
     title: "a global built-in is replaced or deleted",
     explanation:
-      "Replacing or deleting a global the language itself relies on (Array, Map, Object, Math, JSON, Symbol, …) throws a TypeError in an AOT image. Some globals stay replaceable (Promise, Date, Error, console and others the engine marks so); those are not reported.",
+      "The AOT compiler can rely on language globals such as Array, Map, Object, Math, JSON and Symbol. Replacing or deleting those globals can change how compiled code behaves.",
     example: "globalThis.Map = class MyMap<K, V> extends Map<K, V> {};",
     fix: "Import your implementation under its own name instead of installing it over the global.",
   },
   {
     code: "SK2001",
     severity: "warning",
-    title: "eval runs interpreted",
+    title: "eval is unavailable in Mini AOT",
     explanation:
-      "eval still works in an AOT image, but an AOT image has no JIT: the evaluated code runs in the interpreter, and it cannot be optimised with the rest of the program. Direct and indirect eval (`(0, eval)(…)`, `globalThis.eval`) are both reported.",
+      "Mini cannot evaluate JavaScript source at run time. This applies to direct and indirect eval, including `(0, eval)(…)` and `globalThis.eval`.",
     example: 'const n = Math.random();\nconst value = eval("1 + " + n);',
     fix: "Replace eval with ordinary code (a lookup table, JSON.parse, a small parser).",
   },
   {
     code: "SK2002",
     severity: "warning",
-    title: "the Function constructor runs interpreted",
+    title: "Mini AOT cannot compile functions from strings",
     explanation:
-      "`new Function(…)` and `Function(…)` still work in an AOT image, but the generated function runs in the interpreter, without a JIT. The same holds for the constructor reached another way: `Function.prototype.constructor`, `(() => {}).constructor`, the async and generator forms from `Object.getPrototypeOf(async function () {}).constructor`, and `Reflect.construct(Function, …)`. Libraries that generate their hot code this way (validators, template engines, serialisers) lose most of their speed.",
+      "Mini has no JavaScript interpreter. This affects `new Function(…)`, `Function(…)`, the async and generator constructors, and calls through `Reflect.construct`.",
     example: 'const add = new Function("a", "b", "return a + b");',
     fix: "Write the function in source, or switch the library to its non-generating mode (often called jitless or CSP-safe).",
   },
@@ -161,7 +163,7 @@ const CODES: CodeInfo[] = [
     severity: "warning",
     title: "a timer is given a string of code",
     explanation:
-      "In a browser, setTimeout, setInterval and setImmediate evaluate a string like eval, which an AOT image could only interpret. Skathi's timers (like Bun's) take functions only: the string never runs, and the timer reports a TypeError when it fires (Bun throws at the call). Code that relies on it is broken on every Skathi host, with or without AOT.",
+      "In a browser, setTimeout, setInterval and setImmediate evaluate a string like eval. Skathi's timers (like Bun's) take functions only: the string never runs, and the timer reports a TypeError when it fires (Bun throws at the call). Code that relies on it is broken on every Skathi host, with or without AOT.",
     example: 'setTimeout("globalThis.ticked = true", 0);',
     fix: "Pass a function: setTimeout(tick, 100).",
   },
@@ -197,9 +199,9 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2007",
     severity: "warning",
-    title: "an array method with a small callback runs over and over",
+    title: "an array method with a small callback runs repeatedly",
     explanation:
-      "`forEach`, `map`, `filter`, `reduce`, `some`, `find` and the other array methods that take a callback are built-ins written in JavaScript inside the engine. The app's image does not hold them, so in a process that runs an image they run in the interpreter and call the callback from there, once per element. Over 1,024 numbers, `forEach` with a sum took 9.9 ns per element in the image against 0.49 under the JIT, `reduce` 11.1 against 0.42, `filter` 16.2 against 2.3, `items.map((x) => x.id)` 12.5 against 1.4, and a Map's `forEach` 47 against 5.5; `every`, `find`, `findLast`, `reduceRight`, `flatMap` and a Set's `forEach` were 6 to 30 times slower than under the JIT as well. Written as loops, the sum, the filter, the map and the Map's iteration ran at 0.19, 1.1, 0.9 and 0.7 ns in the image. Reported in TypeScript for such a call on an array (and `forEach` on a Map or Set) whose callback is written in place and would make a tight loop body (no calls but `Math`'s), when the call itself runs once per pass of a loop or per element of an outer array method. A callback that does real work, and a single pass over an array, are not reported: the cost per element adds up when the method runs over and over and the callback costs little.",
+      "Array methods and Map or Set iteration can repeatedly invoke a callback in a hot loop. Measure the callback overhead before rewriting the loop.",
     example:
       "function total(rows: number[][]): number {\n  let sum = 0;\n  for (const row of rows) sum += row.reduce((a, b) => a + b, 0);\n  return sum;\n}\ntotal([[1, 2], [3]]);",
     fix: "Where it is hot, write the iteration as a loop: `for (let i = 0; i < values.length; i++)` or `for (const v of values)`. For a short array or code that runs rarely the method is fine: allow the finding in check.allow.",
@@ -217,9 +219,9 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2009",
     severity: "warning",
-    title: "WebAssembly runs in its interpreter in an AOT build",
+    title: "WebAssembly is unavailable in Mini AOT",
     explanation:
-      "A process that runs an AOT image has no JIT, for WebAssembly either: a module made with `WebAssembly.compile`, `instantiate`, their streaming forms or `new WebAssembly.Module` runs in the WebAssembly interpreter. A WebAssembly loop that sums integers took 12.9 ns per pass in a process running an image against 0.23 under the JIT; the same loop in JavaScript, compiled into the image, took 0.19. The `aot-nojit` workload has no WebAssembly at all, and `sk publish` refuses an app whose image names it.",
+      "Mini does not provide a WebAssembly runtime. Build with `--no-aot` if your app depends on WebAssembly.",
     example:
       "const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);\nconst module = new WebAssembly.Module(bytes);",
     fix: "When the app's hot path is WebAssembly, build it without AOT (`--no-aot`), or move the work into a native module written in Rust.",
@@ -227,18 +229,17 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2010",
     severity: "warning",
-    title: "`location.reload()` in an AOT build runs the app interpreted",
-    explanation:
-      "An image's entry runs once per process. After `location.reload()` the host runs the app again from `app.prod.js`, and since the process has no JIT, all of the app's code runs in the interpreter until the app is restarted; in the emulator loop the AOT guide measures, the interpreter was 30 times slower than the image. A host built without the interpreter does not reload at all.",
+    title: "`location.reload()` cannot reload a Mini AOT image",
+    explanation: "The app starts from an embedded image. Mini cannot evaluate a source bundle to reload it.",
     example: 'document.addEventListener("keydown", (event) => {\n  if (event.key === "F5") location.reload();\n});',
     fix: "Reset the app's state in place (unmount and mount the root component again, clear stores) instead of reloading, or ask the user to restart the app.",
   },
   {
     code: "SK2011",
     severity: "warning",
-    title: "a worker or worklet the build cannot see runs interpreted in an AOT build",
+    title: "Mini AOT requires bundled workers and worklets",
     explanation:
-      'An AOT build compiles every worker and audio worklet module it bundles into an image of its own: the scripts named by `new URL("./w.ts", import.meta.url)` in `new Worker()` or `audioWorklet.addModule()`, and `?worker` and `?worklet` imports. A script named by a URL the build cannot read, such as a string or a file in `public/`, is not bundled or compiled: in a process that runs images it runs in the interpreter, without a JIT. A filter or a meter keeps up; heavy work may not.',
+      "Each bundled worker or audio worklet runs from its own image DLL. Mini cannot load a script from source at run time.",
     example: 'const context = new AudioContext();\nawait context.audioWorklet.addModule("/crush.worklet.js");',
     fix: 'Name the script where the build can see it: `new URL("./crush.worklet.ts", import.meta.url)`, or a `?worklet` (`?worker`) import. A processor written in Rust and created with `loadNativeAudioWorklet` runs in the audio callback.',
   },

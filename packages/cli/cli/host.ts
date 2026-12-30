@@ -1,7 +1,6 @@
 // Where `sk build` gets the prebuilt bare host it stamps: `cargo build --release -p sk-app
 // --features prod,icu-root` (the whole engine, no app, the root ICU locale), built once per Skathi version and
-// variant: `standard`, `no-devtools` with the devtools compiled out, or `aot-nojit`
-// without devtools or the JIT, which runs only apps built with `--aot`.
+// variant: standard or Mini, each with or without devtools.
 //
 // Resolution, first hit wins: 1. `--workload <exe>` or `SK_HOST`; 2. in-repo
 // target/x86_64-pc-windows-msvc/release/sk-app.exe, when that is a prod host of this variant and
@@ -41,8 +40,8 @@ import {
   type Edition,
   EDITIONS,
   ENGINE_FEATURES,
-  NO_JIT_VARIANT,
-  noJitVariant,
+  miniVariant,
+  platformVariants,
   requireBuildableEdition,
   variantList,
   VARIANTS,
@@ -147,7 +146,6 @@ export const imageTemplatePath = (host: { exe: string }, platform = currentPlatf
 export const trimTablePath = (host: { exe: string }): string => join(dirname(host.exe), "trim.json");
 
 export interface HostAot extends CompilerInfo {
-  closedTransform?: string;
   transform: string;
   preludeSha256: string;
   preludeScripts?: readonly [string, string];
@@ -233,7 +231,7 @@ export function crossHostInfo(
       }
     } catch {}
   }
-  const devtools = variant !== "no-devtools" && variant !== NO_JIT_VARIANT;
+  const devtools = variant !== "no-devtools";
   const info: HostInfo = {
     mode: "prod",
     skathi: CLI_VERSION,
@@ -332,7 +330,28 @@ export function checkHost(
       : `${exe} is a ${info.mode} workload — sk dev needs one built without --features prod`;
   }
   if (info.mode !== "prod") return `${exe} is a ${info.mode} workload — sk build needs one built with --features prod`;
-  if (variant && info.variant !== variant) return `${exe} is the ${info.variant} variant, not ${variant}`;
+  if (variant && info.variant !== variant) {
+    if (miniVariant(variant) && !miniVariant(info.variant))
+      return `${exe} is a ${info.variant} workload. Mini AOT requires ${variant}. Use a Mini workload or build with --no-aot.`;
+    if (miniVariant(info.variant) && !miniVariant(variant))
+      return `${exe} is a ${info.variant} workload. Build with --aot or select a ${variant} workload.`;
+    return `${exe} is the ${info.variant} variant, not ${variant}`;
+  }
+  if (miniVariant(info.variant)) {
+    if (edition !== DESKTOP) return "Mini AOT requires the desktop edition.";
+    if (
+      !Array.isArray(info.features) ||
+      !info.features.includes("no-jsc") ||
+      !info.features.includes("native-aot") ||
+      !info.aot ||
+      typeof info.devtools !== "boolean" ||
+      info.devtools === info.features.includes("no-devtools") ||
+      (info.variant === "mini-no-devtools" && info.devtools) ||
+      info.payloadFormat !== SKBANK_FORMAT
+    )
+      return `${exe} cannot run Mini AOT images. Use a Mini workload with native-aot, no-jsc and SkBank v${SKBANK_FORMAT}.`;
+    return mismatch;
+  }
   // Only desktop's composition is known here; another edition's host is taken at its own report.
   if (edition !== DESKTOP) return mismatch;
   if (!VARIANTS.includes(info.variant)) {
@@ -355,47 +374,20 @@ function versionMismatch(exe: string, info: HostInfo, allowMismatch: boolean): s
   return stale && `${stale} (--allow-workload-mismatch overrides, for maintainers)`;
 }
 
-export function resolveEmbedderHost(path: string, allowMismatch = false, edition: Edition = DESKTOP): ResolvedHost {
-  const exe = resolve(path);
-  const info = hostInfo(exe);
-  if (info.variant === "mini") throw new HostError(`${exe} is a mini workload. Build an executable with --mini.`);
-  if (info.mode !== "prod") throw new HostError(`${exe} must be built with the Skathi prod feature`);
-  const mismatch = editionMismatch(exe, info, edition) ?? versionMismatch(exe, info, allowMismatch);
-  if (mismatch) throw new HostError(mismatch);
-  return { exe, info, source: "--workload" };
-}
-
-/** Mini is an opt-in local workload. A standard release or cache entry must never substitute for it. */
-export function resolveMiniHost(named?: string, allowMismatch = false): ResolvedHost {
-  const override = named ?? process.env.SK_MINI_HOST;
-  const exe =
-    override !== undefined ? resolve(override) : REPO_ROOT && repoHostExe(REPO_ROOT, hostsFor("windows"), "compact");
-  if (!exe || !statSync(exe, { throwIfNoEntry: false })?.isFile()) {
-    throw new HostError(
-      `No Windows x64 mini workload found${exe ? " at " + exe : ""}. Pass --workload <exe> or set SK_MINI_HOST.`,
-    );
+function requireMiniExe(exe: string): void {
+  if (currentPlatform() === "macos") {
+    const slices = machOArchs(exe);
+    if (slices?.length !== 1 || slices[0] !== "arm64")
+      throw new HostError(`${exe} must be a macOS arm64 Mini workload.`);
+    return;
   }
   const pe = readPe(exe);
-  if (!pe.is64 || pe.machine !== 0x8664) throw new HostError(`${exe} must be a Windows x64 mini workload.`);
-  const info = hostInfo(exe);
-  if (
-    info.mode !== "prod" ||
-    info.variant !== "mini" ||
-    !Array.isArray(info.features) ||
-    !info.features.includes("no-jsc") ||
-    !info.features.includes("native-aot") ||
-    !info.aot ||
-    typeof info.devtools !== "boolean" ||
-    info.devtools === info.features.includes("no-devtools") ||
-    info.payloadFormat !== SKBANK_FORMAT
-  ) {
-    throw new HostError(
-      `${exe} does not meet the --mini requirements. Use a prod mini workload with native-aot, no-jsc and SkBank v${SKBANK_FORMAT}.`,
-    );
-  }
-  const mismatch = editionMismatch(exe, info, DESKTOP) ?? versionMismatch(exe, info, allowMismatch);
-  if (mismatch) throw new HostError(mismatch);
-  return { exe, info, source: named !== undefined ? "--workload" : override !== undefined ? "SK_MINI_HOST" : "repo" };
+  if (!pe.is64 || pe.machine !== 0x8664) throw new HostError(`${exe} must be a Windows x64 Mini workload.`);
+}
+
+/** @deprecated Use resolveHost with the Mini variant for the build. */
+export function resolveMiniHost(host?: string, allowMismatch = false): ResolvedHost {
+  return resolveHost({ host, variant: "mini", acceptNamedMini: true, allowMismatch });
 }
 
 function newestHostSource(): number {
@@ -435,6 +427,8 @@ function newestHostSource(): number {
 export interface ResolveOptions {
   host?: string | undefined;
   variant: Variant;
+  /** A named Mini host can supply either devtools configuration unless --variant pinned one. */
+  acceptNamedMini?: boolean;
   allowMismatch?: boolean | undefined;
   platform?: Platform | undefined;
   /** The app's edition; desktop when absent. */
@@ -449,10 +443,16 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   const platform = options.platform ?? currentPlatform();
   const edition = options.edition ?? DESKTOP;
   const cross = platform !== currentPlatform();
-  const explicit = options.host ?? process.env.SK_HOST;
+  const mini = miniVariant(options.variant);
+  if (mini && (edition !== DESKTOP || cross || !platformVariants(platform).includes(options.variant)))
+    throw new HostError(
+      "Mini AOT requires a native desktop build on Windows x64 or macOS arm64. Build with --no-aot on other targets.",
+    );
+  const envMini = mini ? process.env.SK_MINI_HOST : undefined;
+  const explicit = options.host ?? envMini ?? process.env.SK_HOST;
   if (explicit) {
     const exe = resolve(explicit);
-    const source = options.host ? "--workload" : "SK_HOST";
+    const source = options.host ? "--workload" : envMini ? "SK_MINI_HOST" : "SK_HOST";
     if (cross) {
       if (!existsSync(exe)) throw new HostError(`${exe} does not exist`);
       if (isStamped(exe))
@@ -464,8 +464,10 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
     }
     const format = existsSync(exe) ? formatProblem(exe, platform) : null;
     if (format) throw new HostError(format);
+    if (mini && existsSync(exe)) requireMiniExe(exe);
     const info = hostInfo(exe);
-    const problem = checkHost(exe, info, options.variant, allow, edition);
+    const variant = mini && options.acceptNamedMini && miniVariant(info.variant) ? info.variant : options.variant;
+    const problem = checkHost(exe, info, variant, allow, edition);
     if (problem) throw new HostError(problem);
     return { exe, info, source };
   }
@@ -477,30 +479,34 @@ export function resolveHost(options: ResolveOptions): ResolvedHost {
   }
 
   const tried: string[] = [];
-  const repoExe = repoEditionExe(edition, "release");
-  if (repoExe && existsSync(repoExe)) {
-    try {
-      const info = hostInfo(repoExe);
-      const problem = checkHost(repoExe, info, options.variant, allow, edition);
-      if (!problem) {
-        if (edition === DESKTOP && statSync(repoExe).mtimeMs < newestHostSource()) {
-          log(
-            `warning: ${repoExe} is older than the sources it is built from — ` +
-              "`bun packages/cli/cli/sk.ts workload build` rebuilds it",
-          );
+  const candidates = [repoEditionExe(edition, "release")];
+  if (mini && REPO_ROOT) candidates.push(repoHostExe(REPO_ROOT, hostsFor(platform), "compact"));
+  for (const repoExe of candidates) {
+    if (repoExe && existsSync(repoExe)) {
+      try {
+        if (mini) requireMiniExe(repoExe);
+        const info = hostInfo(repoExe);
+        const problem = checkHost(repoExe, info, options.variant, allow, edition);
+        if (!problem) {
+          if (edition === DESKTOP && statSync(repoExe).mtimeMs < newestHostSource()) {
+            log(
+              `warning: ${repoExe} is older than the sources it is built from — ` +
+                `Run ${buildCommand(options.variant, edition)} to rebuild it.`,
+            );
+          }
+          return { exe: repoExe, info, source: "repo" };
         }
-        return { exe: repoExe, info, source: "repo" };
+        tried.push(`in-repo: ${problem}`);
+      } catch (e) {
+        tried.push(`in-repo: ${(e as Error).message}`);
       }
-      tried.push(`in-repo: ${problem}`);
-    } catch (e) {
-      tried.push(`in-repo: ${(e as Error).message}`);
+    } else if (repoExe) {
+      tried.push(`in-repo: ${repoExe} has not been built`);
     }
-  } else if (repoExe) {
-    tried.push(`in-repo: ${repoExe} has not been built`);
   }
-
   const cached = cachedHost(CLI_VERSION, options.variant, platform, edition);
   if (existsSync(cached)) {
+    if (mini) requireMiniExe(cached);
     const info = hostInfo(cached);
     const problem = checkHost(cached, info, options.variant, allow, edition);
     if (!problem) return { exe: cached, info, source: "cache" };
@@ -534,6 +540,7 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   const edition = hostEdition(info);
   const problem = checkHost(src, info, null, true, edition);
   if (problem) throw new HostError(problem);
+  if (miniVariant(info.variant)) requireMiniExe(src);
   const dest = cachedHost(info.skathi, info.variant, currentPlatform(), edition);
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.partial`;
@@ -544,7 +551,7 @@ export function addHost(exe: string, log: (line: string) => void = () => {}): { 
   renameSync(tmp, dest);
   const icu = icuDataPath({ exe: src, info });
   if (icu && existsSync(icu)) copyFileSync(icu, icuDataPath({ exe: dest, info })!);
-  if (existsSync(imageTemplatePath({ exe: src })))
+  if (miniVariant(info.variant) && existsSync(imageTemplatePath({ exe: src })))
     copyFileSync(imageTemplatePath({ exe: src }), imageTemplatePath({ exe: dest }));
   const [table, cachedTable] = [trimTablePath({ exe: src }), trimTablePath({ exe: dest })];
   if (resolve(table) !== resolve(cachedTable)) {
@@ -565,11 +572,10 @@ function cargo(): string {
   throw new HostError("cargo is not on PATH — building a workload needs the Rust toolchain (sk build does not)");
 }
 
-/** The cargo command line for `variant` of `edition`, plus `extra` features (`native-aot` for a release host). */
+/** The cargo command line for `variant` of `edition`, plus extra features. */
 export function hostCargoArgs(variant: Variant, extra: string[] = [], edition: Edition = DESKTOP): string[] {
-  if (edition !== DESKTOP && variant.startsWith("aot-nojit")) {
-    throw new HostError(`the ${edition} host has no ${variant} variant: build standard, no-devtools or dev instead`);
-  }
+  if (miniVariant(variant) && (edition !== DESKTOP || !platformVariants(currentPlatform()).includes(variant)))
+    throw new HostError("Build Mini workloads on Windows x64 or macOS arm64 for the desktop edition.");
   const args = variant === DEV_HOST ? [] : cargoFeatureArgs(variant, edition);
   const at = args.indexOf("--features");
   if (extra.length) {
@@ -627,10 +633,7 @@ export function cargoBuildHost(
   });
   if (r.status !== 0) throw new HostError(`cargo ${args.join(" ")} failed (exit ${r.status})`);
   const platform = currentPlatform();
-  if (
-    platform === "windows" ||
-    (platform === "macos" && (noJitVariant(variant) || extras.features?.includes("native-aot")))
-  ) {
+  if (miniVariant(variant)) {
     // Its own workspace (it needs panic = "abort"), built into the same folder as the host.
     const template = [
       "build",

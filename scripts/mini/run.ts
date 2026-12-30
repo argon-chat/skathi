@@ -6,13 +6,15 @@ import { generate } from "./generate";
 import { checkout, test262, type Variant } from "./test262";
 
 const root = resolve(import.meta.dir, "../..");
-const target = "x86_64-pc-windows-msvc";
+const mac = process.platform === "darwin" && process.arch === "arm64";
+const target = mac ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
 const compiler = resolve(
-  process.env.SK_AOT_COMPILER ?? join(root, "tools/sk-aot/target", target, "release/sk-aot.exe"),
+  process.env.SK_AOT_COMPILER ??
+    join(root, "tools/sk-aot/target", target, mac ? "release/sk-aot" : "release/sk-aot.exe"),
 );
 const cache = join(root, ".sk-test-artifacts");
 
-function build(release: boolean): string {
+export function buildMiniProbe(release: boolean): string {
   const cargo = Bun.spawnSync(
     [
       "cargo",
@@ -40,7 +42,7 @@ function build(release: boolean): string {
       typeof artifact === "object" &&
       "executable" in artifact &&
       typeof artifact.executable === "string" &&
-      artifact.executable.endsWith("mini-probe.exe")
+      artifact.executable.endsWith(mac ? "/mini-probe" : "mini-probe.exe")
     )
       return artifact.executable;
   }
@@ -115,8 +117,17 @@ async function execute(dir: string, trial: Trial, mini: string, timeout: number)
   writeFileSync(join(dir, entry), trial.source);
   const built = await run(dir, [compiler, "compile", entry, "entry.ir", "entry.image"], timeout);
   if ("error" in built) return { status: "compile", error: built.error };
+  if (mac) {
+    // macOS JSC needs a wide-reference image to execute the same source.
+    const wide = await run(
+      dir,
+      [compiler, "compile", entry, "wide.ir", "wide.image", "--option", "references=wide"],
+      timeout,
+    );
+    if ("error" in wide) return { status: "jsc", jsc: wide.error };
+  }
   const [reference, candidate, control] = await Promise.all([
-    run(dir, [compiler, "run", "entry.image"], timeout),
+    run(dir, [compiler, "run", mac ? "wide.image" : "entry.image"], timeout),
     run(dir, [mini], timeout),
     trial.count === undefined
       ? undefined
@@ -161,9 +172,9 @@ async function main() {
     console.log(
       [
         "bun run test:mini [--suite all|generated|test262|expanded] [--seed 1] [--cases 1024] [--jobs 4] [--timeout 30000] [--release]",
-        "  Windows x64. Set SK_AOT_COMPILER to the SDK's sk-aot or build it in tools/sk-aot. Timeout is per process in ms.",
+        "  Windows x64 or macOS arm64. Set SK_AOT_COMPILER to the SDK's sk-aot or build it in tools/sk-aot. Timeout is per process in ms.",
         "  Each batch of up to 256 generated cases uses the next unsigned 32-bit seed.",
-        "  Compares mini and JSC on the same image, plus uncompiled Bun for generated cases.",
+        "  Compares Mini and JSC on the same source, plus uncompiled Bun for generated cases.",
         "  The first Test262 run fetches a pinned checkout. Set TEST262_DIR to reuse a trusted local copy.",
         "  Pass globs relative to test/built-ins instead of the smoke set, e.g. --suite test262 'Array/prototype/at/*.js'.",
         "  --suite expanded runs the smoke set and 210 additional Test262 files, including language tests.",
@@ -184,7 +195,7 @@ async function main() {
   const info = Bun.spawnSync([compiler, "info"], { stderr: "inherit" });
   if (!info.success) throw Error("Set SK_AOT_COMPILER to the SDK's sk-aot");
   verifyCompilerInfo(JSON.parse(info.stdout.toString()), loadPin());
-  const mini = build(!!values.release);
+  const mini = buildMiniProbe(!!values.release);
   mkdirSync(cache, { recursive: true });
   const corpus = values.suite === "generated" ? undefined : checkout(cache);
   if (corpus) console.log("Test262 AOT " + corpus);

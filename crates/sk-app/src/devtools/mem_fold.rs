@@ -217,7 +217,7 @@ pub(super) fn tag_name(t: u32) -> String {
     s.to_string()
 }
 
-/// The region's category and slice. `mi_tag` is mimalloc's OS-memory tag.
+/// The region's category and slice. `mi_tag` is zero on hosts without mimalloc.
 pub(super) fn classify(r: &Region, mi_tag: u32) -> (Cat, String) {
     match r.backing {
         Backing::Image if r.shared_cache => (
@@ -236,7 +236,7 @@ pub(super) fn classify(r: &Region, mi_tag: u32) -> (Cat, String) {
             let t = r.tag;
             let s = |s: &str| s.to_string();
             match t {
-                _ if t == mi_tag => (Cat::Jsc, s(MIMALLOC)),
+                _ if mi_tag != 0 && t == mi_tag => (Cat::Jsc, s(MIMALLOC)),
                 tag::JAVASCRIPT_CORE => (
                     Cat::Jsc,
                     s("JavaScriptCore VM regions (tag 63: Gigacage, structure heap)"),
@@ -247,7 +247,7 @@ pub(super) fn classify(r: &Region, mi_tag: u32) -> (Cat, String) {
                 tag::JAVASCRIPT_JIT_REGISTER_FILE => {
                     (Cat::Jsc, s("JS stack / register file (tag 65)"))
                 }
-                0 if r.exec => (Cat::Jsc, s("JIT code (executable pages)")),
+                0 if r.exec && mi_tag != 0 => (Cat::Jsc, s("JIT code (executable pages)")),
                 tag::MALLOC => (Cat::Rust, s("malloc: zone metadata")),
                 tag::MALLOC_TINY => (Cat::Rust, s("malloc: tiny")),
                 tag::MALLOC_SMALL => (Cat::Rust, s("malloc: small")),
@@ -356,9 +356,9 @@ pub(super) struct Inputs<'a> {
     pub graphics_ledger: f64,
     /// Bytes in use in every malloc zone.
     pub malloc_in_use: f64,
-    pub mi_live: f64,
-    pub mi_committed: f64,
-    /// JSC's own count: GC heap size, capacity, extra memory.
+    /// Live and committed bytes when the host links mimalloc.
+    pub mimalloc: Option<(f64, f64)>,
+    /// GC heap size, capacity and extra memory reported by the runtime.
     pub jsc: [f64; 3],
     pub rust_live: Option<f64>,
     /// `mem_common::rust_items` when the Rust heap is counted.
@@ -385,28 +385,30 @@ pub(super) fn breakdown(i: &Inputs) -> wire::MacBreakdown {
     ));
     let mapped_items = f.rows(Cat::Mapped, 8, "files", &[]);
 
-    let mi_pages = f
-        .slices
-        .get(&(Cat::Jsc, MIMALLOC.to_string()))
-        .copied()
-        .unwrap_or(0.0);
-    let mi_live = i.mi_live.min(mi_pages);
-    let mut jsc_items =
-        vec![
-        item(
-            "mimalloc: live allocations (GC heap blocks, strings, bytecode, the bundle's source)",
-            mi_live,
-        ),
-        item("mimalloc: pages in use, not allocated (not yet purged)", mi_pages - mi_live),
-    ];
+    let mut jsc_items = Vec::new();
+    if let Some((live, committed)) = i.mimalloc {
+        let mi_pages = f
+            .slices
+            .get(&(Cat::Jsc, MIMALLOC.to_string()))
+            .copied()
+            .unwrap_or(0.0);
+        let mi_live = live.min(mi_pages);
+        jsc_items.extend([
+            item(
+                "mimalloc: live allocations (GC heap blocks, strings, bytecode, the bundle's source)",
+                mi_live,
+            ),
+            item("mimalloc: pages in use, not allocated (not yet purged)", mi_pages - mi_live),
+            info("by mimalloc's own count: committed", committed),
+            info("by JSC's own count: GC heap in use", i.jsc[0]),
+            info("by JSC's own count: GC heap capacity", i.jsc[1]),
+            info(
+                "by JSC's own count: extra memory (ArrayBuffers, external strings)",
+                i.jsc[2],
+            ),
+        ]);
+    }
     jsc_items.extend(f.rows(Cat::Jsc, 8, "regions", &[MIMALLOC]));
-    jsc_items.push(info("by mimalloc's own count: committed", i.mi_committed));
-    jsc_items.push(info("by JSC's own count: GC heap in use", i.jsc[0]));
-    jsc_items.push(info("by JSC's own count: GC heap capacity", i.jsc[1]));
-    jsc_items.push(info(
-        "by JSC's own count: extra memory (ArrayBuffers, external strings)",
-        i.jsc[2],
-    ));
 
     let heap = f.of(Cat::Rust);
     let mut rust_items = Vec::new();
@@ -429,6 +431,13 @@ pub(super) fn breakdown(i: &Inputs) -> wire::MacBreakdown {
     ));
     for (s, b) in f.slices_of(Cat::Rust) {
         rust_items.push(info(format!("by region: {s}"), b));
+    }
+    if i.mimalloc.is_none() {
+        rust_items.extend([
+            info("Mini AOT heap in use (estimate)", i.jsc[0]),
+            info("Mini AOT heap capacity (estimate)", i.jsc[1]),
+            info("Mini AOT extra memory", i.jsc[2]),
+        ]);
     }
 
     let mut graphics_items = f.rows(Cat::Graphics, 8, "kinds", &[]);
@@ -465,7 +474,7 @@ pub(super) fn breakdown(i: &Inputs) -> wire::MacBreakdown {
         i.with_resident
             .then(|| f.resident.get(&c).copied().unwrap_or([0.0, 0.0]))
     };
-    let cats = vec![
+    let mut cats = vec![
         with_resident(
             category(
                 "images",
@@ -521,6 +530,9 @@ pub(super) fn breakdown(i: &Inputs) -> wire::MacBreakdown {
             res(Cat::Other),
         ),
     ];
+    if i.mimalloc.is_none() && f.of(Cat::Jsc) == 0.0 {
+        cats.retain(|c| c.key != "jsc");
+    }
     let mut gpu_rows = i.gpu_items.clone();
     gpu_rows.push(item(
         "rest (Metal heaps, IOSurfaces, the driver)",
@@ -629,8 +641,7 @@ mod tests {
             internal: footprint / 2.0,
             graphics_ledger,
             malloc_in_use: 3.0 * PAGE as f64,
-            mi_live: 1.0 * PAGE as f64,
-            mi_committed: 4.0 * PAGE as f64,
+            mimalloc: Some((1.0 * PAGE as f64, 4.0 * PAGE as f64)),
             jsc: [1.0, 2.0, 3.0],
             rust_live: Some(PAGE as f64),
             rust_items: vec![item("rest of the Rust heap", PAGE as f64)],
@@ -688,6 +699,22 @@ mod tests {
             .iter()
             .map(|i| (i.label.clone(), i.bytes, i.info))
             .collect()
+    }
+
+    #[test]
+    fn mini_counts_its_heap_without_attributing_untagged_pages_to_jsc() {
+        let r = anon(0, 3);
+        let (cat, slice) = classify(&r, 0);
+        assert_eq!(cat, Cat::Other);
+        let mut fold = Fold::default();
+        fold.add(&r, cat, slice, PAGE);
+        let mut i = inputs(&fold, fold.attributed, 0.0);
+        i.mimalloc = None;
+        let b = breakdown(&i);
+        assert!(b.categories.iter().all(|c| c.key != "jsc"));
+        assert!(slices(&b, "rust")
+            .iter()
+            .any(|s| s.0.starts_with("Mini AOT") && s.2));
     }
 
     #[test]

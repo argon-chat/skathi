@@ -3,7 +3,7 @@ use sk_runtime::{host, host_fn};
 use std::ffi::c_void;
 
 const REASON: &str =
-    "Mini AOT cannot run isolate source. Build the app with the standard host to use skathi:isolator.";
+    "Mini AOT cannot run isolate source. Build the app without AOT to use skathi:isolator.";
 
 host_fn!(fn unsupported(g, _args) {
     unsafe { host::throw(g, "NotSupportedError", REASON) }

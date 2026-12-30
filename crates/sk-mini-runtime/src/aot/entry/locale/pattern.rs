@@ -247,7 +247,8 @@ fn formatter(c: &mut Calls<'_>, offset: u32) -> Result<u64, String> {
     Formatter::prepare(c, method, &args)?.allocate(c, args[0])
 }
 
-unsafe extern "sysv64" fn new_formatter(p: Ptr, offset: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn new_formatter(p: Ptr, offset: u32) -> u64 {
     // SAFETY: the request belongs to the active image.
     let c = unsafe { calls(p) };
     formatter(c, offset).unwrap_or_else(|e| c.fail(e))
@@ -268,7 +269,8 @@ fn configure(c: &mut Calls<'_>, object: u64, options: u64) -> Result<(), String>
     Ok(())
 }
 
-unsafe extern "sysv64" fn setup(p: Ptr, object: u64, options: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn setup(p: Ptr, object: u64, options: u64) -> u64 {
     // SAFETY: the formatter is rooted until the options have been installed.
     let c = unsafe { calls(p) };
     if let Err(e) = configure(c, object, options) {
@@ -277,7 +279,8 @@ unsafe extern "sysv64" fn setup(p: Ptr, object: u64, options: u64) -> u64 {
     0
 }
 
-unsafe extern "sysv64" fn formatted<const NUMBER: bool>(p: Ptr, object: u64, value: f64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn formatted<const NUMBER: bool>(p: Ptr, object: u64, value: f64) -> u64 {
     // SAFETY: the caller holds the formatter live. A null result retries the generic operation.
     let c = unsafe { calls(p) };
     let Some(formatter) = c.vm.native_cells.formatters.get(&object) else {
@@ -299,7 +302,8 @@ pub(in crate::aot::entry) fn install(slots: &mut [*const (); crate::aot::ENTRY_C
     slots[op::FORMAT_NUMBER] = formatted::<true> as *const ();
 }
 
-unsafe extern "sysv64" fn format(p: *const *const RuntimeTable, request: u32, value: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn format(p: *const *const RuntimeTable, request: u32, value: u64) -> u64 {
     // SAFETY: the stub holds the value and the immutable pattern request alive.
     let c = unsafe { calls(p) };
     render(c, request, value).unwrap_or_else(|e| c.fail(e))
@@ -494,7 +498,8 @@ mod tests {
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
     fn bundled_icu_selects_the_same_locale_for_patterns_and_dynamic_calls() {
         const FULL: &str = "SK_TEST_FULL_ICU";
-        let full = std::env::var_os(FULL).is_some();
+        let full = cfg!(target_os = "macos") || std::env::var_os(FULL).is_some();
+        #[cfg(windows)]
         if full {
             let bytes = std::fs::read(env!("SK_ICU_FULL_DATA")).unwrap();
             let storage = vec![0u8; bytes.len() + 15].leak();
@@ -502,6 +507,8 @@ mod tests {
             let data = &mut storage[start..start + bytes.len()];
             data.copy_from_slice(&bytes);
             redjs::icu::set_common_data(data).unwrap();
+        }
+        if full {
             fixture(
                 r#"(tag: string) {
                     const d = new Date(0);

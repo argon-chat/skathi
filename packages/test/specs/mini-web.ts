@@ -3,15 +3,15 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { create } from "../../cli/cli/create";
-import { resolveMiniHost } from "../../cli/cli/host";
+import { resolveHost } from "../../cli/cli/host";
 import type { SkApp } from "../src/app";
 
 // The host itself can live in the artifacts directory.
 process.env.SK_TEST_ARTIFACTS_READY = "1";
 const { ARTIFACTS_DIR, launch, skExpect } = await import("../src/index");
-const { build, miniHost, miniWorkDir, removeMiniWorkDir } = await import("./_mini-app");
-if (!miniHost || !resolveMiniHost(miniHost).info.devtools)
-  throw Error("Set SK_MINI_HOST to a Windows x64 Mini host with devtools.");
+const { build, miniHost, miniPlatform, miniWorkDir, removeMiniWorkDir } = await import("./_mini-app");
+if (!miniHost || !resolveHost({ host: miniHost, variant: "mini" }).info.devtools)
+  throw Error("Set SK_MINI_HOST to a Windows x64 or macOS arm64 Mini host with devtools.");
 mkdirSync(ARTIFACTS_DIR, { recursive: true });
 
 type Check = (label: string, run: (app: SkApp) => Promise<void>) => void;
@@ -43,7 +43,7 @@ function fixture(name: string, register: (check: Check) => void) {
       work = miniWorkDir();
       const target = join(work, "source");
       const id = "mini-web-" + name;
-      create(target, { name: id, template: "minimal", platforms: ["windows"], agents: "none", keepDevtools: true });
+      create(target, { name: id, template: "minimal", platforms: [miniPlatform], agents: "none", keepDevtools: true });
       cpSync(join(import.meta.dir, "../fixtures/mini", name, "src"), join(target, "src"), { recursive: true });
       if (name === "transport") {
         server = echoServer();
@@ -58,7 +58,6 @@ function fixture(name: string, register: (check: Check) => void) {
         exe,
         window: [920, 820],
         env: {
-          SK_APP_ENGINE: "auto",
           SK_DATA_DIR: join(work, "profile"),
           SK_DEVTOOLS_SETTINGS: join(work, "settings.json"),
           SK_WINDOW_FOCUS: "never",
@@ -170,7 +169,7 @@ probes("websuite", [
   ["Performance", "true"],
   ["Stream", "a/b true false"],
   ["Structured clone", "8 42 true"],
-  ["Navigator", "Win32 true true"],
+  ["Navigator", miniPlatform === "macos" ? "MacIntel true true" : "Win32 true true"],
   ["XMLSerializer", "<note>a &amp; b</note>"],
   ["Document", "SPAN purple"],
 ]);

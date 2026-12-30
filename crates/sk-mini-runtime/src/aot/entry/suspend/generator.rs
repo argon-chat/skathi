@@ -230,7 +230,8 @@ fn update(c: &mut Calls<'_>, generator: u64, state: i32, saved: u64) -> Result<(
     Ok(())
 }
 
-unsafe extern "sysv64" fn save_yield(
+#[skathi_macros::aot_fn]
+unsafe fn save_yield(
     p: *const *const RuntimeTable,
     generator: u64,
     top: *const u64,
@@ -338,7 +339,8 @@ fn resume(c: &mut Calls<'_>, generator: u64, mode: u32, value: u64) -> Result<u6
     result(c, value, done)
 }
 
-unsafe extern "sysv64" fn resume_generator(
+#[skathi_macros::aot_fn]
+unsafe fn resume_generator(
     p: *const *const RuntimeTable,
     generator: u64,
     mode: u32,

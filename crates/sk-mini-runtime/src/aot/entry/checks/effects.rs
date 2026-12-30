@@ -209,7 +209,8 @@ fn pack(lanes: u64, hashes: &[u64; 8], shift: u32) -> u64 {
     packed
 }
 
-pub(super) unsafe extern "sysv64" fn digest(value: u64, lanes: u64) -> u64 {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn digest(value: u64, lanes: u64) -> u64 {
     // SAFETY: this leaf always runs synchronously under the current image's guard.
     let c = unsafe { active_calls() };
     let effects = &mut c.constants.checks.effects;
@@ -245,7 +246,8 @@ pub(super) unsafe extern "sysv64" fn digest(value: u64, lanes: u64) -> u64 {
     pack(lanes, &digest.0, 56)
 }
 
-pub(super) unsafe extern "sysv64" fn collections(_vm: u64) -> u64 {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn collections(_vm: u64) -> u64 {
     // SAFETY: the mini instance owns the collector corresponding to the image's VM pointer.
     unsafe { active_calls() }.vm.native_collections()
 }
@@ -301,7 +303,8 @@ fn known_write(part: u32, rows: u32, differs: u64) -> bool {
     differs & !allowed == 0
 }
 
-pub(super) unsafe extern "sysv64" fn false_effects(
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn false_effects(
     p: Ptr,
     function: u32,
     position: u32,

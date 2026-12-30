@@ -4,7 +4,6 @@
 //! Screen recording has no "not determined": a grant made in System Settings takes effect after a
 //! relaunch, so a refused screen request reads `denied` for the rest of the run.
 
-use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -72,9 +71,12 @@ static NOTIFICATION_SETTINGS: Mutex<NotificationSnapshot> = Mutex::new(Notificat
 });
 
 fn read_notification_settings(complete: impl Fn(PermissionState) + Send + Sync + 'static) {
-    let completion = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
-        // SAFETY: the center owns settings for the duration of this callback.
-        let state = match unsafe { settings.as_ref() }.authorizationStatus() {
+    let completion = RcBlock::new(move |settings: *mut UNNotificationSettings| {
+        // SAFETY: the center owns settings during the callback, but may pass nil outside a GUI session.
+        let Some(settings) = (unsafe { settings.as_ref() }) else {
+            return complete(PermissionState::Unsupported);
+        };
+        let state = match settings.authorizationStatus() {
             UNAuthorizationStatus::NotDetermined => PermissionState::Prompt,
             UNAuthorizationStatus::Authorized
             | UNAuthorizationStatus::Provisional
@@ -83,8 +85,11 @@ fn read_notification_settings(complete: impl Fn(PermissionState) + Send + Sync +
         };
         complete(state);
     });
-    UNUserNotificationCenter::currentNotificationCenter()
-        .getNotificationSettingsWithCompletionHandler(&completion);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    // SAFETY: the generated binding assumes a non-null block argument. The ABI is unchanged.
+    unsafe {
+        let _: () = msg_send![&*center, getNotificationSettingsWithCompletionHandler: &*completion];
+    }
 }
 
 fn record_notification_state(generation: u64, state: PermissionState) {

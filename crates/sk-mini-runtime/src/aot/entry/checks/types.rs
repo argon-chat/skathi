@@ -217,7 +217,8 @@ fn accepts(c: &Calls<'_>, value: u64, offset: u32) -> Option<bool> {
     Some(RuntimeType::read(data)?.accepts(c, value))
 }
 
-pub(super) unsafe extern "sysv64" fn value_has_type(p: Ptr, value: u64, offset: u32) -> usize {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn value_has_type(p: Ptr, value: u64, offset: u32) -> usize {
     // SAFETY: this leaf operation reads the active instance's immutable type record.
     let c = unsafe { calls(p) };
     match accepts(c, value, offset) {
@@ -229,12 +230,8 @@ pub(super) unsafe extern "sysv64" fn value_has_type(p: Ptr, value: u64, offset: 
     }
 }
 
-pub(super) unsafe extern "sysv64" fn stop_unless_value_has_type(
-    p: Ptr,
-    proof: u32,
-    offset: u32,
-    value: u64,
-) {
+#[skathi_macros::aot_fn]
+pub(super) unsafe fn stop_unless_value_has_type(p: Ptr, proof: u32, offset: u32, value: u64) {
     // SAFETY: this leaf operation reads the active instance's immutable type record.
     let c = unsafe { calls(p) };
     if accepts(c, value, offset) != Some(true) {

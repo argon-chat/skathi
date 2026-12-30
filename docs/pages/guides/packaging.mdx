@@ -23,6 +23,7 @@ It runs `sk publish`, then writes every format listed for the system it runs on 
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--format <list>`                 | Only these formats, comma-separated, instead of `package.<os>.formats`.                                                                                                 |
 | `--out <dir>`                     | Write here instead of `package.out` or `dist/package`.                                                                                                                  |
+| `--aot` or `--no-aot`             | Select [Mini AOT](/guides/aot/) for a native Windows x64 or macOS arm64 build, or JavaScriptCore for this release.                                                      |
 | `--no-build`                      | Package what the last `sk publish` wrote to `<app>/dist/release`.                                                                                                       |
 | `--from <dir>` and `--exe <file>` | Package a folder you built another way, such as the output of a Rust program that embeds Skathi. Everything in the folder goes in, except dot-folders and `.pdb` files. |
 | `--config <path>`                 | An sk.config.json outside the app.                                                                                                                                      |
@@ -32,7 +33,7 @@ Before it builds anything, `sk package` reads the whole `"package"` section and 
 
 ## Application payloads and asset packs
 
-`sk build` puts the script, window configuration and bundled assets into an application payload. Its location depends on the target.
+`sk build` puts the window configuration, bundled assets and either the script or the Mini AOT image manifest into an application payload. Its location depends on the target.
 
 | Target  | Application payload                    | Additional `.skpk` files |
 | ------- | -------------------------------------- | ------------------------ |
@@ -40,9 +41,11 @@ Before it builds anything, `sk package` reads the whole `"package"` section and 
 | Linux   | Appended to the executable             | Beside the executable    |
 | macOS   | `Contents/Resources/app.skpk`          | In `Contents/Resources/` |
 
-Ship the asset packs from the same build as the application. Its metadata records each pack's filename and index hash, and the host checks the hash before exposing its assets. On Windows and Linux, `"publishSingleFile": true` puts the assets and any required ICU data into the executable for a release build.
+Ship the asset packs from the same build as the application. Its metadata records each pack's filename and index hash, and the host checks the hash before exposing its assets. On Windows and Linux, `"publishSingleFile": true` puts the assets and any required ICU data into the executable for a release build. On Windows, [Mini AOT](/guides/aot/#what-you-ship) always embeds these packs. Ship any worker and audio worklet image DLLs beside the executable.
 
-For a Rust host that loads a standalone payload, run `sk build --payload-only` and take `app.skpk` and its companion files from the build's `.sk/` directory. The default standalone format is SkBank. Pass `--workload <exe>` to target a particular host. The CLI writes SkBank for a host that advertises `payloadFormat` 3 or higher and SKPK v1 for older hosts. Both formats use the `.skpk` extension.
+On Apple silicon, build Mini with a [local toolchain](/guides/aot/#building-on-apple-silicon). The signed `.app` contains `app.image.dylib` and any worker or audio worklet dylibs in `Contents/Frameworks`. Package the complete bundle.
+
+For a Rust host that loads a standalone payload, run `sk build --payload-only --no-aot` and take `app.skpk` and its companion files from the build's `.sk/` directory. The default standalone format is SkBank. Pass `--workload <exe>` to target a particular host. The CLI writes SkBank for a host that advertises `payloadFormat` 3 or higher and SKPK v1 for older hosts. Both formats use the `.skpk` extension.
 
 ## The package section
 

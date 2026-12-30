@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachedHost, HostError, type HostInfo } from "../cli/host";
+import { cachedHost, HostError, imageTemplatePath, type HostInfo } from "../cli/host";
 import {
   aotCompilerAssetName,
   cachedAotCompiler,
@@ -11,6 +11,7 @@ import {
   groupManifest,
   hostAssetName,
   icuAssetName,
+  imageTemplateAssetName,
   manifestHosts,
   sha256,
   type HostManifest,
@@ -113,6 +114,35 @@ test("downloads the host, checks it against hosts.json and caches it with its ho
   expect(new Uint8Array(readFileSync(path))).toEqual(host);
   expect(JSON.parse(readFileSync(join(path, "..", "host.json"), "utf8"))).toEqual(info);
   expect(seen.every((s) => s.auth === "Bearer t0ken")).toBe(true);
+});
+
+test("Mini workloads and their worker image templates have separate cache entries", async () => {
+  expect(imageTemplateAssetName("macos", "arm64")).toBe("sk-image-template-macos-arm64.dylib.gz");
+  expect(imageTemplatePath({ exe: join("arm64", "sk-host") }, "macos")).toBe(join("arm64", "libskimage.dylib"));
+  expect(aotCompilerAssetName("macos", "arm64")).toBe("sk-aot-macos-arm64.gz");
+  const template = new TextEncoder().encode("empty skimage.dll");
+  const templateFile = imageTemplateAssetName("windows", "x64");
+  const variants = ["mini", "mini-no-devtools"];
+  publish({
+    hosts: variants.map((variant) => ({
+      platform: "windows",
+      arch: "x64",
+      variant,
+      file: hostAssetName("windows", "x64", variant),
+      sha256: sha256(host),
+      size: host.length,
+      info: { ...info, variant, devtools: variant === "mini" },
+      imageTemplate: { file: templateFile, sha256: sha256(template), size: template.length },
+    })),
+  });
+  served[templateFile] = Bun.gzipSync(template);
+  for (const variant of variants) {
+    served[hostAssetName("windows", "x64", variant)] = Bun.gzipSync(host);
+    const { path } = await fetchHost({ variant, version: VERSION, platform: "windows", arch: "x64" });
+    expect(path).toBe(cachedHost(VERSION, variant, "windows"));
+    expect(new Uint8Array(readFileSync(join(path, "..", "skimage.dll")))).toEqual(template);
+  }
+  expect(existsSync(cachedHost(VERSION, "standard", "windows"))).toBe(false);
 });
 
 test("a host that does not match its sha256 is not cached", async () => {

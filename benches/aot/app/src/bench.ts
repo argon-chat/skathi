@@ -36,7 +36,10 @@ const make = (n: number): Row[] =>
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 30));
 
+let phase = "mount";
+
 async function timed(into: Record<string, number>, name: string, work: () => void | Promise<void>) {
+  phase = name;
   await settle();
   const t0 = performance.now();
   await work();
@@ -62,7 +65,7 @@ function computedChain(): void {
     row.done = !row.done;
     sink += tail.value + sum.value + labels.value;
   }
-  if (sink === -1) throw new Error("unreachable");
+  if (ROWS === 3000 && sink !== 10_430_061) throw new Error(`Unexpected computed sum: ${sink}`);
 }
 
 async function round(): Promise<Record<string, number>> {
@@ -95,6 +98,9 @@ async function round(): Promise<Record<string, number>> {
       await nextTick();
     }
   });
+  if (rows.value.length !== ROWS || (ROWS === 3000 && rows.value[0]?.label !== "row 247 #7")) {
+    throw new Error("Unexpected table after updates and reordering");
+  }
   await timed(r, "computed", computedChain);
   await timed(r, "churn", async () => {
     for (let pass = 0; pass < 20; pass++) {
@@ -105,6 +111,7 @@ async function round(): Promise<Record<string, number>> {
   await timed(r, "clear", () => {
     rows.value = [];
   });
+  if (rows.value.length || churn.value) throw new Error("Table did not reset");
   r.total = Object.values(r).reduce((a, b) => a + b, 0);
   return r;
 }
@@ -113,7 +120,8 @@ export async function run(): Promise<void> {
   try {
     for (let i = 0; i < ROUNDS; i++) bench.rounds.push(await round());
   } catch (e) {
-    bench.error = String((e as Error)?.stack ?? e);
+    bench.error = `Round ${bench.rounds.length + 1}, ${phase}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`;
   }
   bench.done = true;
+  document.title = `AotBench ${JSON.stringify({ rows: ROWS, rounds: bench.rounds, error: bench.error?.slice(0, 512) ?? null })}`;
 }

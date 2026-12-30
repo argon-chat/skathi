@@ -242,6 +242,9 @@ fn live_holds() -> Vec<sk_devtools_proto::reply::PowerHold> {
                     let name = workers.iter().find(|w| w.id == id && !w.name.is_empty());
                     name.map_or_else(|| format!("worker:{id}"), |w| format!("worker:{}", w.name))
                 }
+                #[cfg(feature = "mini")]
+                Owner::Isolate(id) => format!("isolate:{id}"),
+                #[cfg(not(feature = "mini"))]
                 Owner::Isolate(id) => {
                     let name = crate::stdlib::isolator::name(id).unwrap_or_else(|| id.to_string());
                     format!("isolate:{name}")

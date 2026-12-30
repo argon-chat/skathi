@@ -273,23 +273,9 @@ const EMBEDDED: &str =
     "the program this app is embedded in does not allow the debugger. It has to call \
      `Builder::allow_debugger`, or to pass the setting SKATHI_DEBUGGER in C";
 
-const COMPILED: &str = if cfg!(feature = "no-jit") {
-    "this app is compiled to machine code (AOT), which has no places to stop at. Debug it with \
-     `sk dev`, or publish it without \"publishJit\": false"
-} else {
-    "this app is compiled to machine code (AOT), which has no places to stop at. Start it with the \
-     environment variable SK_APP_ENGINE=jit, and it runs its JavaScript, which can be debugged"
-};
-
 /// Why nothing here can be debugged.
 pub(super) fn why_not() -> Option<&'static str> {
-    if !crate::embed::debugger::debuggable() {
-        Some(EMBEDDED)
-    } else if crate::stdlib::app_native() {
-        Some(COMPILED)
-    } else {
-        None
-    }
+    (!crate::embed::debugger::debuggable()).then_some(EMBEDDED)
 }
 
 /// The pause of the window's context.

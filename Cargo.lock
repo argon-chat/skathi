@@ -6248,6 +6248,7 @@ dependencies = [
  "fastrand",
  "half",
  "inventory",
+ "libc",
  "num-bigint",
  "num-traits",
  "redjs",

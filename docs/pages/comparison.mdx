@@ -1,7 +1,7 @@
 ---
 title: Skathi vs Electron vs Tauri
 label: Comparison
-description: Skathi vs Electron vs Tauri 2. App size, memory, processes, start time and the cost of a native call, measured with the same app on one machine.
+description: Compare Skathi, Electron and Tauri 2 on Windows. See app size, startup, native calls and memory, including measurements of Mini AOT and the former JavaScriptCore AOT runtime.
 section: Getting started
 order: 0.5
 since: "0.4"
@@ -10,7 +10,7 @@ since: "0.4"
 import BarChart from "../src/components/blog/BarChart.astro";
 import { measurements } from "../src/data/measurements";
 
-Electron ships Chromium and Node.js inside every app. Tauri puts a web UI in the WebView the OS provides and gives it a Rust backend in another process. Skathi runs Vue or Svelte in JavaScriptCore and draws it with its own renderer, in one process with your Rust code.
+Electron ships Chromium and Node.js inside every app. Tauri puts a web UI in the WebView the OS provides and gives it a Rust backend in another process. Skathi draws Vue or Svelte with its own renderer in the same process as your Rust code. It uses JavaScriptCore by default. On Windows x64 and macOS arm64, [Mini AOT](/guides/aot/) can run the app without it.
 
 The measurements use the same Vue app on one Windows machine. Bold values mark the lowest result in each numeric row of the three-framework tables, including ties, and the charts highlight Skathi's bars. The platform and tooling tables draw on each project's documentation. [Sources](#sources)
 
@@ -50,7 +50,35 @@ Sizes use the release files and their ZIPs. Tauri's app is 4.1 MiB (1.7 MiB zipp
 
 Each figure includes the app and its child processes. CPU is percent of one logical core. At this sample length a single Windows accounting tick moves the reading by about 0.16 percentage points.
 
+### Skathi runtime comparison
+
+On December 29, 2026, we ran the same 1,000-row Vue app with three Skathi runtimes. **JavaScriptCore JIT** ran the production bundle. **JavaScriptCore AOT** and **Mini AOT** ran the same native image embedded in the exe. Current AOT builds use Mini exclusively. We include the former JavaScriptCore AOT runtime for historical comparison.
+
+**Mini cut the executable size by 38% compared with JavaScriptCore AOT.** It also had the lowest private commit. Its private working set was **16.6 MiB higher** than JavaScriptCore AOT in this revision.
+
+| Windows x64 release | EXE       | First frame, median | Range over 3 launches |
+| ------------------- | --------- | ------------------- | --------------------- |
+| JavaScriptCore JIT  | 107.8 MiB | 1,059 ms            | 1,026–1,272 ms        |
+| JavaScriptCore AOT  | 113.1 MiB | 1,106 ms            | 1,087–1,178 ms        |
+| Mini AOT            | 70.2 MiB  | 946 ms              | 932–980 ms            |
+
+<div class="wide">
+
+<BarChart {...measurements.comparisonRuntimes} />
+
+</div>
+
+Private working set counts the app's private pages in RAM. Total working set also counts shared pages. Private commit includes pages backed by Windows that may never enter RAM. These figures overlap. [How to read memory figures](/guides/memory/#which-number-to-read)
+
+Each build used the same Windows x64 machine, Skathi development revision `d3be1c2b9`, Vue 3.5.45 and default memory settings. The release hosts included audio, clipboard, storage, IndexedDB and WebGPU. DevTools were off. We discarded one warm-up per build, then rotated the launch order over three rounds. The November comparison used a smaller embedded host and an earlier SDK.
+
+We timed the second animation-frame callback from process launch and sampled memory at five seconds. Each launch started below 15% system CPU. The runner repeated two samples that reached 25% average system CPU. All 1,000 rows were present, and both AOT windows rendered the same initial view. We excluded post-scroll figures because Mini reported a list height of zero and signalled completion after the first 100-pixel step.
+
+[Mini AOT requirements and limits](/guides/aot/#mini-aot-without-javascriptcore) · [December samples and build details](https://github.com/argon-chat/skathi/tree/master/benches/comparison/results/2026-12-29)
+
 ### Skathi memory and idle modes
+
+These November measurements use JavaScriptCore throughout, including the build with the JIT and WebAssembly removed.
 
 <div class="wide">
 
@@ -67,7 +95,7 @@ Each figure includes the app and its child processes. CPU is percent of one logi
 
 </div>
 
-Skathi selects `compact` when `SK_AOT_MEMORY_PROFILE` is unset. On the regular AOT host, this saved 332.7 MiB of private commit compared with engine-default capacities. The median resident private working set was 51.2 MiB with engine-default capacities and 51.1 MiB with compact capacities. Both settings ran the same executable and native image. The trimmed build uses a separately linked engine. Its ZIP is 25.3 MiB including the image DLL. [AOT builds](/embedding/shipping/#leave-out-the-jit-and-webassembly).
+The former JavaScriptCore AOT host used `compact` by default. This saved 332.7 MiB of private commit compared with engine-default capacities. The median private working set was 51.2 MiB with engine-default capacities and 51.1 MiB with compact capacities. Both settings ran the same executable and native image. The trimmed build used a separately linked engine. Its ZIP was 25.3 MiB including the image DLL. [Mini uses its own allocator](/guides/memory/#aot-builds).
 
 **Low memory depends on the entry point in this revision.** The embedded hosts above use `skathi::Builder::spawn()`. Their startup skips the allocator setup for `SK_MEMORY=low`. For a control, the SDK's standalone `sk-app` executable loaded the same production payload with the same minimal features. Its `run_exe()` startup applies the memory setting before loading the renderer. [Memory settings](/guides/memory/).
 
@@ -110,9 +138,11 @@ Skathi's figures come from a native module with a borrowed `&[u8]` argument. Cop
 
 ### How it was measured
 
+The following details describe the November 22 framework comparison. The [December runtime comparison](#skathi-runtime-comparison) has its own build and sampling details above.
+
 - **Machine.** Windows 11 Pro Insider build 29683, Ryzen 9 9950X (16 cores, 32 threads), 96 GB of RAM, GeForce RTX 5070 and RTX 3070 Ti (driver 32.0.16.1692), 2560×1440 primary display. Windows used the Ultimate Performance power plan throughout.
 - **Builds.** Skathi 0.7 development revision `2a884cbe`, Electron 45.3.3 packaged with `@electron/packager` 20.3.0, and Tauri 2.12.6 with wry 0.57.2 and Evergreen WebView2 157.0.4341.60. All three UI fixtures pin Vue 3.5.45. The web frontends use Vite 8.3.8.
-- **Skathi.** The production Vue payload uses invariant locale data. A Rust executable embeds it with Cargo default features disabled and `prod`, `icu-root` and `no-devtools` enabled. The build uses the SDK's size-oriented release profile and `rust-lld`. The full host enables the default SDK features with the same UI payload. The AOT builds ship the executable and its image DLL. [Embedding features](/embedding/features/), [shipping](/embedding/shipping/).
+- **Skathi.** The production Vue payload uses invariant locale data. A Rust executable embeds it with Cargo default features disabled and `prod`, `icu-root` and `no-devtools` enabled. The build uses the SDK's size-oriented release profile and `rust-lld`. The full host enables the default SDK features with the same UI payload. The November AOT builds shipped the executable and its image DLL. [Embedding features](/embedding/features/), [shipping](/embedding/shipping/).
 - **Runs.** Apps take turns in each round. For window measurements the runner opens and closes each app once to warm its caches, then records five rounds of the three-framework comparison and three rounds each of the Skathi profiles and standalone allocator controls. Native calls run in five rounds. The runner checks the result of every addition and byte-transfer batch before accepting its timing.
 - **First frame.** A stopwatch starts immediately before process launch. After mounting, each app sets its window title in its second animation-frame callback. The runner polls visible windows belonging to the launched PID with a requested 1 ms interval.
 - **Memory.** At five seconds from launch, the runner sums the process tree's private working set (resident private pages), private commit (private bytes) and total working set. Total working set counts shared pages once per process. Dedicated GPU memory comes from Windows' per-PID GPU counters. The framework comparison repeats the sample three seconds after the app signals the end of scrolling.
@@ -126,7 +156,7 @@ Skathi's figures come from a native module with a borrowed `&[u8]` argument. Cop
 |                                         | Skathi                                                                         | Electron                                                       | Tauri 2                                          |
 | --------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------ |
 | What draws the UI                       | Skathi's renderer<sup>1</sup>                                                  | Chromium, a copy in every app                                  | The OS WebView<sup>2</sup>                       |
-| JavaScript engine                       | JavaScriptCore, one revision on every OS                                       | V8, in every app                                               | V8 on Windows, JavaScriptCore on macOS and Linux |
+| JavaScript engine                       | JavaScriptCore by default, optional Mini AOT on Windows x64 and macOS arm64    | V8, in every app                                               | V8 on Windows, JavaScriptCore on macOS and Linux |
 | Engine version chosen by                | ✓ The app                                                                      | ✓ The app, a new Chromium major every 8 weeks<sup>3</sup>      | ✗ The OS<sup>4</sup>                             |
 | Same result on Windows, macOS and Linux | ✓ The rendering; OS services vary<sup>5</sup>                                  | ✓ One Chromium runtime per app                                 | ✗ Three engines to test<sup>6</sup>              |
 | Web platform                            | Partial<sup>7</sup>                                                            | **✓ All of Chromium, plus Node.js**                            | Differs by OS<sup>8</sup>                        |
@@ -143,7 +173,7 @@ Skathi's figures come from a native module with a borrowed `&[u8]` argument. Cop
 2. WebView2 (Chromium) on Windows, WKWebView (WebKit) on macOS, WebKitGTK on Linux.
 3. Only the latest three majors get fixes.
 4. WebView2 updates itself, WebKit comes with macOS and WebKitGTK with the distribution.
-5. One renderer, CSS engine, JavaScriptCore revision and sRGB colour pipeline on every OS. OS services vary; each [reference](/web-platform/) page lists its platforms.
+5. Default builds use the same renderer, CSS engine, JavaScriptCore revision and sRGB colour pipeline on every OS. OS services vary; each [reference](/web-platform/) page lists its platforms.
 6. CSS and API support, GPU paths, colour handling and rendering bugs are each engine's own, and WebKitGTK has documented GPU problems on Linux.
 7. Flexbox, grid, Canvas 2D, WebGPU, `fetch`, WebSocket, IndexedDB and [Web Workers](/guides/workers/). CSS can select lighter effects from the system power profile or CPU pressure. [Web platform](/web-platform/), [CSS](/css/), [adaptive effects](/guides/adaptive-effects/). No WebGL, WebRTC or Shadow DOM.
 8. Each WebView's own: WebGPU, for one, is partial in Safari.

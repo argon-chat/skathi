@@ -346,7 +346,7 @@ impl DerefMut for Words {
 }
 
 pub(crate) enum NativeCell {
-    StringBuilder(super::entry::StringBuilder),
+    StringBuilder(Box<super::entry::StringBuilder>),
     Collection(Words),
     CompactTable(Words, usize),
     WeakCollection(super::weak::WeakCollection),
@@ -440,7 +440,7 @@ impl NativeCell {
 
     pub(crate) fn bytes(&self) -> usize {
         match self {
-            Self::StringBuilder(b) => b.bytes(),
+            Self::StringBuilder(b) => size_of_val(&**b) + b.bytes(),
             Self::WeakCollection(m) => m.bytes(),
             Self::String(s) => s.bytes(),
             Self::Collection(o) | Self::CompactTable(o, _) => o.bytes(),
@@ -611,6 +611,19 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn trim(&mut self) {
+        fn trim_map<K: Eq + std::hash::Hash, T>(map: &mut HashMap<K, T>) {
+            let reserve = map.len() + 1024;
+            if map.capacity() > 2 * reserve {
+                map.shrink_to(reserve);
+            }
+        }
+        trim_map(&mut self.handles);
+        trim_map(&mut self.roots);
+        trim_map(&mut self.wrappers);
+        trim_map(&mut self.host_strings);
+    }
+
     pub(crate) fn insert_unrooted(&mut self, bits: u64, handle: V) {
         if self.handles.insert(bits, handle).is_some() {
             self.roots.remove(&bits);
@@ -788,6 +801,22 @@ mod tests {
         assert_eq!(Header::full_closure().kind, 38);
     }
     #[test]
+    fn image_temporaries_share_the_empty_string_and_gain_roots_on_export() {
+        use crate::engine::{Image, Vm};
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let empty = vm.alloc_image_cell(NativeCell::string("")).unwrap();
+        assert_eq!(empty, vm.alloc_native(NativeCell::string("")).unwrap().bits);
+        let bits = vm.alloc_image_cell(NativeCell::string("exported")).unwrap();
+        let value = vm.native_cells.root(bits).unwrap();
+        vm.collect(true);
+        assert!(vm.native_cell(bits).is_some());
+        drop(value);
+        vm.collect(true);
+        assert!(vm.native_cell(bits).is_none());
+        assert!(vm.native_cell(empty).is_some());
+    }
+
+    #[test]
     fn image_temporaries_only_gain_roots_when_exported() {
         let mut registry = Registry::default();
         registry.insert_unrooted(16, 1);
@@ -812,5 +841,23 @@ mod tests {
         assert_eq!(registry.check(&other), Ok(16));
         assert!(registry.root(0).is_err());
         assert!(registry.root(32).is_err());
+    }
+
+    #[test]
+    fn trimming_oversized_tables_preserves_handles_and_live_roots() {
+        let mut registry = Registry::default();
+        let value = registry.insert(16, 1);
+        registry.handles.reserve(8192);
+        registry.roots.reserve(8192);
+        registry.wrappers.reserve(128);
+        let wrappers = registry.wrappers.capacity();
+        registry.trim();
+        assert!(registry.handles.capacity() < 8192);
+        assert!(registry.roots.capacity() < 8192);
+        assert_eq!(registry.wrappers.capacity(), wrappers);
+        assert_eq!(registry.check(&value), Ok(16));
+        let mut todo = vec![];
+        registry.roots(&mut todo);
+        assert_eq!(todo, [1]);
     }
 }

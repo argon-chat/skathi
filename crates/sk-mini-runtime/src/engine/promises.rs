@@ -91,20 +91,29 @@ impl Jobs {
 }
 
 #[derive(Default)]
+enum Status {
+    #[default]
+    Pending,
+    Group {
+        items: V,
+        remaining: usize,
+    },
+    Settled(Outcome),
+}
+
+#[derive(Default)]
 pub(super) struct PromiseState {
     pub(super) handled: bool,
-    result: Option<Outcome>,
+    status: Status,
     waiting: Vec<Reaction>,
     generation: u64,
-    group: Option<(V, usize)>,
 }
 impl PromiseState {
     pub(super) fn trace(&self, roots: &mut Vec<V>) {
-        if let Some(result) = self.result {
-            roots.push(value(result))
-        }
-        if let Some((items, _)) = self.group {
-            roots.push(items)
+        match self.status {
+            Status::Pending => {}
+            Status::Group { items, .. } => roots.push(items),
+            Status::Settled(result) => roots.push(value(result)),
         }
         for reaction in &self.waiting {
             reaction.trace(roots)
@@ -142,9 +151,12 @@ impl Vm {
     }
 
     pub(crate) fn promise_state(&self, p: V) -> Option<Outcome> {
-        match self.cell(p) {
-            Some(Cell::Promise(state)) => state.result,
-            _ => None,
+        if let Some(Cell::Promise(state)) = self.cell(p)
+            && let Status::Settled(result) = state.status
+        {
+            Some(result)
+        } else {
+            None
         }
     }
 
@@ -165,11 +177,10 @@ impl Vm {
         let Some(Cell::Promise(p)) = self.cell_mut(target) else {
             return;
         };
-        if p.result.is_some() {
+        if matches!(p.status, Status::Settled(_)) {
             return;
         }
-        p.result = Some(outcome);
-        p.group = None;
+        p.status = Status::Settled(outcome);
         let report = outcome.is_err() && !p.handled;
         let reactions = std::mem::take(&mut p.waiting);
         if report && self.jobs.rejection_hook.is_some() {
@@ -184,7 +195,7 @@ impl Vm {
         let Some(Cell::Promise(p)) = self.cell_mut(target) else {
             return;
         };
-        if p.result.is_some() || p.generation != generation {
+        if matches!(p.status, Status::Settled(_)) || p.generation != generation {
             return;
         }
         // Claim both resolver functions before reading then, including during adoption.
@@ -231,7 +242,7 @@ impl Vm {
             return;
         };
         state.handled = true;
-        if let Some(result) = state.result {
+        if let Status::Settled(result) = state.status {
             self.jobs.queue.push_back(Job::Run(reaction, result));
         } else {
             state.waiting.push(reaction);
@@ -426,7 +437,7 @@ impl Vm {
                 if let Some(callback) = self.jobs.rejection_hook
                     && let Some(Cell::Promise(state)) = self.cell(p)
                     && !state.handled
-                    && let Some(Err(reason)) = state.result
+                    && let Status::Settled(Err(reason)) = state.status
                 {
                     let _ = self.call_outcome(callback, U, &[p, reason]);
                 }
@@ -484,7 +495,11 @@ impl Vm {
         let Some(Cell::Promise(p)) = self.cell_mut(target) else {
             return;
         };
-        let Some((list, remaining)) = &mut p.group else {
+        let Status::Group {
+            items: list,
+            remaining,
+        } = &mut p.status
+        else {
             return;
         };
         *remaining -= 1;
@@ -538,7 +553,10 @@ impl Vm {
                 return target;
             }
             if let Some(Cell::Promise(state)) = self.cell_mut(target) {
-                state.group = Some((list, items.len()))
+                state.status = Status::Group {
+                    items: list,
+                    remaining: items.len(),
+                }
             }
         }
         for (index, item) in items.into_iter().enumerate() {

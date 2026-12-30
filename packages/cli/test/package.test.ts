@@ -385,6 +385,8 @@ describe("sk package --from", () => {
       await expect(packageApp({ ...options, prebuiltEffects: build })).rejects.toThrow(
         /--prebuilt-effects requires a build/,
       );
+      for (const aot of [true, false])
+        await expect(packageApp({ ...options, aot })).rejects.toThrow("--aot or --no-aot requires a build");
       const result = await packageApp({
         ...options,
         windowsSign: async (file) => {

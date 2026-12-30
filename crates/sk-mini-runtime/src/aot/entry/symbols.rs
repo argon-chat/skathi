@@ -339,10 +339,8 @@ impl Calls<'_> {
     }
 }
 
-unsafe extern "sysv64" fn read<const TEXT: bool>(
-    p: *const *const RuntimeTable,
-    value: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn read<const TEXT: bool>(p: *const *const RuntimeTable, value: u64) -> OperationResult {
     // SAFETY: the stub holds the current frame and its receiver.
     let c = unsafe { calls(p) };
     let value = match c.vm.native_cell(value) {

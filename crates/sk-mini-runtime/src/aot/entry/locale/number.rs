@@ -2,20 +2,20 @@ use super::{check, digits, formatting_locale, option, output, owned, text, Calls
 use std::ffi::{c_char, CStr};
 
 unsafe extern "C" {
-    #[link_name = concat!("unumf_openForSkeletonAndLocale_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_openForSkeletonAndLocale")]
     fn formatter_open(
         skeleton: *const u16,
         len: i32,
         locale: *const c_char,
         status: *mut i32,
     ) -> Handle;
-    #[link_name = concat!("unumf_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_close")]
     fn formatter_close(formatter: Handle);
-    #[link_name = concat!("unumf_openResult_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_openResult")]
     fn result_open(status: *mut i32) -> Handle;
-    #[link_name = concat!("unumf_closeResult_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_closeResult")]
     fn result_close(result: Handle);
-    #[link_name = concat!("unumf_formatDecimal_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_formatDecimal")]
     fn format_decimal(
         fmt: Handle,
         decimal: *const c_char,
@@ -23,17 +23,17 @@ unsafe extern "C" {
         result: Handle,
         status: *mut i32,
     );
-    #[link_name = concat!("unumf_resultToString_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumf_resultToString")]
     fn result_string(result: Handle, out: *mut u16, size: i32, status: *mut i32) -> i32;
-    #[link_name = concat!("ucurr_getDefaultFractionDigits_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("ucurr_getDefaultFractionDigits")]
     fn currency_digits(currency: *const u16, status: *mut i32) -> i32;
-    #[link_name = concat!("unumsys_openByName_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumsys_openByName")]
     fn system_open(name: *const c_char, status: *mut i32) -> Handle;
-    #[link_name = concat!("unumsys_close_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumsys_close")]
     fn system_close(system: Handle);
-    #[link_name = concat!("unumsys_isAlgorithmic_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumsys_isAlgorithmic")]
     fn algorithmic(system: Handle) -> i8;
-    #[link_name = concat!("unumsys_getRadix_", env!("SK_ICU_MAJOR"))]
+    #[link_name = icu_symbol!("unumsys_getRadix")]
     fn radix(system: Handle) -> i32;
 }
 
@@ -391,6 +391,7 @@ mod tests {
 
     #[test]
     fn currency_precision_comes_from_icu() {
+        #[cfg(windows)]
         redjs::icu::initialize().unwrap();
         assert_eq!(currency_precision("JPY").unwrap(), 0);
         assert_eq!(currency_precision("USD").unwrap(), 2);

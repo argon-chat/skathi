@@ -50,7 +50,8 @@ unsafe fn slice<'a, T>(ptr: *const T, len: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(ptr, len as usize) }
 }
 
-unsafe extern "sysv64" fn find_units<T: Copy + Into<u16>, const REVERSE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn find_units<T: Copy + Into<u16>, const REVERSE: bool>(
     p: InstancePtr,
     ptr: *const T,
     len: u32,
@@ -65,7 +66,8 @@ unsafe extern "sysv64" fn find_units<T: Copy + Into<u16>, const REVERSE: bool>(
     }
 }
 
-unsafe extern "sysv64" fn find_literal<const REVERSE: bool>(
+#[skathi_macros::aot_fn]
+unsafe fn find_literal<const REVERSE: bool>(
     p: InstancePtr,
     base: u64,
     id: u32,
@@ -89,13 +91,18 @@ unsafe extern "sysv64" fn find_literal<const REVERSE: bool>(
     }
 }
 
-// These leaf operations omit the instance. Windows x64 AOT keeps it in r13.
+// These leaf operations omit the instance.
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn split_leaf<T: Copy + Into<u16>>() {
+unsafe fn split_leaf<T: Copy + Into<u16>>() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!("mov x5, x26","b {target}",target=sym separate::<T>);
+    #[cfg(target_arch = "x86_64")]
     naked_asm!("mov r9, r13","jmp {target}",target=sym separate::<T>);
 }
 
-unsafe extern "sysv64" fn separate<T: Copy + Into<u16>>(
+#[skathi_macros::aot_fn]
+unsafe fn separate<T: Copy + Into<u16>>(
     ptr: *const T,
     len: u32,
     id: u32,
@@ -133,17 +140,17 @@ unsafe extern "sysv64" fn separate<T: Copy + Into<u16>>(
     pieces
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn map_leaf<T: Copy + Into<u16>>() {
+unsafe fn map_leaf<T: Copy + Into<u16>>() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!("mov x3, x26","b {target}",target=sym lookup::<T>);
+    #[cfg(target_arch = "x86_64")]
     naked_asm!("mov rcx, r13","jmp {target}",target=sym lookup::<T>);
 }
 
-unsafe extern "sysv64" fn lookup<T: Copy + Into<u16>>(
-    owner: u64,
-    ptr: *const T,
-    len: u32,
-    p: InstancePtr,
-) -> i64 {
+#[skathi_macros::aot_fn]
+unsafe fn lookup<T: Copy + Into<u16>>(owner: u64, ptr: *const T, len: u32, p: InstancePtr) -> i64 {
     // SAFETY: the caller pins both the Map storage and the source character buffer.
     let (c, subject) = unsafe { (calls(p), slice(ptr, len)) };
     let Some(NativeCell::Collection(map)) = c.vm.native_cell(owner) else {
@@ -167,18 +174,24 @@ unsafe extern "sysv64" fn lookup<T: Copy + Into<u16>>(
     -1
 }
 
+#[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe extern "sysv64" fn kept_pair() {
+unsafe fn kept_pair() {
+    #[cfg(target_arch = "aarch64")]
+    naked_asm!("mov x0, x26","b {target}",target=sym lookup_pair);
+    #[cfg(target_arch = "x86_64")]
     naked_asm!("mov rdi, r13","jmp {target}",target=sym lookup_pair);
 }
 
-unsafe extern "sysv64" fn lookup_pair(p: InstancePtr, pair: u32) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn lookup_pair(p: InstancePtr, pair: u32) -> u64 {
     // SAFETY: cached pairs are rooted by this instance's string constants.
     let c = unsafe { calls(p) };
     c.constants.pairs.get(&pair).copied().unwrap_or(0)
 }
 
-unsafe extern "sysv64" fn flatten(p: InstancePtr, base: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn flatten(p: InstancePtr, base: u64) -> OperationResult {
     // SAFETY: the rooted mini string always owns an already resolved StringImpl.
     let c = unsafe { calls(p) };
     let value = match c.vm.native_cell(base) {
@@ -191,12 +204,14 @@ unsafe extern "sysv64" fn flatten(p: InstancePtr, base: u64) -> OperationResult 
     }
 }
 
-unsafe extern "sysv64" fn resolved(p: InstancePtr, base: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn resolved(p: InstancePtr, base: u64) -> u64 {
     // SAFETY: the string implementation is live through the stub.
     u64::from(unsafe { flatten(p, base) }.value != 0)
 }
 
-unsafe extern "sysv64" fn narrow_subject(p: InstancePtr, ptr: *const u16, len: u32) -> usize {
+#[skathi_macros::aot_fn]
+unsafe fn narrow_subject(p: InstancePtr, ptr: *const u16, len: u32) -> usize {
     if len > 64 {
         return 0;
     }
@@ -212,7 +227,8 @@ unsafe extern "sysv64" fn narrow_subject(p: InstancePtr, ptr: *const u16, len: u
     dest[16..].as_ptr() as usize
 }
 
-unsafe extern "sysv64" fn narrow_characters(p: InstancePtr, base: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn narrow_characters(p: InstancePtr, base: u64) -> u64 {
     // SAFETY: the root lives until the caller consumes the instance-local short-string record.
     let c = unsafe { calls(p) };
     let Some(NativeCell::String(s)) = c.vm.native_cell(base) else {
@@ -234,7 +250,8 @@ unsafe extern "sysv64" fn narrow_characters(p: InstancePtr, base: u64) -> u64 {
     out.as_ptr() as u64
 }
 
-unsafe extern "sysv64" fn eq_register(p: InstancePtr, base: u64, register: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn eq_register(p: InstancePtr, base: u64, register: u64) -> u64 {
     // SAFETY: the stub has already compared lengths and passes up to eight packed bytes.
     let c = unsafe { calls(p) };
     let Some(NativeCell::String(s)) = c.vm.native_cell(base) else {
@@ -266,7 +283,8 @@ fn equals(s: &FlatString, bytes: &[u8]) -> bool {
             .all(|(i, &b)| s.unit(i) == Some(u16::from(b)))
 }
 
-unsafe extern "sysv64" fn eq_characters(p: InstancePtr, base: u64, packed: u64) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn eq_characters(p: InstancePtr, base: u64, packed: u64) -> u64 {
     // SAFETY: both the character section and subject are owned by this invocation.
     let c = unsafe { calls(p) };
     let offset = packed as u32 as usize;
@@ -310,7 +328,8 @@ fn switch(s: &FlatString, table: &[u8]) -> Option<u8> {
     }
 }
 
-unsafe extern "sysv64" fn switch_case(p: InstancePtr, base: u64, ptr: usize) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn switch_case(p: InstancePtr, base: u64, ptr: usize) -> u64 {
     // SAFETY: the caller supplies an address within this image's mapped code and literal tables.
     let c = unsafe { calls(p) };
     let offset = ptr.wrapping_sub(c.vm.code.0 as usize);

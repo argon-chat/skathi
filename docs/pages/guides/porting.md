@@ -11,7 +11,7 @@ order: 18
 
 An Electron or Tauri app is a web page in a browser engine, with a second process beside it for
 everything the page may not do. A Skathi app is one process with no browser engine: your components
-run in JavaScriptCore, and a renderer written for them draws the result. [Architecture](/architecture/)
+run in JavaScriptCore by default, and a native renderer draws the result. [Architecture](/architecture/)
 has the picture, and [Comparison](/comparison/) has the numbers.
 
 Two things follow for a port. The second process goes away, and most of what crossed to it becomes

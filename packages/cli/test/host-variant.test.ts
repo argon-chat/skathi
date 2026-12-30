@@ -1,13 +1,17 @@
-// Host variants: a prod host is `standard` or `no-devtools`, both with the whole engine, or `aot-nojit` without the JIT. A variant is the name a host
-// reports in `--sk-host-info` and the key `sk build` finds it by, so the CLI and crates/sk-app/src/payload.rs must
-// agree on the engine's features; the last test reads payload.rs to hold the two lists together.
-
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { appMeta, modeVariant } from "../cli/build-app";
-import { ConfigError, ENGINE_FEATURES, loadAppConfig, parseVariant, SHADER_MODELS } from "../cli/config";
+import {
+  ConfigError,
+  ENGINE_FEATURES,
+  loadAppConfig,
+  parseVariant,
+  SHADER_MODELS,
+  platformVariants,
+  cargoFeatureArgs,
+} from "../cli/config";
 import { checkHost, CLI_VERSION, type HostInfo, type ResolvedHost } from "../cli/host";
 
 const roots: string[] = [];
@@ -24,8 +28,21 @@ function app(body: Record<string, unknown>): string {
 
 describe("variant names", () => {
   test("accepts the production workloads", () => {
-    expect(parseVariant("aot-nojit", "t")).toBe("aot-nojit");
-    expect(parseVariant("aot-nojit-devtools", "t")).toBe("aot-nojit-devtools");
+    expect(parseVariant("mini", "t")).toBe("mini");
+    expect(parseVariant("mini-no-devtools", "t")).toBe("mini-no-devtools");
+    expect(() => parseVariant("aot-nojit", "t")).toThrow(ConfigError);
+    expect(() => parseVariant("aot-nojit-devtools", "t")).toThrow(ConfigError);
+    expect(platformVariants("windows", "x64")).toEqual(["standard", "no-devtools", "mini", "mini-no-devtools"]);
+    expect(platformVariants("windows", "arm64")).toEqual(["standard", "no-devtools"]);
+    expect(platformVariants("macos", "arm64")).toEqual(["standard", "no-devtools", "mini", "mini-no-devtools"]);
+    expect(platformVariants("macos", "x64")).toEqual(["standard", "no-devtools"]);
+    expect(platformVariants("linux", "x64")).toEqual(["standard", "no-devtools"]);
+    expect(cargoFeatureArgs("mini")).toEqual(["--no-default-features", "--features", "full,mini"]);
+    expect(cargoFeatureArgs("mini-no-devtools")).toEqual([
+      "--no-default-features",
+      "--features",
+      "full,mini,no-devtools",
+    ]);
     expect(parseVariant("standard", "t")).toBe("standard");
     expect(parseVariant(" no-devtools ", "t")).toBe("no-devtools");
     expect(() => parseVariant("no-audio", "t")).toThrow(ConfigError);
@@ -40,15 +57,17 @@ describe("sk.config.json", () => {
     expect(() => loadAppConfig(app({ publishDevtools: "yes" }))).toThrow(ConfigError);
   });
 
-  test('"publishJit": false selects a no-JIT workload for AOT releases', () => {
-    const config = loadAppConfig(app({ publishJit: false }));
-    expect(modeVariant(config, "release", true)).toBe("aot-nojit");
-    expect(modeVariant(config, "release", false)).toBe("no-devtools");
-    expect(modeVariant(config, "debug", true)).toBe("standard");
-    expect(modeVariant(loadAppConfig(app({})), "release", true)).toBe("no-devtools");
-    const diagnostics = loadAppConfig(app({ publishJit: false, publishDevtools: true }));
-    expect(modeVariant(diagnostics, "release", true)).toBe("aot-nojit-devtools");
-    expect(modeVariant(diagnostics, "release", false)).toBe("standard");
+  test("AOT always selects Mini even with a legacy publishJit setting", () => {
+    for (const publishJit of [true, false, undefined]) {
+      const config = loadAppConfig(app({ publishJit }));
+      expect(modeVariant(config, "release", true)).toBe("mini-no-devtools");
+      expect(modeVariant(config, "debug", true)).toBe("mini");
+      expect(modeVariant(config, "release", false)).toBe("no-devtools");
+      expect(config.warnings.some((w) => w.includes("publishJit"))).toBe(publishJit !== undefined);
+      const diagnostics = loadAppConfig(app({ publishJit, publishDevtools: true }));
+      expect(modeVariant(diagnostics, "release", true)).toBe("mini");
+      expect(modeVariant(diagnostics, "release", false)).toBe("standard");
+    }
   });
 
   test('"windows.shaderModel" reaches the payload meta the host reads', () => {
@@ -99,19 +118,6 @@ describe("checkHost", () => {
     payloadFormat: 1,
     profile: "release",
   };
-
-  test("a no-JIT payload explicitly authorizes devtools when requested", () => {
-    const variant = "aot-nojit-devtools";
-    const host: ResolvedHost = {
-      exe: "sk-app.exe",
-      source: "--workload",
-      info: { ...info, variant, features: [...info.features, "no-jit"] },
-    };
-    const meta = (publishDevtools: boolean) =>
-      JSON.parse(appMeta(loadAppConfig(app({ publishDevtools })), variant, host, 0));
-    expect(meta(false).publishDevtools).toBe(false);
-    expect(meta(true).publishDevtools).toBe(true);
-  });
 
   test("mini allows DevTools in debug and requires explicit opt-in for a published image", () => {
     const meta = (mode: "debug" | "release", publishDevtools: boolean, devtools = true) => {

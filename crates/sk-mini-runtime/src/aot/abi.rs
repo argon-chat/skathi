@@ -1676,8 +1676,20 @@ pub(crate) mod host {
         (4734, Owner::Static("process"), "exitCode"),
         (4737, Owner::Static("process"), "getActiveResourcesInfo"),
         (4738, Owner::Static("process"), "getBuiltinModule"),
+        #[cfg(target_os = "macos")]
+        (4739, Owner::Static("process"), "getegid"),
+        #[cfg(target_os = "macos")]
+        (4740, Owner::Static("process"), "geteuid"),
+        #[cfg(target_os = "macos")]
+        (4741, Owner::Static("process"), "getgid"),
+        #[cfg(target_os = "macos")]
+        (4742, Owner::Static("process"), "getgroups"),
+        #[cfg(target_os = "macos")]
+        (4743, Owner::Static("process"), "getuid"),
         (4744, Owner::Static("process"), "hasUncaughtExceptionCaptureCallback"),
         (4745, Owner::Static("process"), "hrtime"),
+        #[cfg(target_os = "macos")]
+        (4746, Owner::Static("process"), "initgroups"),
         (4748, Owner::Static("process"), "kill"),
         (4749, Owner::Static("process"), "loadEnvFile"),
         (4751, Owner::Static("process"), "memoryUsage"),
@@ -1688,6 +1700,16 @@ pub(crate) mod host {
         (4765, Owner::Static("process"), "resourceUsage"),
         (4768, Owner::Static("process"), "setSourceMapsEnabled"),
         (4769, Owner::Static("process"), "setUncaughtExceptionCaptureCallback"),
+        #[cfg(target_os = "macos")]
+        (4770, Owner::Static("process"), "setegid"),
+        #[cfg(target_os = "macos")]
+        (4771, Owner::Static("process"), "seteuid"),
+        #[cfg(target_os = "macos")]
+        (4772, Owner::Static("process"), "setgid"),
+        #[cfg(target_os = "macos")]
+        (4773, Owner::Static("process"), "setgroups"),
+        #[cfg(target_os = "macos")]
+        (4774, Owner::Static("process"), "setuid"),
         (4778, Owner::Static("process"), "threadCpuUsage"),
         (4780, Owner::Static("process"), "title"),
         (4783, Owner::Static("process"), "umask"),

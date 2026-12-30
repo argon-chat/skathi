@@ -1,7 +1,9 @@
 use super::cell::{Header, Words, FIRST_OBJECT, HOST_FUNCTION, STRUCTURE_SIZE};
 use super::{abi::ty, range, word, Image, PROGRAM_TABLES};
 use redjs::webapi::util::{enc_i32, TAG_NUMBER, UNDEF};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 const CLASS_SLOTS: usize = 512;
@@ -39,24 +41,26 @@ impl Image<'_> {
         word(self.bytes, END_OF_IDENTIFIERS) as usize
     }
 
-    pub(super) fn identifier(&self, id: u32) -> Option<String> {
+    pub(super) fn identifier(&self, id: u32) -> Option<Cow<'_, str>> {
         let i = id as usize;
         if i == 0 || i >= self.identifier_count() || self.section(IDENTIFIERS)?.get(i)? & 7 != 0 {
             return None;
         }
         // The empty public key has an identifier but no string storage.
         if self.section(STRING_HEADERS)?.get(i * 8..i * 8 + 8)? == [0; 8] {
-            return Some(String::new());
+            return Some(Cow::Borrowed(""));
         }
         let (text, wide) = self.record_text(i)?;
-        if !wide {
-            Some(text.iter().copied().map(char::from).collect())
+        if !wide && text.is_ascii() {
+            Some(Cow::Borrowed(std::str::from_utf8(text).ok()?))
+        } else if !wide {
+            Some(Cow::Owned(text.iter().copied().map(char::from).collect()))
         } else {
             let units = text
                 .chunks_exact(2)
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect::<Vec<_>>();
-            String::from_utf16(&units).ok()
+            String::from_utf16(&units).ok().map(Cow::Owned)
         }
     }
 }
@@ -64,6 +68,18 @@ impl Image<'_> {
 const PAGE: usize = 16 * 1024;
 const PREFIX: usize = 1024 * 1024;
 const SITE_DISTANCE: usize = 0x94000 / 8;
+// ARM64 places StubWords::boxedCalls (128 entries of 64 bytes) in the prefix.
+const EXTERNAL_BOXED_CALLS: usize = if cfg!(target_arch = "aarch64") {
+    128 * 64
+} else {
+    0
+};
+const ENTRY_SAVES: usize = if cfg!(target_arch = "aarch64") { 18 } else { 6 };
+const REGEXP_MATCH_OUTPUT: usize = if cfg!(target_os = "macos") {
+    0x98a0 / 8
+} else {
+    0x9890 / 8
+};
 const NO_SHAPE: u64 = 0x8000_000e;
 // Equal cursor and limit force the large-array write barrier through RememberElement.
 static EMPTY_STORE_LOG: [u64; 2] = [0; 2];
@@ -130,7 +146,8 @@ pub(super) struct Layout {
     prototype_structures: Vec<PrototypeStructure>,
     class_info: Box<[[u64; 3]; CLASS_SLOTS]>,
     classes: Box<[u64; CLASS_SLOTS]>,
-    identifiers: HashMap<Rc<str>, u32>,
+    identifiers: Option<Box<[(u32, u32)]>>,
+    computed_ids: HashMap<Rc<str>, u32>,
     computed_names: Vec<Rc<str>>,
     wide_ids: HashMap<Rc<[u16]>, u32>,
     wide_names: HashMap<u32, Rc<[u16]>>,
@@ -146,7 +163,7 @@ pub(super) struct Layout {
     literal_prototypes: Vec<[u64; 2]>,
     state: Box<[u64; 4096 / 8]>,
     pub(super) vm: Vec<u64>,
-    pub(super) entry_saves: Box<[u64; 8]>,
+    pub(super) entry_saves: Box<[u64; ENTRY_SAVES + 2]>,
 }
 
 impl Layout {
@@ -335,7 +352,8 @@ impl Layout {
             property_caches: std::array::from_fn(|_| vec![0; 4096 * 4]),
             guarded: HashMap::new(),
             prototype_structures: Vec::new(),
-            identifiers: HashMap::new(),
+            identifiers: None,
+            computed_ids: HashMap::new(),
             computed_names: Vec::new(),
             wide_ids: HashMap::new(),
             wide_names: HashMap::new(),
@@ -351,20 +369,38 @@ impl Layout {
             // SetPrototypeOf probes the same hash in both halves before calling the host.
             literal_prototypes: vec![[0, 0]; 2 * 1024],
             state: Box::new([0; 4096 / 8]),
-            entry_saves: Box::new([0; 8]),
+            entry_saves: Box::new([0; ENTRY_SAVES + 2]),
             vm: vec![0; 0x10000 / 8],
         })
     }
 
     pub(super) fn lookup(&mut self, image: &Image<'_>, name: &str) -> Option<u32> {
-        if self.identifiers.is_empty() {
+        if let Some(&id) = self.computed_ids.get(name) {
+            return Some(id);
+        }
+        let hash = |text: &str| self.computed_ids.hasher().hash_one(text) as u32;
+        let identifiers = self.identifiers.get_or_insert_with(|| {
+            let mut rows = Vec::with_capacity(self.width);
             for id in 1..self.width as u32 {
                 if let Some(text) = image.identifier(id) {
-                    self.identifiers.entry(text.into()).or_insert(id);
+                    rows.push((hash(&text), id));
                 }
             }
+            // Sorting equal hashes by ID preserves the first public spelling in the image.
+            rows.sort_unstable();
+            rows.into_boxed_slice()
+        });
+        let key = hash(name);
+        let first = identifiers.partition_point(|&(h, _)| h < key);
+        for &(h, id) in &identifiers[first..] {
+            if h != key {
+                break;
+            }
+            if image.identifier(id).as_deref() == Some(name) {
+                return Some(id);
+            }
         }
-        self.identifiers.get(name).copied()
+        None
     }
 
     pub(super) fn key(&mut self, image: &Image<'_>, name: &str) -> Result<u32, String> {
@@ -378,7 +414,7 @@ impl Layout {
         }
         let text: Rc<str> = name.into();
         let key = self.push_name(text.clone())?;
-        self.identifiers.insert(text, key);
+        self.computed_ids.insert(text, key);
         Ok(key)
     }
 
@@ -416,7 +452,7 @@ impl Layout {
 
     pub(super) fn name(&self, image: &Image<'_>, key: u32) -> Option<String> {
         if key < 0x8000_0000 {
-            return image.identifier(key);
+            return image.identifier(key).map(Cow::into_owned);
         }
         self.computed_names
             .get((key & 0x7fff_ffff) as usize)
@@ -782,8 +818,8 @@ impl Layout {
         if self.regexp_output.len() < count {
             self.regexp_output.resize(count, u64::MAX);
         }
-        self.vm[0x9890 / 8] = self.regexp_output.as_mut_ptr() as u64;
-        self.vm[0x9898 / 8] = (self.regexp_output.len() * 2) as u64;
+        self.vm[REGEXP_MATCH_OUTPUT] = self.regexp_output.as_mut_ptr() as u64;
+        self.vm[REGEXP_MATCH_OUTPUT + 1] = (self.regexp_output.len() * 2) as u64;
         &mut self.regexp_output[..count]
     }
 
@@ -821,16 +857,16 @@ impl Layout {
         self.words[self.base + 0x2330 / 8] = 0;
         self.vm[4] = 0;
         // The exception stub spills nonvolatile registers before it calls the host.
-        self.vm[5] = self.entry_saves.as_mut_ptr().wrapping_add(6) as u64;
+        self.vm[5] = self.entry_saves.as_mut_ptr().wrapping_add(ENTRY_SAVES) as u64;
         let base = self.base;
         let w = &mut self.words;
         w[base] = table as u64;
         // Inline cleanup and pending-read stubs write directly into the instance's State.
         self.state.fill(0);
-        w[base + 0x5ac0 / 8] = self.state.as_mut_ptr() as u64;
+        w[base + (0x5ac0 - EXTERNAL_BOXED_CALLS) / 8] = self.state.as_mut_ptr() as u64;
         w[base + 0x50 / 8] = self.closure_cells.as_ptr() as u64;
         w[base + 0x1880 / 8] = self.identifier_offsets.as_ptr() as u64;
-        w[base + 0x5920 / 8] = self.identifier_arena.as_mut_ptr() as u64;
+        w[base + (0x5920 - EXTERNAL_BOXED_CALLS) / 8] = self.identifier_arena.as_mut_ptr() as u64;
         self.symbols[0] = self.symbol_entries.as_ptr() as u64;
         self.symbols[1] = (self.symbol_entries.len() - 2) as u64;
         w[base + 0x18b0 / 8] = self.symbols.as_ptr() as u64;
@@ -856,6 +892,7 @@ impl Layout {
         w[base - 0x18 / 8] = builtins.as_ptr() as u64;
         w[base - 0x10 / 8] = self.structures.0.as_ptr() as u64;
         w[base + 0x10 / 8] = self.vm.as_mut_ptr() as u64;
+        w[base + 0x78 / 8] = super::cage::base();
         for offset in [0xc8, 0xd8, 0xe8] {
             w[base + offset / 8] = self.rows.as_ptr() as u64;
             w[base + offset / 8 + 1] = self.plane.as_ptr() as u64;
@@ -896,7 +933,7 @@ impl Layout {
         }
         for offset in (0x2490..0x24b8)
             .chain(0x2610..0x2620)
-            .chain(0x5958..0x59a0)
+            .chain(0x5958 - EXTERNAL_BOXED_CALLS..0x59a0 - EXTERNAL_BOXED_CALLS)
             .step_by(8)
         {
             w[base + offset / 8] = self.exhausted.as_ptr() as u64;
@@ -904,5 +941,91 @@ impl Layout {
         // A released generator frame is only reusable within a single native wave.
         w[base + 0x2648 / 8..base + 0x2688 / 8].fill(0);
         w.as_mut_ptr().wrapping_add(base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aot::{HEADER_SIZE, SECTIONS};
+
+    fn image_bytes() -> Vec<u8> {
+        let mut bytes = vec![0u8; HEADER_SIZE];
+        let mut text = Vec::new();
+        let mut headers = vec![0; 16];
+        for (name, wide) in [
+            (&b"constructor"[..], false),
+            (&b"constructor"[..], false),
+            (&b"\xc3\xa9"[..], false),
+            (&b"\xe9\0"[..], true),
+            (&b"hidden"[..], false),
+            (&b"\0\xd8"[..], true),
+        ] {
+            let len = name.len() >> usize::from(wide);
+            let location = (text.len() << 8 | len) as u32;
+            let flags = (1 << 28) | (u32::from(wide) << 24);
+            headers.extend(location.to_le_bytes());
+            headers.extend(flags.to_le_bytes());
+            text.extend_from_slice(name);
+        }
+        bytes[END_OF_IDENTIFIERS..END_OF_IDENTIFIERS + 4].copy_from_slice(&8u32.to_le_bytes());
+        for (section, data) in [
+            (TEXT, text),
+            (IDENTIFIERS, vec![0, 0, 0, 0, 0, 0, 1, 0]),
+            (STRING_HEADERS, headers),
+            (PROGRAM_TABLES, vec![0; 1024]),
+        ] {
+            let at = SECTIONS + section * 8;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            bytes.extend(data);
+        }
+        bytes
+    }
+
+    #[test]
+    fn image_identifiers_preserve_encodings_and_dynamic_names() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        assert!(matches!(
+            image.identifier(2),
+            Some(Cow::Borrowed("constructor"))
+        ));
+        assert_eq!(layout.lookup(&image, ""), Some(1));
+        assert_eq!(layout.intern(&image, "constructor"), Ok(2));
+        assert_eq!(layout.lookup(&image, "\u{c3}\u{a9}"), Some(4));
+        assert_eq!(layout.lookup(&image, "é"), Some(5));
+        assert_eq!(layout.lookup(&image, "hidden"), None);
+        assert_eq!(layout.lookup(&image, "\u{fffd}"), None);
+        assert!(layout.computed_ids.is_empty());
+        let key = layout.intern(&image, "hidden").unwrap();
+        assert_eq!(key, 0x8000_0000);
+        assert_eq!(layout.lookup(&image, "hidden"), Some(key));
+        assert_eq!(layout.name(&image, key).as_deref(), Some("hidden"));
+        let wide = layout.intern_units(&image, &[0xd800]).unwrap();
+        assert_eq!(layout.name_units(&image, wide), Some(vec![0xd800]));
+        assert_ne!(layout.intern(&image, "\u{fffd}").unwrap(), wide);
+        assert_eq!(layout.lookup(&image, "constructor"), Some(2));
+    }
+
+    #[test]
+    fn image_identifier_hash_collisions_compare_the_whole_name() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        assert_eq!(layout.lookup(&image, "é"), Some(5));
+        let hash = layout.computed_ids.hasher().hash_one("é") as u32;
+        layout.identifiers = Some(Box::new([(hash, 1), (hash, 2), (hash, 5)]));
+        assert_eq!(layout.lookup(&image, "é"), Some(5));
+        layout.identifiers = Some(Box::new([(hash, 1), (hash, 2)]));
+        assert_eq!(layout.lookup(&image, "é"), None);
     }
 }

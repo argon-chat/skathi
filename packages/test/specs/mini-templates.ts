@@ -1,14 +1,15 @@
 // SK_MINI_HOST=<prod exe with devtools> bun test ./packages/test/specs/mini-templates.ts
-// SK_JSC_AOT_HOST adds a control run. SK_MINI_TEMPLATES=minimal,svelte selects a subset.
-// SK_MINI_APPS=<dir> replays existing <dir>/<template>/Mini Test <Template>.exe instead of building.
+// SK_MINI_TEMPLATES=minimal,svelte selects a subset.
+// SK_MINI_APPS=<dir> replays existing .exe or .app builds in <dir>/<template>.
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { create, parseTemplate, TEMPLATES, type Template } from "../../cli/cli/create";
 import { hostInfo } from "../../cli/cli/host";
 import type { SkApp } from "../src/app";
 import { WORK_DIR } from "../src/dist";
 import { skExpect } from "../src/expect";
+import { miniPlatform, miniSupported } from "./_mini-app";
 
 // A replay may itself live under .sk-test-artifacts.
 process.env.SK_TEST_ARTIFACTS_READY = "1";
@@ -183,33 +184,36 @@ const exercise: Record<Template, (app: SkApp) => Promise<void>> = {
   },
 };
 
-const { SK_MINI_HOST, SK_JSC_AOT_HOST, SK_MINI_APPS, SK_MINI_TEMPLATES } = process.env;
-if (process.platform !== "win32" || process.arch !== "x64") throw Error("Mini templates require Windows x64.");
+const { SK_MINI_HOST, SK_MINI_APPS, SK_MINI_TEMPLATES } = process.env;
+if (!miniSupported) throw Error("Mini templates require Windows x64 or macOS arm64.");
 if (!!SK_MINI_HOST === !!SK_MINI_APPS) throw Error("Set either SK_MINI_HOST or SK_MINI_APPS.");
 const selected = SK_MINI_TEMPLATES === undefined ? TEMPLATES : SK_MINI_TEMPLATES.split(",").map(parseTemplate);
 
-function workload(path: string, mini: boolean) {
+function workload(path: string) {
   const host = resolve(path);
   const info = hostInfo(host);
-  if (info.mode !== "prod" || !info.devtools || !info.aot || info.features.includes("no-jsc") !== mini)
-    throw Error(`Expected a ${mini ? "mini" : "JSC"} AOT prod host with devtools at ${host}.`);
+  if (info.mode !== "prod" || !info.devtools || !info.aot || !info.features.includes("no-jsc"))
+    throw Error(`Expected a Mini AOT prod host with devtools at ${host}.`);
   console.log(`${info.variant} host (${info.profile}), release bundle`);
   return { host, variant: info.variant };
 }
 
-const mini = SK_MINI_HOST ? workload(SK_MINI_HOST, true) : null;
-const jsc = SK_JSC_AOT_HOST ? workload(SK_JSC_AOT_HOST, false) : null;
-type Engine = "mini" | "jsc";
+const mini = SK_MINI_HOST ? workload(SK_MINI_HOST) : null;
 
-async function executable(template: Template, engine: Engine, name: string, work: string) {
-  if (engine === "mini" && SK_MINI_APPS) {
+async function executable(template: Template, name: string, work: string) {
+  if (SK_MINI_APPS) {
     const title = template.charAt(0).toUpperCase() + template.slice(1);
-    const exe = resolve(SK_MINI_APPS, template, `Mini Test ${title}.exe`);
+    const product = `Mini Test ${title}`;
+    const exe = resolve(
+      SK_MINI_APPS,
+      template,
+      miniPlatform === "macos" ? join(`${product}.app`, "Contents", "MacOS", product) : `${product}.exe`,
+    );
     if (!existsSync(exe)) throw Error(`Missing template executable at ${exe}. Check SK_MINI_APPS.`);
     return exe;
   }
   const target = join(work, "source");
-  create(target, { name, template, platforms: ["windows"], agents: "none", keepDevtools: true });
+  create(target, { name, template, platforms: [miniPlatform], agents: "none", keepDevtools: true });
   if (template === "rv32") {
     const cached = join(WORK_DIR, "doom1.wad");
     const wad = join(target, "assets", "doom1.wad");
@@ -225,25 +229,26 @@ async function executable(template: Template, engine: Engine, name: string, work
     out: join(work, "out"),
     mode: "release",
     aot: true,
-    ...(engine === "mini" ? { mini: true, host: mini!.host } : jsc!),
+    host: mini!.host,
   });
-  expect(built.variant).toBe(engine === "mini" ? "mini" : jsc!.variant);
+  expect(built.variant).toBe("mini");
   if (!built.exe || !built.native) throw Error(`Missing AOT image for ${name}.`);
-  if (engine === "mini") expect(built.native.container).toBeNull();
+  expect(built.native.container).toBe(
+    miniPlatform === "macos" ? join(built.bundle!.app, "Contents", "Frameworks", "app.image.dylib") : null,
+  );
   return built.exe;
 }
 
-async function verify(template: Template, engine: Engine, work: string) {
+async function verify(template: Template, work: string) {
   const name = "mini-test-" + template;
-  const exe = await executable(template, engine, name, work);
+  const exe = await executable(template, name, work);
   const app = await launch({
     app: name,
     packaged: name,
     exe,
-    label: `${engine}-${template}`,
+    label: `mini-${template}`,
     launchTimeout: 45_000,
     env: {
-      SK_APP_ENGINE: "auto",
       SK_PERF: "1",
       SK_DATA_DIR: join(work, "profile"),
       SK_DEVTOOLS_SETTINGS: join(work, "settings.json"),
@@ -256,17 +261,13 @@ async function verify(template: Template, engine: Engine, work: string) {
     const ping: unknown = await app.send("ping");
     if (!ping || typeof ping !== "object" || !("features" in ping) || !Array.isArray(ping.features))
       throw Error("The host did not report its devtools features.");
-    expect(ping.features.includes("mini-aot")).toBe(engine === "mini");
+    expect(ping.features).toContain("mini-aot");
     await app.expectNoErrors();
     await exercise[template](app);
     await app.expectNoErrors();
     const { entries, dropped } = await app.logs();
     expect(dropped ?? 0).toBe(0);
     expect(entries.filter((e) => /\[js dispatch\]|unhandled rejection|uncaught/i.test(e.text))).toEqual([]);
-    if (engine === "jsc") {
-      expect(readFileSync(app.hostLog, "utf8")).toContain("[native-aot] selected application image");
-      expect(await app.eval("typeof globalThis.__SK_AOT_HOST__")).toBe("object");
-    }
   } catch (error) {
     console.error(`Host log: ${app.hostLog}\n${await app.tailLogs()}`);
     throw error;
@@ -294,27 +295,25 @@ async function removeWork(work: string) {
 }
 
 for (const template of new Set(selected)) {
-  for (const engine of jsc ? (["jsc", "mini"] as const) : (["mini"] as const)) {
-    const mode = engine === "mini" && SK_MINI_APPS ? "prebuilt" : "release";
-    test(
-      `${engine} AOT · ${mode} · ${template}`,
-      async () => {
-        const work = mkdtempSync(join(WORK_DIR, "template-"));
-        try {
-          await verify(template, engine, work);
-        } catch (error) {
-          const crash = join(work, "profile", "crashes", "crash-1.txt");
-          if (existsSync(crash)) {
-            const path = artifactPath(`${engine}-${template}-crash`, "txt");
-            copyFileSync(crash, path);
-            console.error(`Crash report: ${path}`);
-          }
-          throw error;
-        } finally {
-          await removeWork(work);
+  const mode = SK_MINI_APPS ? "prebuilt" : "release";
+  test(
+    `mini AOT · ${mode} · ${template}`,
+    async () => {
+      const work = mkdtempSync(join(WORK_DIR, "template-"));
+      try {
+        await verify(template, work);
+      } catch (error) {
+        const crash = join(work, "profile", "crashes", "crash-1.txt");
+        if (existsSync(crash)) {
+          const path = artifactPath(`mini-${template}-crash`, "txt");
+          copyFileSync(crash, path);
+          console.error(`Crash report: ${path}`);
         }
-      },
-      template === "fluidsim" ? 600_000 : 240_000,
-    );
-  }
+        throw error;
+      } finally {
+        await removeWork(work);
+      }
+    },
+    template === "fluidsim" ? 600_000 : 240_000,
+  );
 }

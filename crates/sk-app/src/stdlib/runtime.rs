@@ -1,7 +1,6 @@
 //! `skathi:runtime`: what the host knows about itself, how the app reached it, and its JS heap.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use sk_runtime::host_fn;
 use sk_runtime::redjs::webapi::util::*;
@@ -9,28 +8,6 @@ use sk_runtime::redjs::webapi::util::*;
 use crate::payload::{self, Source};
 
 pub(super) mod gc;
-
-static APP_NATIVE: AtomicBool = AtomicBool::new(false);
-
-/// Whether the app's code is running from its native image; a reload runs the bundle instead.
-#[cfg(all(feature = "prod", any(feature = "native-aot", feature = "mini")))]
-pub(crate) fn set_app_native(native: bool) {
-    APP_NATIVE.store(native, Ordering::Relaxed);
-}
-
-pub(crate) fn app_native() -> bool {
-    APP_NATIVE.load(Ordering::Relaxed)
-}
-
-const BUILD: &[(&str, bool)] = &[
-    ("devtools", cfg!(sk_devtools)),
-    (
-        "native-aot",
-        cfg!(any(feature = "native-aot", feature = "mini")),
-    ),
-    ("no-jit", cfg!(any(feature = "no-jit", feature = "mini"))),
-    ("no-wasm", cfg!(feature = "no-wasm")),
-];
 
 /// The app needs no file beside the executable: the payload is inside it, with no packs, ICU data
 /// or native image to load from disk. A macOS bundle ships and is signed as one thing.
@@ -42,10 +19,6 @@ fn single_file() -> bool {
         return true;
     }
     if loaded.payload.is_file() || !loaded.meta.packs.is_empty() {
-        return false;
-    }
-    #[cfg(feature = "native-aot")]
-    if crate::native_aot::app_image_beside() {
         return false;
     }
     #[cfg(feature = "mini")]
@@ -62,15 +35,7 @@ host_fn!(fn version(g, _args) {
 });
 
 host_fn!(fn is_aot(_g, _args) {
-    enc_bool(app_native())
-});
-
-host_fn!(fn is_aot_in_worker(_g, _args) {
-    #[cfg(feature = "native-aot")]
-    let native = sk_runtime::redjs::aot::is_active();
-    #[cfg(not(feature = "native-aot"))]
-    let native = cfg!(feature = "mini");
-    enc_bool(native)
+    enc_bool(cfg!(feature = "mini"))
 });
 
 host_fn!(fn is_single_file(_g, _args) {
@@ -83,11 +48,6 @@ host_fn!(fn memory_usage(g, _args) {
 
 pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) {
     unsafe {
-        let is_aot: HostFn = match profile {
-            super::Profile::Main => is_aot,
-            super::Profile::Worker => is_aot_in_worker,
-            super::Profile::Isolate => unreachable!(),
-        };
         let class = super::support::class(
             g,
             &ClassSpec {
@@ -111,7 +71,8 @@ pub(super) unsafe fn install(g: *mut c_void, std: u64, profile: super::Profile) 
         let names = new_array(g);
         let on = payload::FEATURES
             .iter()
-            .chain(BUILD)
+            .chain(crate::host_info::ENGINE)
+            .chain(&[("devtools", cfg!(sk_devtools))])
             .filter(|(name, on)| *on && !crate::trimmed::feature_removed(name));
         for (i, (name, _)) in on.enumerate() {
             set_i(g, names, i as u32, js_string(g, name));

@@ -166,7 +166,7 @@ End a session when you are done. While the debugger is attached, `await` takes a
 
 - On Linux.
 - In an app [embedded in your own executable](/embedding/dev-loop/#the-debugger), `sk dev --exe` included, unless that program allows it. It can also refuse a single pause; then the app runs on, and `debug` says so.
-- In an app that runs from its [native image](/guides/aot/#debugging): machine code has no places to stop at. Start the app with the environment variable `SK_APP_ENGINE=jit`, and it runs its JavaScript instead. Without a JIT (`"publishJit": false`) use `sk dev`, or publish without that setting.
+- In a [Mini AOT build](/guides/aot/#debugging), the app runs compiled machine code. Use `sk dev` or `sk build --no-aot` for JavaScript breakpoints.
 - In isolates with `IsolateLevel.Max`, which run in a process of their own, and in audio worklets.
 
 There, `debug` says why and what to do instead, and `debugger` statements do nothing.

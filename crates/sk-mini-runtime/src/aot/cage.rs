@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::engine::{VirtualAlloc, VirtualFree};
 use std::alloc::{handle_alloc_error, Layout};
 use std::cell::RefCell;
@@ -10,6 +11,24 @@ const WINDOW: usize = 1 << 35;
 const PREFIX: usize = 1 << 24;
 const RESERVE: usize = 1 << 31;
 const CHUNK: usize = 1 << 16;
+const ALIGN: usize = 16;
+const SMALL: usize = 512;
+
+fn block_size(bytes: usize) -> usize {
+    if bytes <= SMALL {
+        bytes.max(1).next_multiple_of(ALIGN)
+    } else {
+        bytes.next_power_of_two()
+    }
+}
+
+const fn class(size: usize) -> usize {
+    if size <= SMALL {
+        size / ALIGN - 1
+    } else {
+        SMALL / ALIGN - 1 + (size.ilog2() - SMALL.ilog2()) as usize
+    }
+}
 
 struct Arena {
     reservation: NonNull<u8>,
@@ -21,7 +40,7 @@ struct Arena {
 struct State {
     next: usize,
     committed: usize,
-    free: [Vec<NonNull<u8>>; 32],
+    free: [Vec<u32>; class(RESERVE) + 1],
 }
 
 thread_local! {
@@ -34,9 +53,52 @@ pub(super) fn base() -> u64 {
 
 impl Arena {
     fn new() -> Self {
+        let reservation = Self::reserve(Layout::from_size_align(RESERVE, ALIGN).unwrap());
+        Self {
+            reservation,
+            base: reservation.as_ptr().addr(),
+            limit: RESERVE,
+            state: RefCell::new(State {
+                next: PREFIX,
+                committed: PREFIX,
+                free: std::array::from_fn(|_| Vec::new()),
+            }),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reserve(layout: Layout) -> NonNull<u8> {
+        // Keep the aligned subrange mapped while releasing the unused ends.
+        // SAFETY: all boundaries are page-aligned and inside our own anonymous mapping.
+        unsafe {
+            let raw = libc::mmap(
+                std::ptr::null_mut(),
+                WINDOW + RESERVE,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            );
+            if raw == libc::MAP_FAILED {
+                handle_alloc_error(layout);
+            }
+            let left = raw.addr().next_multiple_of(WINDOW) - raw.addr();
+            let base = raw.cast::<u8>().add(left);
+            if left != 0 {
+                libc::munmap(raw, left);
+            }
+            libc::munmap(base.add(RESERVE).cast(), WINDOW - left);
+            if libc::mprotect(base.add(8 << 20).cast(), 16384, libc::PROT_READ) != 0 {
+                handle_alloc_error(layout);
+            }
+            NonNull::new(base).unwrap()
+        }
+    }
+
+    #[cfg(windows)]
+    fn reserve(layout: Layout) -> NonNull<u8> {
         // A compressed zero extension points at the read-only bitmap at +8 MiB.
         // Reserve only our prefix and heap after finding an aligned address.
-        let layout = Layout::from_size_align(RESERVE, 16).unwrap();
         for _ in 0..16 {
             // SAFETY: the large reservation is only used to locate an aligned free range.
             let probe = unsafe { VirtualAlloc(std::ptr::null_mut(), WINDOW + RESERVE, 0x2000, 1) };
@@ -60,30 +122,20 @@ impl Arena {
                 }
                 handle_alloc_error(layout);
             }
-            return Self {
-                reservation,
-                base,
-                limit: RESERVE,
-                state: RefCell::new(State {
-                    next: PREFIX,
-                    committed: PREFIX,
-                    free: Default::default(),
-                }),
-            };
+            return reservation;
         }
         handle_alloc_error(layout)
     }
 
     fn allocate(self: &Rc<Self>, layout: Layout) -> Block {
-        assert!(layout.align() <= 16);
-        let mut state = self.state.borrow_mut();
-        let size = layout.size().max(16).next_power_of_two();
-        if size > RESERVE {
+        assert!(layout.align() <= ALIGN);
+        if layout.size() > RESERVE {
             handle_alloc_error(layout);
         }
-        let class = size.trailing_zeros() as usize;
-        let ptr = if let Some(ptr) = state.free[class].pop() {
-            ptr
+        let size = block_size(layout.size());
+        let mut state = self.state.borrow_mut();
+        let offset = if let Some(offset) = state.free[class(size)].pop() {
+            offset
         } else {
             let end = state.next + size;
             if end > self.limit {
@@ -91,29 +143,29 @@ impl Arena {
             }
             if end > state.committed {
                 let top = end.next_multiple_of(CHUNK);
+                let start = self.reservation.as_ptr().wrapping_add(state.committed);
+                let size = top - state.committed;
+                #[cfg(windows)]
                 // SAFETY: the interval lies on page boundaries inside the reserved region.
-                let pages = unsafe {
-                    VirtualAlloc(
-                        self.reservation.as_ptr().add(state.committed),
-                        top - state.committed,
-                        0x1000,
-                        4,
-                    )
+                let failed = unsafe { VirtualAlloc(start, size, 0x1000, 4) }.is_null();
+                #[cfg(target_os = "macos")]
+                // SAFETY: the interval lies on page boundaries inside the reserved region.
+                let failed = unsafe {
+                    libc::mprotect(start.cast(), size, libc::PROT_READ | libc::PROT_WRITE) != 0
                 };
-                if pages.is_null() {
+                if failed {
                     handle_alloc_error(layout);
                 }
                 state.committed = top;
             }
-            // SAFETY: all preceding blocks have sizes divisible by 16 and end before this block.
-            let ptr = unsafe { self.reservation.add(state.next) };
+            let offset = state.next as u32;
             state.next = end;
-            ptr
+            offset
         };
         Block {
             arena: self.clone(),
-            ptr,
-            class,
+            offset,
+            size: size as u32,
         }
     }
 }
@@ -122,37 +174,45 @@ impl Drop for Arena {
     fn drop(&mut self) {
         // SAFETY: every live block keeps a strong reference to this arena.
         unsafe {
+            #[cfg(windows)]
             VirtualFree(self.reservation.as_ptr(), 0, 0x8000);
+            #[cfg(target_os = "macos")]
+            libc::munmap(self.reservation.as_ptr().cast(), RESERVE);
         }
     }
 }
 
 pub(super) struct Block {
     arena: Rc<Arena>,
-    ptr: NonNull<u8>,
-    class: usize,
+    offset: u32,
+    size: u32,
 }
+
+const _: () = assert!(RESERVE <= u32::MAX as usize);
 
 impl Block {
     pub(super) fn zeroed(bytes: usize) -> Self {
         let block = ARENA.with(|arena| arena.allocate(Layout::from_size_align(bytes, 16).unwrap()));
         // SAFETY: this block is freshly allocated and is writable for the requested length.
         unsafe {
-            block.ptr.as_ptr().write_bytes(0, bytes);
+            block.ptr().write_bytes(0, bytes);
         }
         block
     }
     pub(super) fn ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
+        self.arena
+            .reservation
+            .as_ptr()
+            .wrapping_add(self.offset as usize)
     }
     pub(super) fn capacity(&self) -> usize {
-        1 << self.class
+        self.size as usize
     }
 }
 
 impl Drop for Block {
     fn drop(&mut self) {
-        self.arena.state.borrow_mut().free[self.class].push(self.ptr);
+        self.arena.state.borrow_mut().free[class(self.capacity())].push(self.offset);
     }
 }
 
@@ -199,6 +259,26 @@ impl<T> Drop for Local<T> {
 mod tests {
     use super::*;
     use crate::aot::cell::Words;
+
+    #[test]
+    fn size_classes_keep_small_records_aligned_and_separate() {
+        let mut sizes = [0; class(RESERVE) + 1];
+        for bytes in (0..=SMALL).chain((SMALL.ilog2()..RESERVE.ilog2()).map(|n| (1 << n) + 1)) {
+            let size = block_size(bytes);
+            assert!(size >= bytes && size.is_multiple_of(ALIGN));
+            let slot = &mut sizes[class(size)];
+            assert!(*slot == 0 || *slot == size);
+            *slot = size;
+        }
+        assert!(!sizes.contains(&0));
+        let record = Block::zeroed(272);
+        assert_eq!(record.capacity(), 272);
+        let address = record.ptr();
+        drop(record);
+        let larger = Block::zeroed(273);
+        assert_ne!(larger.ptr(), address);
+        assert_eq!(Block::zeroed(264).ptr(), address);
+    }
 
     #[test]
     fn narrow_links_are_aligned_reused_and_cleared() {

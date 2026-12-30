@@ -97,7 +97,8 @@ impl Vm {
 mod tests {
     use super::*;
 
-    unsafe extern "sysv64" fn receiver(_g: G, frame: G) -> u64 {
+    #[skathi_macros::aot_fn]
+    unsafe fn receiver(_g: G, frame: G) -> u64 {
         // SAFETY: red_call supplies the native redjs call frame.
         unsafe { redjs::webapi::util::cf_this(frame) }
     }
@@ -108,11 +109,7 @@ mod tests {
         let constructor = m.get(m.global, "Proxy");
         let target = m.object(None);
         let handler = m.object(None);
-        let method = m.alloc(Cell::Host(
-            receiver as *const () as usize,
-            0,
-            Object::default(),
-        ));
+        let method = m.alloc(Cell::host(receiver as *const () as usize, 0, U, 0));
         m.define_data(target, "method", method, 2);
         for (name, path) in [
             ("get", "Reflect.get"),
@@ -161,7 +158,8 @@ mod tests {
             Image,
         };
 
-        unsafe extern "sysv64" fn keys(g: G, _: G) -> u64 {
+        #[skathi_macros::aot_fn]
+        unsafe fn keys(g: G, _: G) -> u64 {
             let mut list = 0;
             // SAFETY: the callback creates and fills the array in its active context.
             unsafe {
@@ -187,7 +185,7 @@ mod tests {
         m.define_data(target, "первый", T, 0);
         m.define_data(target, "second", T, 2);
         let handler = m.object(None);
-        let trap = m.alloc(Cell::Host(keys as *const () as usize, 0, Object::default()));
+        let trap = m.alloc(Cell::host(keys as *const () as usize, 0, U, 1));
         m.define_data(handler, "ownKeys", trap, 0);
         let ctor = m.get(m.global, "Proxy");
         let proxy = m.construct_proxy(ctor, &[target, handler]);

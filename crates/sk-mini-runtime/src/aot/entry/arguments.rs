@@ -62,26 +62,24 @@ fn result(c: &mut Calls<'_>, value: Result<u64, String>) -> OperationResult {
     }
 }
 
-unsafe extern "sysv64" fn call_list(
-    p: InstancePtr,
-    callee: u64,
-    receiver: u64,
-    list: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn call_list(p: InstancePtr, callee: u64, receiver: u64, list: u64) -> OperationResult {
     // SAFETY: the calling stub retains the operands across getters and the forwarded call.
     let c = unsafe { calls(p) };
     let value = apply(c, callee, receiver, list);
     result(c, value)
 }
 
-unsafe extern "sysv64" fn new_list(p: InstancePtr, list: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn new_list(p: InstancePtr, list: u64) -> OperationResult {
     // SAFETY: the invoking image keeps the source alive during indexed reads.
     let c = unsafe { calls(p) };
     let value = optional(c, list).and_then(|args| arrays::of(c, &args));
     result(c, value)
 }
 
-unsafe extern "sysv64" fn read_list(p: InstancePtr, list: u64) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn read_list(p: InstancePtr, list: u64) -> OperationResult {
     // SAFETY: the invoking image keeps the source alive during indexed reads.
     let c = unsafe { calls(p) };
     let value = values(c, list).and_then(|args| {
@@ -96,12 +94,8 @@ unsafe extern "sysv64" fn read_list(p: InstancePtr, list: u64) -> OperationResul
     result(c, value)
 }
 
-unsafe extern "sysv64" fn prepend(
-    p: InstancePtr,
-    count: u32,
-    prefix: *const u64,
-    list: u64,
-) -> OperationResult {
+#[skathi_macros::aot_fn]
+unsafe fn prepend(p: InstancePtr, count: u32, prefix: *const u64, list: u64) -> OperationResult {
     // SAFETY: the list stub spills count boxed words before the trailing array.
     let c = unsafe { calls(p) };
     let value = (|| {
@@ -142,12 +136,8 @@ fn check_forward(c: &mut Calls<'_>, callee: u64, receiver: u64, list: u64) -> Re
     Ok(())
 }
 
-unsafe extern "sysv64" fn require_forward(
-    p: InstancePtr,
-    callee: u64,
-    receiver: u64,
-    list: u64,
-) -> u64 {
+#[skathi_macros::aot_fn]
+unsafe fn require_forward(p: InstancePtr, callee: u64, receiver: u64, list: u64) -> u64 {
     // SAFETY: all three operands are rooted by the caller until this guard returns.
     let c = unsafe { calls(p) };
     if let Err(e) = check_forward(c, callee, receiver, list) {
@@ -250,7 +240,8 @@ unsafe fn from_frame(
     result(c, value)
 }
 
-unsafe extern "sysv64" fn create(
+#[skathi_macros::aot_fn]
+unsafe fn create(
     instance: InstancePtr,
     count: u32,
     rest: u64,

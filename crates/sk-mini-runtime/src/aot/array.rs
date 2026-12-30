@@ -78,8 +78,28 @@ const _: () = assert!(std::mem::offset_of!(ArrayCell, butterfly) == 8);
 
 pub(crate) struct Array {
     cell: super::cage::Local<ArrayCell>,
-    storage: Vec<u64>,
+    storage: Storage,
     restrictions: Option<Box<Restrictions>>,
+}
+
+// Compiled reads of a tagged template's .raw access the word immediately
+// before the indexing header. Ordinary arrays need no property prefix.
+struct Storage {
+    words: Vec<u64>,
+    header: usize,
+}
+
+impl std::ops::Deref for Storage {
+    type Target = [u64];
+    fn deref(&self) -> &[u64] {
+        &self.words[self.header..]
+    }
+}
+
+impl std::ops::DerefMut for Storage {
+    fn deref_mut(&mut self) -> &mut [u64] {
+        &mut self.words[self.header..]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,16 +133,29 @@ impl Array {
         Ok(array)
     }
 
+    pub(super) fn template(values: &[u64], raw: u64) -> Result<Self, String> {
+        let mut array = Self::allocate(Kind::Boxed, values.len(), values.len(), Some(raw))?;
+        array.storage[1..].copy_from_slice(values);
+        Ok(array)
+    }
+
     pub(super) fn holes(kind: Kind, len: usize, capacity: usize) -> Result<Self, String> {
+        Self::allocate(kind, len, capacity, None)
+    }
+
+    fn allocate(kind: Kind, len: usize, capacity: usize, raw: Option<u64>) -> Result<Self, String> {
         if len > capacity || capacity > MAX_VECTOR_LENGTH {
             return Err("Invalid or oversized AOT array storage.".into());
         }
-        let mut storage = Vec::new();
-        storage
-            .try_reserve_exact(capacity + 1)
+        let header = usize::from(raw.is_some());
+        let mut words = Vec::new();
+        words
+            .try_reserve_exact(header + capacity + 1)
             .map_err(|_| "Cannot allocate AOT array storage.")?;
-        storage.push((capacity as u64) << 32 | len as u64);
-        storage.resize(capacity + 1, kind.hole());
+        words.extend(raw);
+        words.push((capacity as u64) << 32 | len as u64);
+        words.resize(header + capacity + 1, kind.hole());
+        let mut storage = Storage { words, header };
         let cell = super::cage::Local::new(ArrayCell {
             header: kind.header(),
             butterfly: storage.as_mut_ptr().wrapping_add(1),
@@ -310,9 +343,12 @@ impl Array {
         }
         let next = (needed.max(capacity + capacity / 2) | 1).min(MAX_VECTOR_LENGTH);
         self.storage
+            .words
             .try_reserve_exact(next - capacity)
             .map_err(|_| "Cannot grow AOT array storage.")?;
-        self.storage.resize(next + 1, self.kind().hole());
+        self.storage
+            .words
+            .resize(self.storage.header + next + 1, self.kind().hole());
         self.storage[0] = (next as u64) << 32 | self.len() as u64;
         self.cell.butterfly = self.storage.as_mut_ptr().wrapping_add(1);
         Ok(())
@@ -439,7 +475,7 @@ impl Array {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        size_of::<ArrayCell>() + self.storage.capacity() * size_of::<u64>()
+        size_of::<ArrayCell>() + self.storage.words.capacity() * size_of::<u64>()
     }
 }
 
@@ -462,6 +498,16 @@ mod tests {
         );
         assert_eq!(moved.storage[0], 5 << 32 | 5);
         assert_eq!(moved.values(), values);
+    }
+
+    #[test]
+    fn template_raw_precedes_the_indexing_header() {
+        let raw = Array::new(&[TRUE]).unwrap();
+        let cooked = Array::template(&[UNDEF], raw.address()).unwrap();
+        // SAFETY: the template reserves one property slot before its indexing header.
+        assert_eq!(unsafe { *cooked.cell.butterfly.sub(2) }, raw.address());
+        assert_eq!(cooked.values(), [UNDEF]);
+        assert_eq!(cooked.len(), 1);
     }
 
     #[test]

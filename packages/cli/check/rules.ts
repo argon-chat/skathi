@@ -83,13 +83,13 @@ export class Rules {
         this.evalReference(node, (message) => report("SK2001", message, ...at(node)));
       } else if (t.isPropertyAccessExpression(node) && node.name.text === "eval") {
         if (!t.isTypeOfExpression(node.parent) && this.builtins.path(node.expression) === "globalThis")
-          report("SK2001", "`eval` (through the global object) runs interpreted under AOT, without a JIT", ...at(node));
+          report("SK2001", "`eval` (through the global object) is unavailable in Mini AOT", ...at(node));
         return visit(node.expression);
       }
       if (t.isPropertyAccessExpression(node) && node.name.text === "constructor" && this.functionConstructor(node))
         report(
           "SK2002",
-          "this is the `Function` constructor (or its async or generator form): what it compiles runs interpreted under AOT, without a JIT",
+          "the `Function` constructor and its async and generator forms cannot compile code in Mini AOT",
           ...at(node),
         );
       t.forEachChild(node, visit);
@@ -216,7 +216,7 @@ export class Rules {
     if (t.isArrayLiteralExpression(this.unwrap(callee.expression)) || !this.repeated(node)) return;
     report(
       "SK2007",
-      `\`${method}\` calls this callback from a built-in that an AOT image runs in the interpreter; a \`for\` loop runs in the image`,
+      `\`${method}\` invokes a callback for each element inside a loop. Consider a direct loop on a hot path`,
       callee.name.getStart(file),
       callee.name.getEnd(),
     );
@@ -430,7 +430,7 @@ export class Rules {
       if (args[0] && !this.bundledScript(args[0]))
         report(
           "SK2011",
-          "the build cannot see which worklet module this loads, so it is not compiled: its code runs in the interpreter, without a JIT",
+          "Mini AOT requires a bundled script image. Use a static new URL with import.meta.url or a ?worker or ?worklet import.",
           ...span(args[0]),
         );
       return;
@@ -501,7 +501,7 @@ export class Rules {
       if (args[0] && !this.bundledScript(args[0]))
         report(
           "SK2011",
-          "the build cannot see which script this worker runs, so it is not compiled: its code runs in the interpreter, without a JIT",
+          "Mini AOT requires a bundled script image. Use a static new URL with import.meta.url or a ?worker or ?worklet import.",
           ...span(args[0]),
         );
       return;
@@ -509,7 +509,7 @@ export class Rules {
     if (WEBASSEMBLY.has(callee)) {
       report(
         "SK2009",
-        `\`${callee}\` compiles WebAssembly at run time; in a process that runs an AOT image it runs in the WebAssembly interpreter`,
+        `\`${callee}\` requires WebAssembly, which is unavailable in Mini AOT`,
         ...span(node.expression),
       );
       return;
@@ -517,7 +517,7 @@ export class Rules {
     if (RELOADS.has(callee) && t.isCallExpression(node)) {
       report(
         "SK2010",
-        "after `location.reload()` an AOT build runs the app from its JavaScript, in the interpreter, until it is restarted",
+        "`location.reload()` cannot reload a Mini AOT image. Reset the app state or restart the app",
         ...span(node.expression),
       );
       return;
@@ -529,7 +529,7 @@ export class Rules {
     ) {
       report(
         "SK2002",
-        `\`${callee}(Function, …)\` compiles a string at run time; under AOT it runs interpreted, without a JIT`,
+        `\`${callee}(Function, …)\` requires runtime compilation, which is unavailable in Mini AOT`,
         ...span(node),
       );
       return;
@@ -538,7 +538,7 @@ export class Rules {
       const what = t.isNewExpression(node) ? "`new Function(…)`" : "`Function(…)`";
       report(
         "SK2002",
-        `${what} compiles a string at run time; under AOT it runs interpreted, without a JIT`,
+        `${what} requires runtime compilation, which is unavailable in Mini AOT`,
         node.getStart(file),
         node.expression.getEnd(),
       );
@@ -657,8 +657,8 @@ export class Rules {
     const direct = t.isCallExpression(parent) && parent.expression === node;
     report(
       direct
-        ? "`eval` runs interpreted under AOT, without a JIT"
-        : "a reference to `eval` (an indirect eval) runs interpreted under AOT, without a JIT",
+        ? "`eval` is unavailable in Mini AOT"
+        : "a reference to `eval` (an indirect eval) is unavailable in Mini AOT",
     );
   }
 
