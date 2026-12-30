@@ -179,8 +179,7 @@ impl Object {
             && let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(target)
             && let Some(parent) = c.vm.host_parent(handle)
         {
-            let bits = c.bindings.wrap(c.vm, parent)?;
-            c.vm.native_cells.prototypes.insert(target, bits);
+            c.cache_host_prototype(target, parent)?;
         }
         Ok(objects::parent(c, target))
     }
