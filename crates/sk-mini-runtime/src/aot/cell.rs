@@ -2,7 +2,7 @@ pub(crate) use super::array::Array;
 use super::{abi::ty, closure::Closure, string::FlatString};
 use crate::engine::V;
 use redjs::webapi::util::{dec_f64, enc_bool, enc_f64, is_cell, FALSE, NULL, TRUE, UNDEF};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
 
@@ -585,6 +585,12 @@ pub(super) enum Integrity {
 }
 
 #[derive(Default)]
+pub(crate) struct PropertyCursor {
+    key: usize,
+    member: u32,
+}
+
+#[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) owner: *mut (),
     pub(crate) active: *mut (),
@@ -603,7 +609,7 @@ pub(crate) struct Registry {
     roots: HashMap<u64, Weak<()>>,
     pub(super) private: HashMap<u64, Vec<PrivateField>>,
     pub(super) prototypes: HashMap<u64, u64>,
-    pub(super) members: HashMap<u64, HashMap<u32, u64>>,
+    pub(super) members: HashMap<u64, BTreeMap<u32, u64>>,
     pub(super) added_keys: HashMap<u64, Vec<u32>>,
     pub(super) descriptors: HashMap<u64, HashMap<u32, u8>>,
     pub(super) accessors: HashMap<u64, HashMap<u32, [u64; 2]>>,
@@ -671,13 +677,15 @@ impl Registry {
                 .filter_map(|&v| self.handle(v)),
         );
     }
-    pub(crate) fn retire(&mut self, bits: u64) {
+    pub(crate) fn detach(&mut self, bits: u64) {
         self.handles.remove(&bits);
+        self.roots.remove(&bits);
+        self.prototypes.remove(&bits);
+    }
+    pub(crate) fn retire(&mut self, bits: u64) {
         self.poisoned.remove(&bits);
         self.raw_json.remove(&bits);
-        self.roots.remove(&bits);
         self.private.remove(&bits);
-        self.prototypes.remove(&bits);
         self.members.remove(&bits);
         self.added_keys.remove(&bits);
         self.descriptors.remove(&bits);
@@ -703,16 +711,6 @@ impl Registry {
         if let Some(&prototype) = self.prototypes.get(&owner) {
             self.trace(&[prototype], todo);
         }
-        if let Some(keys) = self.added_keys.get(&owner) {
-            todo.extend(
-                keys.iter()
-                    .filter_map(|k| self.symbols.get(k))
-                    .filter_map(|&v| self.handle(v)),
-            );
-        }
-        if let Some(members) = self.members.get(&owner) {
-            todo.extend(members.values().filter_map(|&v| self.handle(v)));
-        }
         if let Some(accessors) = self.accessors.get(&owner) {
             for pair in accessors.values() {
                 self.trace(pair, todo);
@@ -723,6 +721,42 @@ impl Registry {
                 self.trace(&[field.token, field.value], todo);
             }
         }
+    }
+    pub(crate) fn trace_dynamic(
+        &self,
+        owner: u64,
+        todo: &mut Vec<V>,
+        mut pos: PropertyCursor,
+        limit: usize,
+    ) -> Option<PropertyCursor> {
+        if let Some(keys) = self.added_keys.get(&owner) {
+            let end = keys.len().min(pos.key.saturating_add(limit));
+            todo.extend(
+                keys[pos.key.min(end)..end]
+                    .iter()
+                    .filter_map(|k| self.symbols.get(k))
+                    .filter_map(|&v| self.handle(v)),
+            );
+            pos.key = end;
+            if end < keys.len() {
+                return Some(pos);
+            }
+        }
+        if let Some(members) = self.members.get(&owner) {
+            // Resume by key. No iterator or address can outlive a mutator turn.
+            let mut range = members.range(pos.member..);
+            todo.extend(
+                range
+                    .by_ref()
+                    .take(limit)
+                    .filter_map(|(_, &v)| self.handle(v)),
+            );
+            if let Some((&key, _)) = range.next() {
+                pos.member = key;
+                return Some(pos);
+            }
+        }
+        None
     }
     pub(super) fn check(&self, value: &Value) -> Result<u64, String> {
         self.check_lifetime(value.bits)?;

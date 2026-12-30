@@ -708,6 +708,7 @@ mod tests {
                             &[Value::NULL, Value::NULL, Value::NULL, Value::boolean(false)],
                         )
                         .unwrap();
+                    m.collect(true);
                     for i in 0..96 {
                         let v = m.string(&format!("value {i}")).unwrap();
                         let got = m
@@ -722,6 +723,10 @@ mod tests {
                             )
                             .unwrap();
                         assert_eq!(m.text(&got).unwrap(), format!("value {i}"));
+                        let address = got.bits;
+                        drop(got);
+                        m.collect(false);
+                        assert!(m.vm.native_cell(address).is_some());
                     }
                     m.collect(true);
                     for i in 0..96 {

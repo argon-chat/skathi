@@ -767,6 +767,7 @@ pub(super) fn delete(c: &mut Calls<'_>, base: u64, key: u32, strict: bool) -> Re
     }
     if let Some(keys) = c.vm.native_cells.added_keys.get_mut(&base) {
         keys.retain(|&id| id != key);
+        c.vm.native_store(base);
     }
     if let Some(map) = c.vm.native_cells.descriptors.get_mut(&base) {
         map.remove(&key);
@@ -1068,6 +1069,28 @@ mod tests {
     use super::*;
     use crate::aot::entry::tests::fixture;
     use crate::aot::Value;
+
+    #[test]
+    fn replacing_an_earlier_dynamic_property_restarts_a_partial_scan() {
+        let mut vm = crate::Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+        let owner = vm
+            .alloc_native(NativeCell::array_with_length(0).unwrap())
+            .unwrap();
+        let child = vm.alloc_image_cell(NativeCell::string("last")).unwrap();
+        let members = vm.native_cells.members.entry(owner.bits).or_default();
+        members.extend((0..8192).map(|key| (key, child)));
+        vm.pause_native_scan(owner.bits);
+        let first = vm.alloc_image_cell(NativeCell::string("first")).unwrap();
+        vm.native_cells
+            .members
+            .get_mut(&owner.bits)
+            .unwrap()
+            .insert(0, first);
+        vm.native_store(owner.bits);
+        vm.finish_native_scan();
+        assert!(vm.native_cell(first).is_some());
+        assert!(vm.native_cell(child).is_some());
+    }
 
     #[test]
     fn environment_traces_both_narrow_captures_after_the_header() {

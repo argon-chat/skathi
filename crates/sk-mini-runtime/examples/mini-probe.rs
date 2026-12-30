@@ -23,5 +23,8 @@ fn main() -> Result<(), String> {
         .global("__sk_aot_probe")
         .ok_or("Missing mini probe")?;
     println!("{}", instance.text(&value)?);
+    if std::env::args().nth(1).as_deref() == Some("--inspect") {
+        println!("{}", instance.stats());
+    }
     Ok(())
 }

@@ -394,7 +394,7 @@ impl Array {
         }
     }
 
-    pub(super) fn put(&mut self, index: usize, value: u64) -> Result<(), String> {
+    pub(crate) fn put(&mut self, index: usize, value: u64) -> Result<(), String> {
         if !self.can_put(index, value) {
             return Err("Cannot change a restricted array index.".into());
         }
@@ -474,7 +474,7 @@ impl Array {
         }
     }
 
-    pub(super) fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         size_of::<ArrayCell>() + self.storage.words.capacity() * size_of::<u64>()
     }
 }

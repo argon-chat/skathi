@@ -426,6 +426,13 @@ impl Calls<'_> {
         Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
     }
 
+    pub(super) fn cache_host_prototype(&mut self, receiver: u64, parent: V) -> Result<(), String> {
+        let bits = self.bindings.wrap(self.vm, parent)?;
+        self.vm.native_cells.prototypes.insert(receiver, bits);
+        self.vm.native_store(receiver);
+        Ok(())
+    }
+
     pub(super) fn host_construct(
         &mut self,
         callee: u64,
@@ -438,8 +445,7 @@ impl Calls<'_> {
             let value = self.vm.construct_host_handle(handle, args)?;
             let bits = self.bindings.wrap(self.vm, value)?;
             if let Some(proto) = self.vm.host_parent(value) {
-                let parent = self.bindings.wrap(self.vm, proto)?;
-                self.vm.native_cells.prototypes.insert(bits, parent);
+                self.cache_host_prototype(bits, proto)?;
             }
             return Ok(bits);
         }
@@ -702,6 +708,36 @@ unsafe fn callback<const CONSTRUCT: bool>(table: *const RuntimeTable, frame: *mu
         Ok(bits) => bits,
         Err(error) => super::errors::host_exception(calls, &error),
     }
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn lazy_host_prototype_survives_a_minor_collection() {
+    use redjs::webapi::util::{define, new_object, UNDEF};
+
+    super::tests::fixture(
+        "(target: object) { return Object.getPrototypeOf(target); }",
+        |m, f| {
+            // SAFETY: the receiver and its prototype belong to this context and are published together.
+            unsafe {
+                m.with_context(|g| {
+                    let target = new_object(g, new_object(g, UNDEF));
+                    define(g, redjs::glue::rjs_global(g), "target", target, 0);
+                });
+            }
+            m.import_global("target").unwrap();
+            let target = m.global("target").unwrap();
+            m.collect(true);
+            assert!(!m.vm.native_cells.prototypes.contains_key(&target.bits));
+            // SAFETY: the boxed entry reads the prototype of the rooted receiver.
+            let parent = unsafe { m.call(f, std::slice::from_ref(&target)) }
+                .unwrap()
+                .bits;
+            assert_eq!(m.vm.native_cells.prototypes[&target.bits], parent);
+            m.collect(false);
+            assert!(m.vm.native_cell(parent).is_some());
+        },
+    );
 }
 
 #[test]

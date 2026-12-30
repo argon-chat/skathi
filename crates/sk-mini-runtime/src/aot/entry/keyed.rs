@@ -58,7 +58,10 @@ pub(super) fn set_index(
     if !matches!(c.vm.native_cell(base), Some(NativeCell::Array(a)) if a.can_put(index,value)) {
         return Ok(false);
     }
-    arrays::mutate(c, base, |a| a.put(index, value)).map(|_| true)
+    if super::descriptors::frozen(c, base) {
+        return Err("Cannot write to a frozen AOT array.".into());
+    }
+    c.vm.array_store(base, index, value).map(|_| true)
 }
 
 pub(super) fn delete_index(

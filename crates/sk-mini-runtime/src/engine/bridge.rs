@@ -50,16 +50,43 @@ pub(super) struct Finalizers {
 }
 
 impl Finalizers {
-    pub(super) fn run(self) {
-        for object in self.classes {
-            drop(object);
+    pub(super) fn into_cleanup(self) -> Cleanup {
+        Cleanup {
+            classes: self.classes.into_iter(),
+            buffers: self.buffers.into_iter(),
+            weak: self.weak,
         }
-        drop(self.buffers);
-        self.weak.run();
+    }
+
+    pub(super) fn run(self) {
+        self.into_cleanup().run_batch(usize::MAX);
     }
 
     fn is_empty(&self) -> bool {
         self.classes.is_empty() && self.buffers.is_empty() && self.weak.is_empty()
+    }
+}
+
+#[derive(Default)]
+#[must_use]
+pub(super) struct Cleanup {
+    classes: std::vec::IntoIter<classes::Instance>,
+    buffers: std::vec::IntoIter<Rc<buffers::Bytes>>,
+    weak: lifetime::WeakCallbacks,
+}
+
+impl Cleanup {
+    pub(super) fn run_batch(&mut self, budget: usize) -> bool {
+        for _ in 0..budget {
+            if let Some(instance) = self.classes.next() {
+                drop(instance);
+            } else if let Some(buffer) = self.buffers.next() {
+                drop(buffer);
+            } else if !self.weak.run_one() {
+                return true;
+            }
+        }
+        self.classes.len() == 0 && self.buffers.len() == 0 && self.weak.is_empty()
     }
 }
 
@@ -281,6 +308,7 @@ impl Drop for Vm {
         if self.bridge.installed {
             self.bridge.termination.disarm();
             let g = self.red_ctx();
+            self.finish_cleanup();
             self.gc.finalizing = true;
             // A callback can create another native resource before the context closes.
             loop {
@@ -515,6 +543,64 @@ mod tests {
         assert_eq!(used(), before + 1);
         drop(m);
         assert!(used() <= before);
+    }
+
+    #[test]
+    fn cleanup_batches_preserve_class_buffer_and_weak_order() {
+        thread_local! {
+            static EVENTS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn on_object(object: G) {
+            EVENTS.with_borrow_mut(|events| events.push(object as usize));
+        }
+        unsafe extern "C" fn on_buffer(_: G, _: G) {
+            EVENTS.with_borrow_mut(|events| events.push(0));
+        }
+        unsafe extern "C" fn on_collect(index: usize) {
+            EVENTS.with_borrow_mut(|events| events.push(index));
+        }
+
+        let mut byte = 0u8;
+        let mut m = empty_vm();
+        let g = m.red_ctx();
+        let mut def = JSClassDefinition::empty();
+        def.finalize = Some(on_object);
+        // SAFETY: the VM and external byte outlive every detached callback.
+        let [a, b, buffer] = unsafe {
+            let class = classes::JSClassCreate(&def);
+            let a = classes::JSObjectMake(g, class, null_mut());
+            let b = classes::JSObjectMake(g, class, null_mut());
+            classes::JSClassRelease(class);
+            let buffer = buffers::JSObjectMakeArrayBufferWithBytesNoCopy(
+                g,
+                (&raw mut byte).cast(),
+                1,
+                Some(on_buffer),
+                null_mut(),
+                null_mut(),
+            );
+            lifetime::rjs_on_collect(g, b as u64, 1, on_collect);
+            lifetime::rjs_on_collect(g, a as u64, 2, on_collect);
+            [a, b, buffer]
+        };
+        let mut marked = vec![true; m.heap.len()];
+        for object in [a, b, buffer] {
+            marked[idx(dec(object as V)).unwrap()] = false;
+        }
+        let mut cleanup = m.red_sweep(&marked, true).into_cleanup();
+        let mut expected = [a as usize, b as usize];
+        expected.sort_unstable();
+        assert!(!cleanup.run_batch(0));
+        assert!(EVENTS.take().is_empty());
+        assert!(!cleanup.run_batch(1));
+        assert_eq!(EVENTS.take(), [expected[0]]);
+        assert!(!cleanup.run_batch(3));
+        assert_eq!(EVENTS.take(), [expected[1], 0, 1]);
+        assert!(cleanup.run_batch(1));
+        assert_eq!(EVENTS.take(), [2]);
+        assert!(cleanup.run_batch(0));
+        assert!(cleanup.run_batch(1));
+        assert!(EVENTS.take().is_empty());
     }
 
     #[test]

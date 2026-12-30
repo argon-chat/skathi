@@ -25,7 +25,7 @@ unsafe fn barrier(instance: *const *const RuntimeTable, cell: u64) {
 unsafe fn remember_element(instance: *const *const RuntimeTable, array: u64, value: u64) {
     if redjs::webapi::util::is_cell(value) {
         // SAFETY: same instance and owner as the generic write barrier.
-        unsafe { barrier(instance, array) };
+        unsafe { calls(instance) }.vm.remember_element(array, value);
     }
 }
 

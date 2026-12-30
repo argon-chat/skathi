@@ -1,5 +1,6 @@
 use super::*;
 use redjs::capi::{JSObjectRef, JSValueRef};
+use std::collections::{hash_map, VecDeque};
 use std::ptr::null_mut;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -45,24 +46,26 @@ struct WeakMap {
 
 #[derive(Default)]
 pub(super) struct WeakCallbacks {
-    collected: Vec<(usize, Finalizer)>,
-    destroyed: HashMap<usize, Box<WeakMap>>,
+    collected: VecDeque<(usize, Finalizer)>,
+    destroyed: hash_map::IntoIter<usize, Box<WeakMap>>,
 }
 
 impl WeakCallbacks {
     pub(super) fn is_empty(&self) -> bool {
-        self.collected.is_empty() && self.destroyed.is_empty()
+        self.collected.is_empty() && self.destroyed.len() == 0
     }
 
-    pub(super) fn run(self) {
-        for (index, done) in self.collected {
+    pub(super) fn run_one(&mut self) -> bool {
+        if let Some((index, done)) = self.collected.pop_front() {
             // SAFETY: detach removes the trampoline registration exactly once.
             unsafe { done(index) }
-        }
-        for (ptr, map) in self.destroyed {
+        } else if let Some((ptr, map)) = self.destroyed.next() {
             // SAFETY: the box keeps the map and its callback data live through the call.
             unsafe { (map.destroyed)(ptr as G, map.data) }
+        } else {
+            return false;
         }
+        true
     }
 }
 
@@ -102,7 +105,7 @@ impl WeakState {
             if alive(v) {
                 return true;
             }
-            pending.collected.push((index, done));
+            pending.collected.push_back((index, done));
             false
         });
     }
@@ -122,7 +125,7 @@ impl WeakState {
     pub(super) fn clear(&mut self, pending: &mut WeakCallbacks) {
         PINS.lock().unwrap().remove(&self.key);
         self.expire(|_| false, pending);
-        pending.destroyed = std::mem::take(&mut self.maps);
+        pending.destroyed = std::mem::take(&mut self.maps).into_iter();
     }
 }
 
@@ -146,6 +149,14 @@ impl Vm {
         } else {
             stats.eden_collections += 1;
             stats.eden_ms += stats.last_ms;
+        }
+    }
+    pub(in crate::engine) fn extend_gc_time(&mut self, elapsed: Duration) {
+        let w = &mut self.bridge.weak;
+        if w.observing {
+            let ms = elapsed.as_secs_f64() * 1000.;
+            w.stats.last_ms += ms;
+            w.stats.full_ms += ms;
         }
     }
     pub(in crate::engine) fn trace_pins(&mut self, todo: &mut Vec<V>) {
@@ -253,7 +264,8 @@ pub unsafe extern "C" fn rjs_gc(g: G, mode: i32) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rjs_gc_timers_due_s(g: G) -> f64 {
-    if unsafe { vm(g) }.bridge.weak.requested {
+    let m = unsafe { vm(g) };
+    if m.bridge.weak.requested || m.gc_in_progress() {
         0.0
     } else {
         -1.0
@@ -275,7 +287,7 @@ pub unsafe extern "C" fn rjs_report_extra_memory(g: G, bytes: u64) {
 
 fn usage(m: &Vm) -> ffi::RjsHeapUsage {
     let w = &m.bridge.weak;
-    let count = (m.heap.len() - m.free.len()) as u64;
+    let count = (m.heap.len() - m.free.len() - m.gc.quarantined()) as u64;
     let cell = std::mem::size_of::<Option<Cell>>() as u64;
     let buffers = m.bridge.buffers.byte_usage();
     let extra = w.extra.saturating_add(buffers);
