@@ -12,6 +12,9 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(test)]
+mod leases;
+
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const DATA_VIEW: u32 = 12;
 const FLOAT16: u32 = 13;
@@ -541,9 +544,15 @@ impl Vm {
     pub(crate) fn is_buffer(&self, v: V) -> bool {
         self.bridge.buffers.buffers.contains_key(&v)
     }
-    fn attach_buffer(&mut self, b: Bytes) -> Option<V> {
+    fn attach_buffer(&mut self, mut b: Bytes) -> Option<V> {
         let ab = self.object(None);
         if ab == U {
+            // Only leases leave the callback context with the caller on failure.
+            if b.lease
+                && let Storage::External { release, .. } = &mut b.storage
+            {
+                *release = None;
+            }
             return None;
         }
         self.gc.charge(b.max.unwrap_or(b.n));
