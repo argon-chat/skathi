@@ -55,6 +55,20 @@ struct Allocation {
 }
 
 impl Allocation {
+    fn narrow_fields(program: &[u8], record: &[u8], len: usize) -> Result<Vec<u32>, String> {
+        let (_, offsets) = references(program, record)?;
+        let first = if record[0] & 15 == ENVIRONMENT { 8 } else { 16 };
+        let mut narrow = Vec::with_capacity(offsets.len() / 4);
+        for entry in offsets.chunks_exact(4) {
+            let offset = word(entry, 0);
+            if offset < first || !offset.is_multiple_of(4) || offset as usize >= len * 8 {
+                return Err("Invalid narrow reference in AOT object.".into());
+            }
+            narrow.push(offset);
+        }
+        Ok(narrow)
+    }
+
     fn read(c: &mut Calls<'_>, number: u32) -> Result<Self, String> {
         let p = c.image.section(PROGRAM_TABLES).unwrap();
         let row = range(p, ALLOCATION_ROWS, 6)
@@ -68,7 +82,11 @@ impl Allocation {
         let len = (word(form, 6) >> 16 | u32::from(form[7] >> 2) << 16) as usize;
         let record = layout(&c.image, shape)?;
         let kind = record[0] & 15;
-        let mut narrow = Vec::new();
+        let narrow = if kind == CLOSURE {
+            Vec::new()
+        } else {
+            Self::narrow_fields(p, record, len)?
+        };
         let mut empty_slots = Vec::new();
         let mut order_and_shape = 0;
         let header = if shape >= word(p, 32) {
@@ -88,14 +106,6 @@ impl Allocation {
                 return Err("Invalid AOT object size or kind.".into());
             }
             let mut keys = vec![0; len - 2];
-            let (_, offsets) = references(p, record)?;
-            for entry in offsets.chunks_exact(4) {
-                let offset = word(entry, 0);
-                if offset < 16 || !offset.is_multiple_of(4) || offset as usize >= len * 8 {
-                    return Err("Invalid narrow reference in AOT object.".into());
-                }
-                narrow.push(offset);
-            }
             // Optional fields outside the cell may have no storage at birth.
             let flags = word(record, 0);
             let mut extension = 0;
@@ -174,9 +184,9 @@ impl Allocation {
         let first = if self.kind == ENVIRONMENT { 1 } else { 2 };
         let mut words = Words::new(self.len);
         words[0] = self.header.bits();
+        words.narrow_fields(self.narrow);
         if first == 2 {
             words[1] = self.order_and_shape;
-            words.narrow_fields(self.narrow);
         }
         if let Some(data) = body {
             let values = data
@@ -1058,6 +1068,36 @@ mod tests {
     use super::*;
     use crate::aot::entry::tests::fixture;
     use crate::aot::Value;
+
+    #[test]
+    fn environment_traces_both_narrow_captures_after_the_header() {
+        let mut record = [0u8; 48];
+        record[0] = ENVIRONMENT;
+        record[24..28].copy_from_slice(&28u32.to_le_bytes());
+        record[36..40].copy_from_slice(&2u32.to_le_bytes());
+        record[40..44].copy_from_slice(&8u32.to_le_bytes());
+        record[44..48].copy_from_slice(&12u32.to_le_bytes());
+        let allocation = Allocation {
+            header: Header::environment(1),
+            parent: None,
+            order_and_shape: 0,
+            len: 2,
+            kind: ENVIRONMENT,
+            narrow: Allocation::narrow_fields(&record, &record, 2).unwrap(),
+            empty_slots: vec![],
+        };
+        let mut vm = crate::Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+        let captures =
+            ["left", "right"].map(|s| vm.alloc_image_cell(NativeCell::string(s)).unwrap());
+        let body = captures.map(|bits| encode_cell(bits).unwrap().to_le_bytes());
+        let cell = allocation.cell(Some(body.as_flattened())).unwrap();
+        let environment = vm.alloc_native(cell).unwrap();
+        vm.collect(true);
+        assert!(captures.iter().all(|&bits| vm.native_cell(bits).is_some()));
+        drop(environment);
+        vm.collect(true);
+        assert!(captures.iter().all(|&bits| vm.native_cell(bits).is_none()));
+    }
 
     #[test]
     fn creation_distinguishes_inline_and_extension_slots_at_the_same_offset() {

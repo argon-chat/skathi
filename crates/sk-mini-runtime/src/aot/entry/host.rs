@@ -611,6 +611,8 @@ unsafe fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
     #[cfg(target_arch = "aarch64")]
     std::arch::naked_asm!(
         "stp x0, x30, [sp, #-16]!",
+        "mov x17, x0",
+        "bl {poll}",
         "bl {callback}",
         "ldp x16, x30, [sp], #16",
         "ldr x17, [x16, #{context}]",
@@ -636,11 +638,14 @@ unsafe fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
         saved = const std::mem::offset_of!(RuntimeTable, return_stack),
         failed = const std::mem::offset_of!(Calls, failed),
         callback = sym callback::<CONSTRUCT>,
+        poll = sym super::safepoint::poll,
         handler = const crate::aot::abi::op::HANDLE_EXCEPTION * 8,
         engine = const ENGINE as usize,
     );
     #[cfg(target_arch = "x86_64")]
     std::arch::naked_asm!(
+        "mov rax, rdi",
+        "call {poll}",
         "push rdi",
         "call {callback}",
         "pop r11",
@@ -672,6 +677,7 @@ unsafe fn dispatch<const CONSTRUCT: bool, const ENGINE: bool>() {
         saved = const std::mem::offset_of!(RuntimeTable, return_stack),
         failed = const std::mem::offset_of!(Calls, failed),
         callback = sym callback::<CONSTRUCT>,
+        poll = sym super::safepoint::poll,
         handler = const crate::aot::abi::op::HANDLE_EXCEPTION * 8,
         engine = const ENGINE as usize,
     );

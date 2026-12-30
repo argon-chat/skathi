@@ -26,7 +26,7 @@ unsafe extern "sysv64" fn leaf<const SLOT: usize>() {
         "pop rcx",
         "ret",
         slot = const SLOT,
-        check = sym checked,
+        check = sym checked::<false>,
     );
 }
 
@@ -35,26 +35,30 @@ const fn guard<const SLOT: usize>() -> *const () {
     if crate::aot::abi::preserve_most(SLOT) {
         return leaf::<SLOT> as *const ();
     }
-    dispatch::<SLOT> as *const ()
+    if crate::aot::abi::CAN_COLLECT[SLOT] {
+        dispatch::<SLOT, true> as *const ()
+    } else {
+        dispatch::<SLOT, false> as *const ()
+    }
 }
 
 // Preserve all argument registers, including the floating-point arguments.
 #[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe fn dispatch<const SLOT: usize>() {
+unsafe fn dispatch<const SLOT: usize, const COLLECT: bool>() {
     #[cfg(target_arch = "aarch64")]
     naked_asm!(
         "mov x16, #{slot}",
         "b {check}",
         slot = const SLOT,
-        check = sym checked,
+        check = sym checked::<COLLECT>,
     );
     #[cfg(target_arch = "x86_64")]
     naked_asm!(
         "mov r11d, {slot}",
         "jmp {check}",
         slot = const SLOT,
-        check = sym checked,
+        check = sym checked::<COLLECT>,
     );
 }
 
@@ -63,8 +67,12 @@ unsafe fn dispatch<const SLOT: usize>() {
 #[cfg(target_arch = "x86_64")]
 #[skathi_macros::aot_fn]
 #[unsafe(naked)]
-unsafe fn checked() {
+unsafe fn checked<const COLLECT: bool>() {
     naked_asm!(
+        ".if {collect}",
+        "mov rax, [r13]",
+        "call {poll}",
+        ".endif",
         "mov rax, [r13]",
         "mov rax, [rax + r11 * 8 + {handlers}]",
         "test rax, rax",
@@ -106,6 +114,8 @@ unsafe fn checked() {
         saved = const offset_of!(RuntimeTable, return_stack),
         failed = const offset_of!(Calls, failed),
         translate = sym super::errors::translate,
+        collect = const COLLECT as usize,
+        poll = sym super::safepoint::poll,
     );
 }
 
@@ -113,8 +123,14 @@ unsafe fn checked() {
 // emitted stub can reuse them immediately after the operation returns.
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
-unsafe extern "C" fn checked() {
+unsafe extern "C" fn checked<const COLLECT: bool>() {
     naked_asm!(
+        ".if {collect}",
+        "stp x16, x30, [sp, #-16]!",
+        "ldr x17, [x26]",
+        "bl {poll}",
+        "ldp x16, x30, [sp], #16",
+        ".endif",
         "ldr x17, [x26]",
         "add x17, x17, x16, lsl #3",
         "ldr x17, [x17, #{handlers}]",
@@ -160,6 +176,8 @@ unsafe extern "C" fn checked() {
         saved = const offset_of!(RuntimeTable, return_stack),
         failed = const offset_of!(Calls, failed),
         translate = sym super::errors::translate,
+        collect = const COLLECT as usize,
+        poll = sym super::safepoint::poll,
     );
 }
 

@@ -2,6 +2,8 @@ use super::*;
 use crate::aot::MATH_TANH;
 use std::{env, fs, process};
 
+mod gc;
+
 pub(crate) fn compile(source: &str) -> Vec<u8> {
     compile_named("entry.ts", source)
 }
@@ -56,7 +58,7 @@ fn compare_with_jsc(source: &str, count: usize) {
     compare_with_jsc_options(source, count, &[]);
 }
 
-pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&str]) {
+fn jsc_reference(source: &str, options: &[&str]) -> (Vec<u8>, Vec<String>) {
     let (bytes, output) = compile_image("entry.ts", source, &[], options, |dir, compiler| {
         // The pinned Unix JSC loaders cannot run Mini's narrow, position-independent image.
         #[cfg(unix)]
@@ -96,6 +98,11 @@ pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&s
         .strip_prefix("aot_active=true probe=")
         .expect("missing active JSC AOT probe");
     let expected: Vec<String> = serde_json::from_str(probe).expect("invalid JSC result");
+    (bytes, expected)
+}
+
+pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&str]) {
+    let (bytes, expected) = jsc_reference(source, options);
     assert_eq!(expected.len(), count, "incomplete JSC probe");
     let image = Image::parse(&bytes).unwrap();
     let mut m = Box::new(Instance::new(&image).unwrap());

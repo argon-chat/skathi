@@ -157,6 +157,10 @@ pub(super) fn constructor(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String
 }
 
 pub(super) fn from(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
+    c.with_callbacks(|c| from_iterable(c, args))
+}
+
+fn from_iterable(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
     let source = args.first().copied().unwrap_or(UNDEF);
     let callback = args.get(1).copied().unwrap_or(UNDEF);
     let this = args.get(2).copied().unwrap_or(UNDEF);
@@ -171,6 +175,12 @@ pub(super) fn from(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
     };
     let mut values = Vec::new();
     for i in 0..length {
+        c.between_callbacks(
+            values
+                .iter()
+                .copied()
+                .chain(iter.iter().flat_map(|it| [it.object, it.next])),
+        );
         let value = if let Some(iter) = &iter {
             let Some(value) = iter.step(c)? else {
                 break;
@@ -358,6 +368,16 @@ pub(super) fn iterate(
     args: &[u64],
     typed_kind: Option<u32>,
 ) -> Result<u64, String> {
+    c.with_callbacks(|c| iterate_elements(c, id, receiver, args, typed_kind))
+}
+
+fn iterate_elements(
+    c: &mut Calls<'_>,
+    id: u32,
+    receiver: u64,
+    args: &[u64],
+    typed_kind: Option<u32>,
+) -> Result<u64, String> {
     let len = access::length(c, receiver)?;
     let callback = args
         .first()
@@ -397,6 +417,14 @@ pub(super) fn iterate(
     };
     // Callbacks can replace the butterfly or shorten the array. Only length is snapshotted.
     for step in 0..len {
+        c.between_callbacks(
+            output
+                .iter()
+                .copied()
+                .chain(custom)
+                .chain(accumulator)
+                .chain(mapped.map(|(bits, _)| bits)),
+        );
         let i = if reverse { len - 1 - step } else { step };
         let value = access::element(
             c,

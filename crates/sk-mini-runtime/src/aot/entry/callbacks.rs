@@ -322,6 +322,7 @@ pub(super) fn with_frame<T>(
         unsafe {
             let mut nested = Calls {
                 vm,
+                module: &mut *(*active).module,
                 image: (*active).image,
                 bindings: (*active).bindings,
                 globals: &mut *(*active).globals,
@@ -348,6 +349,7 @@ pub(super) fn with_frame<T>(
         layout.prepare(&image, vm.code.0, (*owner).table.as_ptr(), &bindings.cells);
         let mut frame = Calls {
             vm,
+            module: &mut (*owner).module,
             layout,
             image,
             bindings,

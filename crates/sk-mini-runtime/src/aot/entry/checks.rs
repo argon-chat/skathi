@@ -17,6 +17,15 @@ pub(super) struct State {
     lent: Vec<Loan>,
 }
 
+impl State {
+    pub(super) fn visit_roots(&self, mut visit: impl FnMut(u64)) {
+        // end_loans poisons the original cell by address when its frame unwinds.
+        for loan in &self.lent {
+            visit(loan.value);
+        }
+    }
+}
+
 type Ptr = *const *const RuntimeTable;
 
 struct Loan {

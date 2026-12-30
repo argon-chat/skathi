@@ -266,21 +266,26 @@ impl State {
         })
     }
 
-    // Collections run between calls. Capture roots even after a failed call, before
-    // issuing another turn, and discard untraced profiling pointers.
-    pub(super) fn refresh(&mut self, vm: &mut Vm, layout: &mut Layout) -> Result<(), String> {
+    pub(super) fn statics<'a>(&'a self, layout: &'a mut Layout) -> impl Iterator<Item = u64> + 'a {
         let statics = &mut layout.words[layout.statics.clone()];
         for range in &self.clear {
             statics[range.clone()].fill(0);
         }
-        self.roots.clear();
-        for range in &self.ranges {
-            for &bits in &statics[range.clone()] {
-                if vm.native_cells.handle(bits).is_some() {
-                    self.roots.push(vm.native_cells.root(bits)?);
-                }
+        let statics = &*statics;
+        self.ranges
+            .iter()
+            .flat_map(move |r| statics[r.clone()].iter().copied())
+    }
+
+    pub(super) fn refresh(&mut self, vm: &mut Vm, layout: &mut Layout) -> Result<(), String> {
+        let mut roots = std::mem::take(&mut self.roots);
+        roots.clear();
+        for bits in self.statics(layout) {
+            if vm.native_cells.handle(bits).is_some() {
+                roots.push(vm.native_cells.root(bits)?);
             }
         }
+        self.roots = roots;
         Ok(())
     }
 }

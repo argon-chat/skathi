@@ -54,6 +54,7 @@ mod intrinsics;
 mod iterators;
 mod module;
 mod object_class;
+mod safepoint;
 mod symbols;
 
 pub(super) fn validate_statics(layout: &mut Layout, image: &Image<'_>) -> Result<(), String> {
@@ -366,6 +367,7 @@ impl<'a> Instance<'a> {
         let mut calls = Calls {
             failed: 0,
             depth: 0,
+            module: &mut self.module,
             constants: &mut self.constants,
             globals: &mut self.globals,
             vm: &mut self.vm,
@@ -375,7 +377,7 @@ impl<'a> Instance<'a> {
             error: None,
         };
         let result = calls.invoke_callback(address, UNDEF, &values);
-        self.module.refresh(calls.vm, calls.layout)?;
+        calls.module.refresh(calls.vm, calls.layout)?;
         let bits = result?;
         let result = self.vm.native_cells.root(bits)?;
         self.vm.end_turn_gc();
@@ -387,6 +389,7 @@ impl<'a> Instance<'a> {
 struct Calls<'a> {
     failed: u64,
     depth: usize,
+    module: &'a mut module::State,
     globals: &'a mut module::Globals,
     constants: &'a mut constants::Constants,
     vm: &'a mut Vm,
@@ -443,6 +446,7 @@ impl Calls<'_> {
         if self.vm.terminating() {
             return Err("Worker terminated.".into());
         }
+        self.layout.sync_cell_caches(self.vm.native_collections());
         let instance = self
             .layout
             .words
@@ -454,6 +458,7 @@ impl Calls<'_> {
         let mut active = Calls {
             failed: 0,
             depth: self.depth + 1,
+            module: self.module,
             vm: self.vm,
             layout: self.layout,
             constants: self.constants,
@@ -473,7 +478,9 @@ impl Calls<'_> {
             (*table).missing_slot = ENTRY_COUNT;
             (*table).failure_pc = 0;
             let outer_calls = operations::ACTIVE.replace((*table).context);
+            active.vm.enter_image_scope();
             let bits = enter(instance);
+            active.vm.leave_image_scope();
             operations::ACTIVE.set(outer_calls);
             active.end_loans(usize::MAX);
             active

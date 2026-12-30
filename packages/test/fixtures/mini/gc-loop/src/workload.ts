@@ -28,16 +28,69 @@ function explode(seed: number) {
   throw { code: [seed] };
 }
 
-export async function nested(count: number) {
-  const values = Array.from({ length: 3 }, (_, i) => [synchronous(count + i)]);
-  const owners = new Map<number, number[]>();
-  owners.set(2, values[1]!);
-  let total = 0;
-  owners.forEach((value, key) => {
-    total += synchronous(count) + key + value[0]!;
+export async function nested(count: number, collections?: () => number) {
+  const trace: string[] = [];
+  function run(site: string) {
+    const before = collections?.();
+    const sum = synchronous(count + trace.length);
+    trace.push(collections && collections() === before ? "missed " + site : site);
+    return sum;
+  }
+  const values = Array.from({ length: 3 }, () => [run("from")]);
+  const mapped = values.map((value, i, receiver) => {
+    if (i === 0) {
+      receiver[0] = [11];
+      receiver[1] = [17];
+      receiver.push([19]);
+    }
+    return [run("map") + value[0]!];
   });
-  const after = await new Promise<number>((resolve) => resolve(synchronous(count)));
-  return "Nested " + (total + after + values[0]![0]! + values[2]![0]!);
+  const owners = new Map<number, number[]>();
+  owners.set(2, mapped[1]!);
+  let total = 0;
+  owners.forEach((value, key, receiver) => {
+    receiver.delete(key);
+    if (key === 2) receiver.set(3, [23]);
+    total += run("forEach") + key + value[0]!;
+    if (receiver !== owners) trace.push("wrong Map");
+  });
+  const marker = {
+    token: [29],
+    get current() {
+      return run("get") + this.token[0]!;
+    },
+    set current(value: number) {
+      this.token[0] = run("set") + value;
+    },
+  };
+  marker.current = marker.current;
+  total += await new Promise<number>((resolve) => resolve(run("executor")));
+  total += run("resume");
+  total += await {
+    then(resolve: (value: number) => void) {
+      resolve(run("thenable"));
+    },
+  };
+  try {
+    await Promise.resolve().then(() =>
+      Promise.resolve().then(() => {
+        total += run("microtask");
+        return Promise.reject(marker);
+      }),
+    );
+  } catch (reason) {
+    total += run("reject");
+    try {
+      try {
+        throw reason;
+      } finally {
+        total += run("finally");
+      }
+    } catch (error) {
+      trace.push(error === marker ? "same" : "different");
+    }
+  }
+  return [trace.join(","), total, marker.token[0], mapped.length, mapped[0]![0], mapped[2]![0]].join("|");
 }
 
 export async function suspended() {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::aot::cell::NativeCell;
+mod image;
 mod incremental;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ struct MarkCycle {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    images: image::Images,
     pub in_gc: bool,
     pub pumping: bool,
     pub(super) finalizing: bool,
@@ -74,7 +76,7 @@ pub(super) struct Collector {
     samples: Vec<u32>,
 }
 
-// An image can only collect after returning to the host, when its registers are no longer live.
+// Operations without a compiler safepoint must still have a hard allocation limit.
 pub(super) const MAX_IMAGE_CELLS: usize = 6 * 1024 * 1024;
 
 impl Collector {
@@ -126,6 +128,11 @@ impl Collector {
 
     pub(super) fn charge(&mut self, bytes: usize) {
         self.allocated = self.allocated.saturating_add(bytes);
+        self.images.pending |= self.allocated >= self.threshold;
+    }
+
+    pub(super) fn request_image_poll(&mut self) {
+        self.images.pending = true;
     }
 
     pub(super) fn bytes(cell: &Cell) -> usize {
@@ -274,7 +281,9 @@ impl Vm {
         if self.depth == 0 && self.native_cells.active.is_null() && self.jobs.idle() {
             self.gc.kept.clear();
         }
-        if self.gc.marking
+        if self.gc.images.released {
+            self.collect(true);
+        } else if self.gc.marking
             || self.gc.stress
             || self.gc.allocated >= self.gc.threshold
             || self.gc_requested()
@@ -310,6 +319,7 @@ impl Vm {
         todo.extend(&self.pending);
         todo.extend(self.thrown);
         todo.extend(&self.gc.roots);
+        todo.extend(&self.gc.images.roots);
         todo.extend(&self.gc.kept);
         if let Some((v, _, _)) = self.suspended {
             todo.push(v);
@@ -458,10 +468,10 @@ impl Vm {
     fn check_safe(&mut self) {
         assert!(!self.gc.in_gc && !self.gc.finalizing);
         assert!(self.gc.frames.iter().all(|f| f.managed));
-        assert_eq!(self.depth as usize, self.gc.frames.len());
-        if self.depth > 0 {
+        let depth = self.checked_gc_depth();
+        if depth > 0 {
             self.gc.safepoints += 1;
-            self.gc.max_depth = self.gc.max_depth.max(self.gc.frames.len());
+            self.gc.max_depth = self.gc.max_depth.max(depth);
         }
     }
 
@@ -568,6 +578,8 @@ impl Vm {
         let after = before - self.gc.retired.len();
         self.gc.reclaimed += before - after;
         self.gc.allocated = 0;
+        self.gc.images.pending = self.gc.every_guard;
+        self.gc.images.released = false;
         self.gc.reused.clear();
         for i in self.gc.remembered.drain(..) {
             self.gc.dirty[i] = false;

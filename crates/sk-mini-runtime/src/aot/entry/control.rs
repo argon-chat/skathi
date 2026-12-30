@@ -116,7 +116,6 @@ fn poll(c: &mut Calls<'_>, stack: usize) -> u64 {
             Err(e) => c.fail(e),
         };
     }
-    // Mini collects at turn boundaries, when there are no untraced image registers.
     0
 }
 

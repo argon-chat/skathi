@@ -1,6 +1,11 @@
 use super::*;
 
 impl Vm {
+    #[cfg(test)]
+    pub(crate) fn replace_budget(&mut self, remaining: usize) -> usize {
+        std::mem::replace(&mut self.budget, remaining)
+    }
+
     pub fn settle_web(&mut self) {
         let start = std::time::Instant::now();
         let mut checked = None;
