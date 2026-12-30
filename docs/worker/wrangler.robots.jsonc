@@ -1,0 +1,12 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "skathi-robots",
+  "main": "robots.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // The skathi_search_robots URL rewrite sends skathi.land/robots.txt here with the query cleared.
+  // cf.worker.upstream_zone ne "skathi.land" lets the Worker fetch Cloudflare's managed file without recursion.
+  "routes": [{ "pattern": "skathi.land/_skathi-robots.txt", "zone_name": "skathi.land" }],
+}
