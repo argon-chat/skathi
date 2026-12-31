@@ -6,6 +6,9 @@ use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+#[cfg(all(test, feature = "gc-profile"))]
+mod bench;
+
 // Cell32 is the low 32 bits of address >> 3. Small indices are reserved.
 const WINDOW: usize = 1 << 35;
 const PREFIX: usize = 1 << 24;
