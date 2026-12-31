@@ -357,6 +357,7 @@ impl Vm {
         }
         Ok(m)
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     pub(crate) fn alloc_native(
         &mut self,
         cell: crate::aot::cell::NativeCell,
@@ -373,6 +374,7 @@ impl Vm {
         }
         Ok(value)
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     pub(crate) fn alloc_image_cell(&mut self, cell: NativeCell) -> Result<u64, String> {
         if cell.is_empty_string() {
             return self.alloc_native(cell).map(|value| value.bits);
@@ -382,6 +384,7 @@ impl Vm {
         self.native_cells.insert_unrooted(address, handle);
         Ok(address)
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     fn publish_native(
         &mut self,
         mut cell: crate::aot::cell::NativeCell,
@@ -497,15 +500,18 @@ impl Vm {
         self.gc.charge(growth);
         Some(result)
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     pub(crate) fn string(&mut self, s: String) -> V {
         self.alloc(Cell::Str(s))
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     pub(crate) fn array(&mut self, xs: Vec<V>) -> V {
         self.alloc(Cell::List(xs))
     }
     fn closure(&mut self, id: usize, caps: Vec<V>) -> V {
         self.alloc(Cell::Func(id, caps, Box::default()))
     }
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     fn object(&mut self, proto: Option<V>) -> V {
         self.alloc(Cell::Obj(Box::new(Object {
             proto,

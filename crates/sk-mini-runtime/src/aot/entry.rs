@@ -346,6 +346,10 @@ impl<'a> Instance<'a> {
         stats["cageLiveBytes"] = live.into();
         stats["cageCachedBytes"] = cached.into();
         stats["propertyCacheBytes"] = self.layout.property_cache_bytes().into();
+        #[cfg(feature = "gc-profile")]
+        if let Some(profile) = stats.get_mut("survival") {
+            profile["staticLeafCandidateBytes"] = self.constants.static_leaf_bytes(&self.vm).into();
+        }
         stats
     }
 

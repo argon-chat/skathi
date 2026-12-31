@@ -3,12 +3,14 @@ use redjs::webapi::events;
 use redjs::webapi::util::{call, cf_arg, define, enc_f64, make_fn, new_object, UNDEF};
 use std::ffi::c_void;
 
+fn fixture(path: &str) -> String {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/test/fixtures/mini");
+    fs::read_to_string(root.join(path)).expect("Run the GC tests from the Skathi SDK")
+}
+
 fn workload() -> String {
-    fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/test/fixtures/mini/gc-loop/src/workload.ts"
-    ))
-    .expect("Run the GC tests from the Skathi SDK")
+    fixture("gc-loop/src/workload.ts")
 }
 
 fn every_guard() -> bool {
@@ -72,6 +74,60 @@ fn checksum(count: u64) -> f64 {
         (left, right) = (right, i + i % 5);
     }
     (total + left + right + count * 2 + 18) as f64
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn frozen_cycles_and_barriers_survive_two_minors_then_clear() {
+    let bytes = compile_files(
+        "entry.ts",
+        r#"
+        import { freeze, update, verify, drop, audit } from "./other.ts";
+        import { write, verify as check, release, audit as remaining } from "./nested.ts";
+        globalThis.make = () => freeze();
+        globalThis.store = () => { update(); return write(); };
+        globalThis.read = () => {
+            globalThis.result = "pending";
+            check().then(value => { globalThis.result = value; }, e => { globalThis.result = String(e); });
+            return verify();
+        };
+        globalThis.release = () => { drop(); return release(); };
+        globalThis.audit = () => audit() + " / " + remaining();
+        "#,
+        &[
+            ("other.ts", &fixture("gc-immutable/src/model.ts")),
+            ("nested.ts", &fixture("gc-barriers/src/model.ts")),
+        ],
+    );
+    with_instance(&bytes, |m| {
+        fn run(m: &mut Instance<'_>, name: &str) -> String {
+            let f = m.global(name).unwrap();
+            // SAFETY: the owner stays boxed through this call and its queued reactions.
+            let value = unsafe {
+                let value = m.call(&f, &[]).unwrap();
+                redjs::web::checkpoint(m.context());
+                value
+            };
+            m.after_wave();
+            m.text(&value).unwrap()
+        }
+        for revision in 1..=3 {
+            assert_eq!(run(m, "make"), "Frozen AЯ🌍");
+            m.collect(true);
+            assert_eq!(run(m, "store"), "Stored 11");
+            m.collect(false);
+            m.collect(false);
+            assert!(run(m, "read").ends_with(&format!("+{revision}")));
+            let result = m.global("result").unwrap();
+            assert_eq!(
+                m.text(&result).unwrap(),
+                "Live 11 / 20928 / 11,12,13,14,15,16,17,118,19,20,21,22"
+            );
+            assert_eq!(run(m, "release"), "Reset");
+            m.collect(true);
+            assert_eq!(run(m, "audit"), "Remaining 0 of 6 / Remaining 0");
+        }
+    });
 }
 
 #[test]

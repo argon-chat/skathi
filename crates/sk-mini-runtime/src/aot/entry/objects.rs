@@ -165,9 +165,12 @@ impl Allocation {
         })
     }
 
-    fn allocate(self, c: &mut Calls<'_>, body: Option<&[u8]>) -> Result<u64, String> {
-        let parent = self.parent;
-        let address = c.vm.alloc_image_cell(self.cell(body)?)?;
+    fn allocate(c: &mut Calls<'_>, number: u32, body: Option<&[u8]>) -> Result<u64, String> {
+        let allocation = Self::read(c, number)?;
+        let parent = allocation.parent;
+        let address = c.vm.alloc_image_cell(allocation.cell(body)?)?;
+        #[cfg(feature = "gc-profile")]
+        c.vm.record_allocation_site(address, number);
         if let Some(proto) = parent {
             super::classes::set_parent(c, address, proto)?;
         }
@@ -205,7 +208,7 @@ impl Allocation {
 }
 
 pub(super) fn allocate(c: &mut Calls<'_>, number: u32) -> Result<u64, String> {
-    Allocation::read(c, number)?.allocate(c, None)
+    Allocation::allocate(c, number, None)
 }
 
 pub(super) fn set_field(
@@ -246,7 +249,7 @@ unsafe fn allocate_template(instance: InstancePtr, number: u32, body: usize) -> 
         .code()
         .get(offset..)
         .ok_or_else(|| "AOT template outside the image.".to_string())
-        .and_then(|bytes| Allocation::read(c, number)?.allocate(c, Some(bytes)));
+        .and_then(|bytes| Allocation::allocate(c, number, Some(bytes)));
     result.unwrap_or_else(|e| c.fail(e))
 }
 

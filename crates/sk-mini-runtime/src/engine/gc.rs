@@ -3,6 +3,8 @@ use crate::aot::cell::NativeCell;
 mod cleanup;
 mod image;
 mod incremental;
+#[cfg(feature = "gc-profile")]
+mod profile;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,8 @@ struct MarkCycle {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    #[cfg(feature = "gc-profile")]
+    experiment: profile::Experiment,
     images: image::Images,
     pub in_gc: bool,
     pub pumping: bool,
@@ -102,6 +106,8 @@ impl Collector {
     pub(super) fn new() -> Self {
         let on = |s| std::env::var_os(s).is_some();
         Self {
+            #[cfg(feature = "gc-profile")]
+            experiment: profile::Experiment::new(),
             stress: on("SK_GC_STRESS"),
             every_guard: on("SK_GC_EVERY_GUARD"),
             full_only: on("SK_GC_FULL_ONLY"),
@@ -181,7 +187,7 @@ impl Collector {
         size_of::<Option<Cell>>() + extra
     }
 
-    // Between collections, a set mark bit means the slot belongs to the old generation.
+    // Writes to survivors must be remembered even when promotion is delayed.
     pub(super) fn remember(&mut self, i: usize) {
         // A modified black object must be scanned again, including a partially read array.
         if self.marking && self.cycle.marks.get(i) == Some(&true) {
@@ -278,6 +284,7 @@ impl Vm {
         })
     }
 
+    #[cfg_attr(feature = "gc-profile", track_caller)]
     pub(super) fn alloc(&mut self, cell: Cell) -> V {
         self.gc.charge(Collector::bytes(&cell));
         let index = if let Some(i) = self.free.pop() {
@@ -300,6 +307,10 @@ impl Vm {
             Some(Cell::Aot(NativeCell::WeakCollection(_)))
         ) {
             self.gc.weak_collections.insert(index);
+        }
+        #[cfg(feature = "gc-profile")]
+        if let Some(profile) = &mut self.gc.experiment.profile {
+            profile.allocate(index, std::panic::Location::caller());
         }
         BASE + index as V
     }
@@ -609,8 +620,15 @@ impl Vm {
         if full {
             marked.fill(false);
         } else {
+            #[cfg(feature = "gc-profile")]
+            self.scan_survivors(&mut marked, &mut todo);
             self.gc.old_scans += self.gc.remembered.len();
             for &i in &self.gc.remembered {
+                #[cfg(feature = "gc-profile")]
+                if !marked[i] {
+                    self.gc.old_scans -= 1;
+                    continue;
+                }
                 self.children(i, &mut todo);
             }
             if self.gc.verify {
@@ -647,6 +665,8 @@ impl Vm {
         if !self.gc.weak_collections.is_empty() {
             self.mark_weak_values(&mut marked, &mut Vec::new());
         }
+        #[cfg(feature = "gc-profile")]
+        self.sample_survival(&marked, full);
         self.gc.weak_collections.retain(|&i| {
             if !marked[i] {
                 return false;
@@ -670,6 +690,8 @@ impl Vm {
         let finalizers = self.red_sweep(&marked, full);
         // Both keys and values are borrowed until the next collection.
         self.native_cells.host_strings.clear();
+        #[cfg(feature = "gc-profile")]
+        self.finish_survivors(&marked, full);
         if full {
             for (i, c) in self.heap.iter().enumerate() {
                 if !marked[i] && c.is_some() {
@@ -681,6 +703,11 @@ impl Vm {
             let appended = self.gc.dirty.len()..self.heap.len();
             for i in self.gc.reused.iter().copied().chain(appended) {
                 if marked[i] {
+                    #[cfg(feature = "gc-profile")]
+                    if self.gc.experiment.delay {
+                        self.gc.experiment.survivors.push(i);
+                        continue;
+                    }
                     self.gc.promoted += 1;
                     let cell = self.heap[i].as_ref().unwrap();
                     self.gc.promoted_bytes +=
@@ -729,9 +756,14 @@ impl Vm {
         }
         self.gc.images.host_pass = false;
         self.gc.reused.clear();
-        for i in self.gc.remembered.drain(..) {
+        for &i in &self.gc.remembered {
             self.gc.dirty[i] = false;
         }
+        #[cfg(feature = "gc-profile")]
+        self.gc
+            .experiment
+            .carry_writes(&mut self.gc.remembered, &marked);
+        self.gc.remembered.clear();
         if full {
             self.gc.majors += 1;
             self.gc.promoted = 0;
@@ -1216,11 +1248,16 @@ mod tests {
         assert!(idx(dead_reused).unwrap() < old_len);
         assert_eq!(idx(appended), Some(old_len));
         vm.scoped_roots(&[reused, appended], |vm| vm.collect(false));
-        assert_eq!(vm.gc.promoted, 2);
         assert!(vm.gc.was_marked(reused));
         assert!(vm.gc.was_marked(appended));
         assert!(vm.cell(dead_reused).is_none());
         assert!(vm.cell(dead_appended).is_none());
+        #[cfg(feature = "gc-profile")]
+        if vm.gc.experiment.delay {
+            assert_eq!(vm.gc.promoted, 0);
+            vm.scoped_roots(&[reused, appended], |vm| vm.collect(false));
+        }
+        assert_eq!(vm.gc.promoted, 2);
     }
 
     #[test]

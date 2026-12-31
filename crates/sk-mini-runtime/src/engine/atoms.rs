@@ -42,4 +42,9 @@ impl Atoms {
     pub fn byte_len(&self) -> usize {
         self.bytes.len()
     }
+
+    #[cfg(feature = "gc-profile")]
+    pub fn storage_bytes(&self) -> usize {
+        self.bytes.capacity() + self.offsets.capacity() * size_of::<Range<usize>>()
+    }
 }

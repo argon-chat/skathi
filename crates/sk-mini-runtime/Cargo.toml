@@ -12,6 +12,8 @@ name = "mini-probe"
 required-features = ["mini"]
 
 [features]
+# Manual survival measurements and the two-minor promotion experiment.
+gc-profile = ["mini"]
 # Enable the native ABI only for a host built without JavaScriptCore.
 mini = [
     "dep:inventory", "dep:skathi-macros", "dep:sk-windows", "dep:libc", "dep:fastrand", "dep:half", "dep:num-bigint", "dep:num-traits",

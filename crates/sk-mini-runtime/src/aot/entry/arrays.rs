@@ -114,6 +114,7 @@ fn given(value: u64) -> Result<Array, String> {
     }
 }
 
+#[cfg_attr(feature = "gc-profile", track_caller)]
 fn make(c: &mut Calls<'_>, array: Array) -> Result<u64, String> {
     c.vm.alloc_image_cell(NativeCell::Array(array))
 }

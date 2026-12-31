@@ -14,7 +14,7 @@ const target = hostsFor(currentPlatform()).triple;
 const compiler = resolve(process.env.SK_AOT_COMPILER ?? repoSkAot(root));
 const cache = join(root, ".sk-test-artifacts");
 
-export function buildMiniProbe(release: boolean): string {
+export function buildMiniProbe(release: boolean, features: "mini" | "gc-profile" = "mini"): string {
   const cargo = Bun.spawnSync(
     [
       "cargo",
@@ -27,7 +27,7 @@ export function buildMiniProbe(release: boolean): string {
       "-p",
       "sk-mini-runtime",
       "--features",
-      "mini",
+      features,
       "--example",
       "mini-probe",
       "--message-format=json-render-diagnostics",
