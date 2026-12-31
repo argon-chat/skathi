@@ -8,6 +8,8 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
+# The embedder supplies a live context instead of booting JavaScriptCore.
+mini = ["redjs/no-jsc"]
 # Optional Battery Status API; applications choose whether to expose it.
 battery = ["redjs/battery"]
 # Native WebGPU; normal runtimes include it and the host supplies canvas presentation.

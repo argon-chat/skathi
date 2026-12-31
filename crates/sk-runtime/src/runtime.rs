@@ -19,6 +19,7 @@ pub struct JsError {
 }
 
 /// The disk root a content-provider miss resolves against: a name no volume can carry, so a miss is a 404.
+#[cfg(not(feature = "mini"))]
 const NO_DISK_ROOT: &str = r"\\?\skathi-no-disk-root";
 
 pub const SK_USER_AGENT: &str = redjs::webapi::navigator::DEFAULT_USER_AGENT;
@@ -37,6 +38,7 @@ pub fn crypto_registry() -> Registry {
     CRYPTO.get_or_init(Registry::default).clone()
 }
 
+#[cfg(not(feature = "mini"))]
 fn apply_user_agent() {
     redjs::webapi::navigator::set_user_agent(Some(SK_USER_AGENT));
 }
@@ -55,12 +57,14 @@ pub fn delivery_budget_us(frame_ms: Option<f32>) -> u32 {
     }
 }
 
+#[cfg(not(feature = "mini"))]
 fn apply_pump_budget() {
     redjs::web::set_pump_budget_us(SK_PUMP_DELIVERY_BUDGET_US);
 }
 
 /// Gives `--shading`'s `input.time` the zero of `performance.now()`, so a page can hand an effect
 /// `performance.now() / 1000` as a start time.
+#[cfg(not(feature = "mini"))]
 fn share_clock_with_effects() {
     let now = std::time::Instant::now();
     let elapsed = std::time::Duration::from_secs_f64(redjs::web::now_ms().max(0.0) / 1000.0);
@@ -71,6 +75,7 @@ fn share_clock_with_effects() {
 /// option set in the environment (`JSC_jitPolicyScale=1`) wins, so it is filtered out in [`jsc_options`].
 pub const SK_JSC_OPTIONS: &str = "jitPolicyScale=0.5";
 
+#[cfg(not(feature = "mini"))]
 fn jsc_options() -> std::ffi::CString {
     let kept: Vec<&str> = SK_JSC_OPTIONS
         .split(',')
@@ -133,11 +138,13 @@ impl JsRuntime {
 
     /// Boots JSC and installs the web platform layer. Once per PROCESS: a second boot reapplies
     /// [`SK_JSC_OPTIONS`] after the first VM froze them and JSC fast-fails, so it panics instead.
+    #[cfg(not(feature = "mini"))]
     pub fn init() {
         Self::init_with_modules(None);
     }
 
     #[doc(hidden)]
+    #[cfg(not(feature = "mini"))]
     pub fn init_with_modules(loader: Option<std::rc::Rc<dyn redjs::module_loader::ModuleLoader>>) {
         static BOOTED: OnceLock<std::thread::ThreadId> = OnceLock::new();
         let here = std::thread::current().id();
@@ -357,6 +364,7 @@ unsafe extern "C" fn content_read(
 
 /// Process-global uncaught handler, called with the VM lock held, possibly re-entrantly from our
 /// own pump. A pure sink: extract strings, enqueue, return.
+#[cfg(not(feature = "mini"))]
 unsafe extern "C" fn on_uncaught(g: *mut c_void, exc: u64) {
     let _ = std::panic::catch_unwind(|| {
         let err = describe_raw(g, exc);

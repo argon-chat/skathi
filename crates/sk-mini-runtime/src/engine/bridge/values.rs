@@ -83,14 +83,6 @@ unsafe extern "C" fn rjs_proxy_target(g: G, bits: u64) -> u64 {
     enc(proxy_target(vm(g), dec(bits)).unwrap_or(U))
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rjs_wrapper_value(_: G, _: u64, _: *mut u64) -> i32 {
-    2
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rjs_regexp_parts(_: G, _: u64, _: *mut u64, _: *mut u64) -> i32 {
-    2
-}
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rjs_to_boolean(g: G, v: u64) -> i32 {
     vm(g).truth(dec(v)) as i32
 }

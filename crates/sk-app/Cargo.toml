@@ -22,7 +22,7 @@ harness = false
 c_api = []
 battery = ["sk-runtime/battery"]
 # Native-image host for Windows x64, Linux x64 and macOS arm64, built with --no-default-features.
-mini = ["prod", "sk-mini-runtime/mini"]
+mini = ["prod", "sk-mini-runtime/mini", "sk-runtime/mini"]
 # Compatibility with embedders that still select this feature.
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 webgpu = ["sk-runtime/webgpu", "sk-tree/webgpu", "dep:wgpu", "dep:pollster"]

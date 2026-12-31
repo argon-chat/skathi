@@ -306,7 +306,7 @@ pub unsafe extern "C" fn rjs_gc(g: G, mode: i32) {
     // The FFI caller can still hold unregistered handles until the next safepoint.
     m.bridge.weak.requested = true;
     m.gc.request_image_poll();
-    m.bridge.weak.full_requested |= mode != 1;
+    m.bridge.weak.full_requested |= mode != redjs::backend::GcMode::Young as i32;
 }
 
 #[unsafe(no_mangle)]
