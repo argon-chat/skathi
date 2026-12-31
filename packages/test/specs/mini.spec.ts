@@ -132,14 +132,14 @@ describe.skipIf(!miniHost || miniPlatform !== "windows")("sk build --aot", () =>
       for (let i = 0; i < 8; i++) {
         const at = (index: number) => frames[i * cycle.length + index]!;
         expect(at(1).fullCollections).toBeGreaterThan(at(0).fullCollections);
-        expect(at(2).labels[1]).toBe("Stored 9");
+        expect(at(2).labels[1]).toBe("Stored 11");
         expect(at(2).minorCollections).toBe(at(1).minorCollections);
         for (const j of [3, 4]) {
           expect(at(j).minorCollections).toBeGreaterThan(at(j - 1).minorCollections);
           expect(at(j).fullCollections).toBe(at(1).fullCollections);
           expect(at(j).buffers).toBe(256);
         }
-        expect(at(5).labels[1]).toBe("Live 9 / 20928 / 11,12,13,14,15,16,17,118,19,20");
+        expect(at(5).labels[1]).toBe("Live 11 / 20928 / 11,12,13,14,15,16,17,118,19,20,21,22");
         expect(at(6).labels[1]).toBe("Reset");
         expect(at(7).buffers).toBe(0);
         expect(at(8).labels[1]).toBe("Remaining 0");
@@ -236,7 +236,7 @@ describe.skipIf(!miniHost || miniPlatform !== "windows")("sk build --aot", () =>
         }
         step("Drop", drop());
         step("gc:full");
-        step("Audit", "Remaining 0 of 3");
+        step("Audit", "Remaining 0 of 6");
       }
       for (const env of [verifyGC, guardGC]) {
         const frames = await inspect(out, actions, env);
