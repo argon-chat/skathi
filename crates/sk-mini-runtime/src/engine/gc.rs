@@ -37,7 +37,7 @@ pub(super) struct Collector {
     pub in_gc: bool,
     pub pumping: bool,
     pub(super) finalizing: bool,
-    retired: Vec<usize>,
+    pub(super) retired: Vec<usize>,
     cleanup: Option<bridge::Cleanup>,
     deferred: Vec<NativeCell>,
     pub cleanup_slices: usize,
@@ -687,7 +687,6 @@ impl Vm {
         );
         self.gc.weak_time += weak_start.elapsed();
         let sweep_start = Instant::now();
-        let finalizers = self.red_sweep(&marked, full);
         // Both keys and values are borrowed until the next collection.
         self.native_cells.host_strings.clear();
         #[cfg(feature = "gc-profile")]
@@ -717,6 +716,7 @@ impl Vm {
                 }
             }
         }
+        let finalizers = self.red_sweep(&marked, full);
         // Cap the temporary storage retained by a single sweep.
         const MAX_DEFERRED: usize = 16384;
         if sliced {

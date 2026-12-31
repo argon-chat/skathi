@@ -60,18 +60,39 @@ impl Drop for Instance {
 #[derive(Default)]
 pub(in crate::engine) struct Classes {
     objects: HashMap<V, Instance>,
+    #[cfg(all(test, feature = "gc-profile"))]
+    pub(super) force_sparse: Option<bool>,
 }
 
 impl Classes {
     pub(in crate::engine) fn len(&self) -> usize {
         self.objects.len()
     }
-    pub(super) fn sweep(&mut self, marked: &[bool], pending: &mut Finalizers) {
-        pending.classes.extend(
-            self.objects
-                .extract_if(|&v, _| !live(v, marked))
-                .map(|(_, instance)| instance),
-        );
+    pub(super) fn sweep(
+        &mut self,
+        marked: &[bool],
+        retired: Option<&[usize]>,
+        pending: &mut Finalizers,
+    ) {
+        // Probing random keys is more expensive per slot than a linear scan.
+        if let Some(slots) = retired.filter(|slots| {
+            let sparse = slots.len() <= self.objects.len() / 32;
+            #[cfg(all(test, feature = "gc-profile"))]
+            let sparse = self.force_sparse.unwrap_or(sparse);
+            sparse
+        }) {
+            pending.classes.extend(
+                slots
+                    .iter()
+                    .filter_map(|&i| self.objects.remove(&(BASE + i as V))),
+            );
+        } else {
+            pending.classes.extend(
+                self.objects
+                    .extract_if(|&v, _| !live(v, marked))
+                    .map(|(_, instance)| instance),
+            );
+        }
         pending
             .classes
             .sort_unstable_by_key(|instance| instance.handle);
