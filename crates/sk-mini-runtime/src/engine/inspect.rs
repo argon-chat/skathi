@@ -76,6 +76,8 @@ impl Vm {
         let debt = self.gc.allocated.saturating_sub(self.gc.threshold);
         stats["debtBytes"] = debt.into();
         stats["peakDebtBytes"] = self.gc.peak_debt.max(debt).into();
+        #[cfg(feature = "gc-profile")]
+        self.survival_stats(&mut stats);
         for (key, elapsed) in [
             ("rootMicros", self.gc.root_time),
             ("markMicros", self.gc.mark_time),

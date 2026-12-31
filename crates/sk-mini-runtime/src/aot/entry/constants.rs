@@ -131,6 +131,18 @@ pub(super) struct Constants {
 }
 
 impl Constants {
+    #[cfg(feature = "gc-profile")]
+    pub(super) fn static_leaf_bytes(&self, vm: &Vm) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        self._roots
+            .iter()
+            .chain(self.strings.values())
+            .chain(self.keys.values())
+            .filter(|value| seen.insert(value.bits))
+            .map(|value| vm.static_leaf_bytes(value.bits))
+            .sum()
+    }
+
     pub(super) fn new(vm: &mut Vm, layout: &mut Layout, image: &Image<'_>) -> Result<Self, String> {
         let mut roots = vec![];
         let mut string = |text: &str| -> Result<u64, String> {
