@@ -98,6 +98,11 @@ struct Structures([[u64; 16]; STRUCTURE_COUNT]);
 const _: () =
     assert!(std::mem::align_of::<Structures>() >= STRUCTURE_COUNT * STRUCTURE_SIZE as usize);
 
+// Native stubs toggle address bit 16 to probe the other half of a 128 KiB table.
+#[repr(C, align(131072))]
+struct PropertyCaches([[u64; 4096 * 4]; 2]);
+const _: () = assert!(align_of::<PropertyCaches>() == 4096 * 32);
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Kind {
     Plain,
@@ -139,7 +144,7 @@ pub(super) struct Layout {
     pub(super) pinned_prototypes: HashMap<u32, super::Value>,
     heir_templates: Box<[[u64; 16]; 16]>,
     private_places: Box<[u64; 64 * 4]>,
-    property_caches: [Vec<u64>; 2],
+    property_caches: Box<PropertyCaches>,
     cache_epoch: u64,
     guarded: HashMap<u32, u32>,
     prototype_structures: Vec<PrototypeStructure>,
@@ -249,6 +254,8 @@ impl Layout {
         // An over-aligned stack temporary can skip Windows' guard page.
         // SAFETY: Structures is a plain array of integers, valid when zeroed.
         let mut structures = unsafe { Box::<Structures>::new_zeroed().assume_init() };
+        // SAFETY: PropertyCaches contains only integer arrays with zero as the empty entry.
+        let property_caches = unsafe { Box::<PropertyCaches>::new_zeroed().assume_init() };
         // Inheritance stubs follow ClassInfo::parent even on non-builtin objects.
         let class_info = Box::new([[0u64; 3]; CLASS_SLOTS]);
         for structure in &mut structures.0[..FIRST_OBJECT as usize] {
@@ -346,7 +353,7 @@ impl Layout {
             pinned_prototypes: HashMap::new(),
             heir_templates: Box::new([[0; 16]; 16]),
             private_places: Box::new([0; 64 * 4]),
-            property_caches: std::array::from_fn(|_| vec![0; 4096 * 4]),
+            property_caches,
             cache_epoch: 0,
             guarded: HashMap::new(),
             prototype_structures: Vec::new(),
@@ -842,12 +849,7 @@ impl Layout {
     }
 
     pub(super) fn property_cache_bytes(&self) -> usize {
-        self.first_index - self.cache_start
-            + self
-                .property_caches
-                .iter()
-                .map(|cache| cache.capacity() * size_of::<u64>())
-                .sum::<usize>()
+        self.first_index - self.cache_start + size_of::<PropertyCaches>()
     }
 
     pub(super) fn sync_cell_caches(&mut self, collections: u64) {
@@ -867,7 +869,7 @@ impl Layout {
         const FREE_BUILDER: usize = 0x33c0 / 8;
 
         // Stubs cache untraced keys, holders and interior addresses of property slots.
-        for cache in &mut self.property_caches {
+        for cache in &mut self.property_caches.0 {
             cache.fill(0);
         }
         self.literal_prototypes.fill([0; 2]);
@@ -959,7 +961,7 @@ impl Layout {
             w[base + offset / 8 + 1] = self.plane.as_ptr() as u64;
         }
         // The native read stubs populate these caches even on a successful inline load.
-        for (i, cache) in self.property_caches.iter_mut().enumerate() {
+        for (i, cache) in self.property_caches.0.iter_mut().enumerate() {
             w[base + 0x250 / 8 + i] = cache.as_mut_ptr() as u64;
         }
         w[base + 0x1d38 / 8] = self.classes.as_ptr() as u64;
@@ -1046,6 +1048,29 @@ mod tests {
     }
 
     #[test]
+    fn property_cache_alternate_probes_stay_in_their_table() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        layout.prepare(&image, std::ptr::null_mut(), std::ptr::null(), &[]);
+        for (i, cache) in layout.property_caches.0.iter().enumerate() {
+            let base = layout.words[layout.base + 0x250 / 8 + i] as usize;
+            assert_eq!(base, cache.as_ptr().addr());
+            for slot in 0..4096 {
+                let alternate = (base + slot * 32) ^ 0x10000;
+                assert_eq!(
+                    alternate,
+                    base + (slot ^ 2048) * 32,
+                    "cache {i}, slot {slot}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn image_roots_survive_cache_invalidation_without_holding_released_cells() {
         let image = Image {
             bytes: &image_bytes(),
@@ -1063,9 +1088,9 @@ mod tests {
         layout.words[base + 0x2640 / 8] = 96;
         layout.words[base + RELEASED_FRAMES.start] = 112;
         layout.words[base + 0x32c8 / 8] = 128;
-        layout.property_caches[1][2] = 144;
+        layout.property_caches.0[1][2] = 144;
         let capacity = layout.property_cache_bytes();
-        assert!(capacity >= 2 * 4096 * 4 * size_of::<u64>());
+        assert_eq!(capacity, 2 * 4096 * 32);
         let mut roots = vec![];
         layout.visit_roots(|v| roots.push(v));
         for v in [16, 32, 48, 64, 80, 96] {
@@ -1077,12 +1102,12 @@ mod tests {
         assert_eq!(layout.take_cleanup(42), Some(48));
         assert_eq!(layout.words[base + RELEASED_FRAMES.start], 0);
         assert_eq!(layout.words[base + 0x32c8 / 8], 0);
-        assert_eq!(layout.property_caches[1][2], 0);
-        layout.property_caches[0][3] = 160;
+        assert_eq!(layout.property_caches.0[1][2], 0);
+        layout.property_caches.0[0][3] = 160;
         layout.sync_cell_caches(0);
-        assert_eq!(layout.property_caches[0][3], 160);
+        assert_eq!(layout.property_caches.0[0][3], 160);
         layout.sync_cell_caches(1);
-        assert_eq!(layout.property_caches[0][3], 0);
+        assert_eq!(layout.property_caches.0[0][3], 0);
         assert_eq!(layout.property_cache_bytes(), capacity);
     }
 
