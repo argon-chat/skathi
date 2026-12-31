@@ -205,6 +205,13 @@ impl Collector {
 }
 
 impl Vm {
+    pub(crate) fn bind_wrapper(&mut self, host: V, wrapper: u64) {
+        self.native_cells.wrappers.insert(host, wrapper);
+        if let Some(i) = idx(host) {
+            self.gc.remember(i);
+        }
+    }
+
     // A single replacement cannot move another edge behind the scan cursor.
     pub(crate) fn remember_element(&mut self, address: u64, value: u64) {
         let Some(i) = self.native_cells.handle(address).and_then(idx) else {
@@ -448,6 +455,12 @@ impl Vm {
             return;
         }
         let v = BASE + i as V;
+        // The native handle and its image wrapper share one observable identity.
+        if !matches!(self.heap[i], Some(Cell::Aot(_)))
+            && let Some(&bits) = self.native_cells.wrappers.get(&v)
+        {
+            todo.extend(self.native_cells.handle(bits));
+        }
         self.bridge.buffers.trace(v, todo);
         // Tracing an untouched host function must not materialize its property maps.
         if let Some(Cell::Host(_, _, props)) = &self.heap[i]

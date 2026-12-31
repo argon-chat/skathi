@@ -4,28 +4,78 @@ use std::collections::{hash_map, VecDeque};
 use std::ptr::null_mut;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, LazyLock, Mutex, Weak,
+    Arc, Mutex, Weak,
 };
 use std::time::Duration;
 
-type Pins = HashMap<V, usize>;
-// A worker may release a pin without ever touching the VM or its context slot.
-static PINS: LazyLock<Mutex<HashMap<usize, Pins>>> = LazyLock::new(Default::default);
+// The owner pins a live cell before handing work off. Completion or cancellation
+// releases that pin once, on any thread. Shutdown drops the whole count table.
+type Pins = HashMap<u64, usize>;
+static PINS: Mutex<Vec<ContextSlot>> = Mutex::new(Vec::new());
+
+struct ContextSlot {
+    key: usize,
+    pins: Option<Pins>,
+}
+
+// The handle space is reusable. The opaque context key includes a generation
+// so that late releases cannot reach the next occupant of the same slot.
+fn attach_pins() -> Result<G, String> {
+    let mut slots = PINS.lock().unwrap();
+    let index = slots
+        .iter()
+        .position(|s| s.pins.is_none())
+        .unwrap_or(slots.len());
+    if index == CONTEXT_SLOTS {
+        return Err(
+            "Too many active Mini contexts. Close an unused VM before creating another.".into(),
+        );
+    }
+    if index == slots.len() {
+        slots.push(ContextSlot {
+            key: index,
+            pins: None,
+        });
+    }
+    let slot = &mut slots[index];
+    slot.key = slot
+        .key
+        .checked_add(CONTEXT_SLOTS)
+        .ok_or("Mini context IDs exhausted")?;
+    slot.pins = Some(Pins::new());
+    Ok(std::ptr::without_provenance_mut(slot.key))
+}
+
+fn pins_for(slots: &mut [ContextSlot], g: G) -> Option<&mut Pins> {
+    let slot = slots.get_mut(g as usize % CONTEXT_SLOTS)?;
+    if slot.key != g as usize {
+        return None;
+    }
+    slot.pins.as_mut()
+}
+
+pub(super) fn detach_pins(g: G) {
+    let mut slots = PINS.lock().unwrap();
+    let slot = &mut slots[g as usize % CONTEXT_SLOTS];
+    assert_eq!(slot.key, g as usize);
+    slot.pins = None;
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSValueProtect(g: G, value: JSValueRef) {
     let v = dec(value as u64);
-    if idx(v).is_some()
-        && let Some(pins) = PINS.lock().unwrap().get_mut(&(g as usize))
+    if current(g)
+        && unsafe { vm(g) }.cell(v).is_some()
+        && let Some(pins) = pins_for(&mut PINS.lock().unwrap(), g)
     {
-        *pins.entry(v).or_default() += 1;
+        *pins.entry(value as u64).or_default() += 1;
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSValueUnprotect(g: G, value: JSValueRef) {
-    let v = dec(value as u64);
-    if let Some(pins) = PINS.lock().unwrap().get_mut(&(g as usize))
+    let v = value as u64;
+    if let Some(pins) = pins_for(&mut PINS.lock().unwrap(), g)
         && let Some(n) = pins.get_mut(&v)
     {
         *n -= 1;
@@ -71,7 +121,6 @@ impl WeakCallbacks {
 
 #[derive(Default)]
 pub(super) struct WeakState {
-    key: usize,
     maps: HashMap<usize, Box<WeakMap>>,
     weak: Vec<Weak<AtomicU64>>,
     finalizers: Vec<(V, usize, Finalizer)>,
@@ -83,11 +132,10 @@ pub(super) struct WeakState {
 }
 
 impl WeakState {
-    pub(super) fn attach(&mut self, g: G) {
-        self.key = g as usize;
-        PINS.lock().unwrap().insert(self.key, Pins::new());
+    pub(super) fn attach(&mut self) -> Result<G, String> {
         self.observing = true;
         self.stats.ram_size = physical_memory();
+        attach_pins()
     }
 
     fn expire(&mut self, alive: impl Fn(V) -> bool, pending: &mut WeakCallbacks) {
@@ -123,7 +171,6 @@ impl WeakState {
     }
 
     pub(super) fn clear(&mut self, pending: &mut WeakCallbacks) {
-        PINS.lock().unwrap().remove(&self.key);
         self.expire(|_| false, pending);
         pending.destroyed = std::mem::take(&mut self.maps).into_iter();
     }
@@ -160,24 +207,19 @@ impl Vm {
         }
     }
     pub(in crate::engine) fn trace_pins(&mut self, todo: &mut Vec<V>) {
-        let w = &mut self.bridge.weak;
-        if let Some(pins) = PINS.lock().unwrap().get(&w.key) {
-            todo.extend(pins.keys().copied().filter(|v| live_cell(*v, &self.heap)));
+        if let Some(pins) = pins_for(&mut PINS.lock().unwrap(), self.bridge.context) {
+            todo.extend(pins.keys().copied().map(dec));
         }
     }
 }
 
-fn live_cell(v: V, heap: &[Option<Cell>]) -> bool {
-    idx(v).is_some_and(|i| heap.get(i).is_some_and(Option::is_some))
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rjs_on_collect(g: G, object: u64, index: usize, done: Finalizer) {
-    unsafe { vm(g) }
-        .bridge
-        .weak
-        .finalizers
-        .push((dec(object), index, done));
+    let m = unsafe { vm(g) };
+    let target = dec(object);
+    // A reentrant registration on a detached object must not follow its slot.
+    let target = if m.cell(target).is_some() { target } else { U };
+    m.bridge.weak.finalizers.push((target, index, done));
 }
 
 #[unsafe(no_mangle)]
@@ -187,12 +229,12 @@ pub unsafe extern "C" fn JSContextGetGroup(g: G) -> G {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSWeakCreate(group: G, object: JSObjectRef) -> G {
-    let handle = Arc::new(AtomicU64::new(object as u64));
-    unsafe { vm(group) }
-        .bridge
-        .weak
-        .weak
-        .push(Arc::downgrade(&handle));
+    let m = unsafe { vm(group) };
+    let handle = Arc::new(AtomicU64::new(0));
+    if m.cell(dec(object as u64)).is_some() {
+        handle.store(object as u64, Ordering::Relaxed);
+        m.bridge.weak.weak.push(Arc::downgrade(&handle));
+    }
     Arc::into_raw(handle) as G
 }
 
@@ -230,8 +272,15 @@ pub unsafe extern "C" fn rjs_global_weak_object_map(g: G, data: G, destroyed: De
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSWeakObjectMapSet(g: G, map: G, key: G, object: JSObjectRef) {
-    if let Some(map) = unsafe { vm(g) }.bridge.weak.maps.get_mut(&(map as usize)) {
-        map.values.insert(key as usize, dec(object as u64));
+    let m = unsafe { vm(g) };
+    let v = dec(object as u64);
+    let live = m.cell(v).is_some();
+    if let Some(map) = m.bridge.weak.maps.get_mut(&(map as usize)) {
+        if live {
+            map.values.insert(key as usize, v);
+        } else {
+            map.values.remove(&(key as usize));
+        }
     }
 }
 
@@ -297,10 +346,7 @@ fn usage(m: &Vm) -> ffi::RjsHeapUsage {
         extra_memory: extra,
         array_buffers: buffers,
         object_count: count,
-        protected_object_count: PINS
-            .lock()
-            .unwrap()
-            .get(&w.key)
+        protected_object_count: pins_for(&mut PINS.lock().unwrap(), m.bridge.context)
             .map_or(0, |p| p.len() as u64),
     }
 }

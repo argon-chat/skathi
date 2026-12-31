@@ -39,6 +39,12 @@ pub(super) struct Instance {
     handle: u64,
 }
 
+impl Instance {
+    pub(super) fn index(&self) -> usize {
+        idx(dec(self.handle)).unwrap()
+    }
+}
+
 impl Drop for Instance {
     fn drop(&mut self) {
         for class in self.class.chain() {

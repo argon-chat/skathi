@@ -42,8 +42,8 @@ macro_rules! exports {
 }
 
 exports! {
-    rjs_lock(_:G) {assert!(ACTIVE.get(), "The AOT VM must be called on its owner thread");}
-    rjs_unlock(_:G) {assert!(ACTIVE.get(), "The AOT VM must be called on its owner thread");}
+    rjs_lock(g:G) {assert!(current(g), "The AOT VM must be called on its owner thread");}
+    rjs_unlock(g:G) {assert!(current(g), "The AOT VM must be called on its owner thread");}
     rjs_stack_soft_limit(_:G) -> usize { crate::engine::stack_limits().0 }
     rjs_profile_function_info(g:G, f:u64, out:*mut FunctionInfo) -> i32 {
         if out.is_null() {return 0}

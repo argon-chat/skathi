@@ -300,7 +300,7 @@ pub(super) fn wrap(bindings: &Bindings, vm: &mut Vm, handle: V) -> Result<Option
     vm.native_cells
         .prototypes
         .insert(address, bindings.intrinsics[&proto].bits);
-    vm.native_cells.wrappers.insert(handle, address);
+    vm.bind_wrapper(handle, address);
     Ok(Some(address))
 }
 
