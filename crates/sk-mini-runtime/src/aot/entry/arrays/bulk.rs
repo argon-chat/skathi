@@ -54,7 +54,7 @@ impl Sequence {
 
     fn get(self, c: &Calls<'_>, index: usize) -> Option<u64> {
         match self.storage {
-            Storage::Array(_) => read(c, self.address).ok()?.elements().nth(index),
+            Storage::Array(_) => read(c, self.address).ok()?.element(index),
             Storage::View { handle, .. } => c.vm.aot_typed_get(handle, index),
         }
     }

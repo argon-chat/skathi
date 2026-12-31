@@ -5,6 +5,8 @@ use std::panic::Location;
 
 #[derive(Default)]
 pub(super) struct Experiment {
+    pub(super) range_scans: usize,
+    pub(super) range_edges: usize,
     pub(super) delay: bool,
     pub(super) survivors: Vec<usize>,
     carried: Vec<usize>,
@@ -196,6 +198,8 @@ impl Vm {
 
     pub(in crate::engine) fn survival_stats(&self, stats: &mut Json) {
         stats["tenure"] = (1 + usize::from(self.gc.experiment.delay)).into();
+        stats["arrayRangeScans"] = self.gc.experiment.range_scans.into();
+        stats["arrayRangeEdges"] = self.gc.experiment.range_edges.into();
         let Some(p) = &self.gc.experiment.profile else {
             return;
         };

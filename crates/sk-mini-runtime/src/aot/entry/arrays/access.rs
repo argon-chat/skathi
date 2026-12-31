@@ -52,7 +52,7 @@ pub(in crate::aot::entry) fn element(
     }
     match c.vm.native_cell(base) {
         Some(NativeCell::Array(a)) => {
-            let value = a.elements().nth(index).unwrap_or(0);
+            let value = a.element(index).unwrap_or(0);
             if value != 0 {
                 return Ok(value);
             }

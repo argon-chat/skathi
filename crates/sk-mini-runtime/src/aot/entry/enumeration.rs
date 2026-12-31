@@ -95,7 +95,7 @@ impl Property {
                 if let Some(key) = a.accessor(index) {
                     return objects::get(c, base, key);
                 }
-                return Ok(a.elements().nth(index).filter(|&v| v != 0));
+                return Ok(a.element(index).filter(|&v| v != 0));
             }
             if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base) {
                 let key = c.layout.intern(&c.image, &self.name)?;
