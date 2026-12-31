@@ -127,7 +127,6 @@ pub(super) struct Constants {
     templates: HashMap<(u32, u32), Value>,
     _roots: Vec<Value>,
     pub(super) characters: Box<[u64; 256]>,
-    pub(super) wide_characters: HashMap<u16, Value>,
     _key_cache: Vec<u32>,
 }
 
@@ -209,7 +208,6 @@ impl Constants {
             templates: HashMap::new(),
             _roots: roots,
             characters,
-            wide_characters: HashMap::new(),
             _key_cache: key_cache,
         })
     }

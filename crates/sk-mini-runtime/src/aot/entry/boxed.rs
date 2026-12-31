@@ -5,6 +5,7 @@ use super::{
 use crate::aot::abi::{class, js, op, ty};
 use crate::aot::{cell::Words, string::FlatString};
 use redjs::webapi::util::{dec_f64, enc_i32, FALSE, NULL, TRUE};
+use std::collections::BTreeSet;
 
 pub(super) fn primitive(c: &Calls<'_>, value: u64) -> u64 {
     match c.vm.native_cell(value) {
@@ -24,19 +25,11 @@ pub(super) fn tag(c: &Calls<'_>, value: u64) -> &'static str {
 }
 
 pub(super) fn object(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
+    let mut wide = BTreeSet::new();
     let (class, kind, prototype) = match c.vm.native_cell(value) {
         Some(NativeCell::String(s)) => {
-            if !s.characters().1 {
-                let units = (0..s.len() as usize)
-                    .filter_map(|i| s.unit(i))
-                    .filter(|&u| u > 255 && !c.constants.wide_characters.contains_key(&u))
-                    .collect::<std::collections::HashSet<_>>();
-                for unit in units {
-                    let s = FlatString::from_utf16(Header::string(), std::iter::once(unit));
-                    c.constants
-                        .wide_characters
-                        .insert(unit, c.vm.alloc_native(NativeCell::String(s))?);
-                }
+            if let Some(units) = s.wide() {
+                wide.extend(units.iter().copied().filter(|&u| u > 255));
             }
             (class::STRING, ty::STRING_OBJECT, js::STRING_PROTOTYPE)
         }
@@ -52,9 +45,14 @@ pub(super) fn object(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
         _ => return Err("Cannot convert null or undefined to an object.".into()),
     };
     let header = c.layout.object(Some(class), vec![], &[])?[0];
-    let mut words = Words::new(3);
+    let mut words = Words::new(3 + 2 * wide.len());
     words[0] = Header::with_kind(header, kind);
     words[2] = value;
+    // The GC traces the suffix as boxed values. Keep one sorted pair per distinct wide unit.
+    for (pair, unit) in words[3..].chunks_exact_mut(2).zip(wide) {
+        pair[0] = enc_i32(i32::from(unit));
+        pair[1] = c.vm.alloc_image_cell(NativeCell::string16(&[unit]))?;
+    }
     let bits = c.vm.alloc_native(NativeCell::Boxed(words))?.bits;
     c.vm.native_cells
         .prototypes
@@ -62,26 +60,30 @@ pub(super) fn object(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
     Ok(bits)
 }
 
-pub(super) fn string<'a>(c: &'a Calls<'_>, base: u64) -> Option<&'a FlatString> {
-    let NativeCell::Boxed(o) = c.vm.native_cell(base)? else {
-        return None;
-    };
+pub(super) fn string<'a>(c: &'a Calls<'_>, o: &Words) -> Option<&'a FlatString> {
     let NativeCell::String(s) = c.vm.native_cell(o[2])? else {
         return None;
     };
     Some(s)
 }
 
-pub(super) fn character(c: &Calls<'_>, unit: u16) -> u64 {
+pub(super) fn character(c: &Calls<'_>, o: &Words, unit: u16) -> u64 {
     if unit <= 255 {
         c.constants.characters[unit as usize]
     } else {
-        c.constants.wide_characters[&unit].bits
+        let pairs = o[3..].as_chunks::<2>().0;
+        let i = pairs
+            .binary_search_by_key(&enc_i32(i32::from(unit)), |pair| pair[0])
+            .expect("Missing boxed string character");
+        pairs[i][1]
     }
 }
 
 pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Option<(u64, u8)> {
-    let s = string(c, base)?;
+    let NativeCell::Boxed(o) = c.vm.native_cell(base)? else {
+        return None;
+    };
+    let s = string(c, o)?;
     let name = c.layout.name(&c.image, key)?;
     if name == "length" {
         return Some((enc_i32(s.len() as i32), 0));
@@ -90,7 +92,7 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Option<(u64, u8)> {
     if name != i.to_string() {
         return None;
     }
-    Some((character(c, s.unit(i)?), 2))
+    Some((character(c, o, s.unit(i)?), 2))
 }
 
 struct Boolean;
@@ -203,6 +205,33 @@ pub(super) fn install(slots: &mut [*const (); ENTRY_COUNT]) {
 mod tests {
     use super::*;
     use crate::aot::{entry::tests::fixture, Value};
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn wide_characters_follow_the_boxed_string_lifetime() {
+        fixture(
+            r#"(s) {
+                if (typeof s === "string") return new String(s);
+                if (Object.values(s).join("") !== s.valueOf()) throw "Lost UTF-16 units";
+                return s[0];
+            }"#,
+            |m, f| {
+                let text = m.string("Ж🤔Жa").unwrap();
+                // SAFETY: the entry boxes a string owned by this instance.
+                let boxed = unsafe { m.call(f, &[text]) }.unwrap();
+                m.collect(false);
+                m.collect(true);
+                // SAFETY: the same instance owns both the function and the wrapper.
+                let first = unsafe { m.call(f, &[boxed]) }.unwrap();
+                m.collect(true);
+                assert_eq!(m.text(&first).unwrap(), "Ж");
+                let bits = first.bits;
+                drop(first);
+                m.collect(true);
+                assert!(m.vm.native_cell(bits).is_none());
+            },
+        );
+    }
 
     #[test]
     #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]

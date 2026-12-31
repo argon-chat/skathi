@@ -148,13 +148,13 @@ pub(super) fn properties(
     };
     let mut keys = match c.vm.native_cell(base) {
         _ if base == c.globals.object.bits => c.globals.keys.clone(),
-        Some(NativeCell::Boxed(_)) => {
-            if let Some(s) = super::boxed::string(c, base) {
+        Some(NativeCell::Boxed(words)) => {
+            if let Some(s) = super::boxed::string(c, words) {
                 for i in 0..s.len() as usize {
                     result.push(Property {
                         name: i.to_string(),
                         key: None,
-                        value: super::boxed::character(c, s.unit(i).unwrap()),
+                        value: super::boxed::character(c, words, s.unit(i).unwrap()),
                     });
                 }
                 if all {
