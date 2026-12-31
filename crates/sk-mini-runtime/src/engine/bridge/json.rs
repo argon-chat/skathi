@@ -102,6 +102,88 @@ unsafe extern "C" fn rjs_json_node(
     glue::OK
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rjs_json_items(
+    g: G,
+    array: u64,
+    start: u32,
+    len: u32,
+    to_json: G,
+    out: *mut RjsJsonNode,
+    cap: u32,
+    count: *mut u32,
+) -> i32 {
+    if g.is_null() || out.is_null() || count.is_null() || cap == 0 {
+        return glue::BAD_ARG;
+    }
+    *count = 0;
+    let m = vm(g);
+    if m.cell(dec(array)).is_none() || m.isstr(dec(array)) {
+        return glue::BAD_ARG;
+    }
+    if start >= len {
+        return glue::OK;
+    }
+    // A getter or toJSON can change the next element before the caller visits it.
+    let mut value = 0;
+    let status = glue::rjs_get_index(g, array, start, &mut value);
+    if status != glue::OK {
+        *out = RjsJsonNode {
+            value,
+            ..Default::default()
+        };
+        return status;
+    }
+    let status = rjs_json_node(g, value, to_json, 0, std::ptr::null_mut(), start, out);
+    if status == glue::OK {
+        *count = 1;
+    }
+    status
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rjs_json_fields(
+    g: G,
+    obj: u64,
+    atoms: *const G,
+    n: usize,
+    out: *mut u64,
+    nodes: *mut RjsJsonNode,
+) -> i32 {
+    if g.is_null() || (n != 0 && (atoms.is_null() || out.is_null() || nodes.is_null())) {
+        return glue::BAD_ARG;
+    }
+    let m = vm(g);
+    let obj = dec(obj);
+    // The embedder falls back to its ordinary property walk for dynamic descriptors.
+    let Some(Cell::Obj(record)) = m.cell(obj) else {
+        return glue::BAD_ARG;
+    };
+    if m.bridge.classes.contains(obj) || !record.getters.is_empty() || !record.setters.is_empty() {
+        return glue::BAD_ARG;
+    }
+    for (i, &atom) in slice(atoms, n).iter().enumerate() {
+        let key = props::key(atom);
+        *out.add(i) = record
+            .fields
+            .get(key)
+            .filter(|_| record.attrs.get(key).copied().unwrap_or(0) & 2 == 0)
+            .map_or(0, |&value| enc(value));
+    }
+    for i in 0..n {
+        let handle = *out.add(i);
+        *nodes.add(i) = if handle != 0 && m.isstr(dec(handle)) {
+            classify(m, dec(handle))
+        } else {
+            RjsJsonNode {
+                kind: kind::UNREAD,
+                ..Default::default()
+            }
+        };
+    }
+    glue::OK
+}
+
 // The flat redjs build stream uses little-endian lengths. FIELD alone borrows
 // a static Rust string instead of storing its UTF-8 bytes in the stream.
 struct Builder<'a> {
@@ -254,6 +336,65 @@ mod tests {
         code.push(tag);
         code.extend_from_slice(&(value.len() as u32).to_le_bytes());
         code.extend_from_slice(value.as_bytes());
+    }
+
+    #[test]
+    fn batch_reads_skip_hidden_fields_and_do_not_read_past_a_json_hook() {
+        let mut m = machine();
+        let g = m.red_ctx();
+        let record = m.object(None);
+        m.define_data(record, "x", num(42.), 0);
+        m.define_data(record, "y", T, 2);
+        let label = m.string("label".into());
+        m.define_data(record, "s", label, 0);
+        let mut nodes = [RjsJsonNode::default(); 4];
+        let mut values = [1; 4];
+        // SAFETY: all slots and their atoms are live for the read.
+        unsafe {
+            let keys = [b'x', b'y', b'z', b's'].map(|byte| glue::rjs_atom8(g, &byte, 1));
+            let read = glue::rjs_json_fields(
+                g,
+                enc(record),
+                keys.as_ptr(),
+                keys.len(),
+                values.as_mut_ptr(),
+                nodes.as_mut_ptr(),
+            );
+            for atom in keys {
+                glue::rjs_atom_free(g, atom);
+            }
+            assert_eq!(read, glue::OK);
+            assert_eq!(values, [enc(num(42.)), 0, 0, enc(label)]);
+            assert_eq!(nodes[3].kind, kind::STRING16);
+            assert_eq!(nodes[0].kind, kind::UNREAD);
+        }
+        let string = m.native("String");
+        m.define_data(record, "toJSON", string, 0);
+        let list = m.array(vec![record, T]);
+        let item = |at| {
+            let mut count = 0;
+            let mut nodes = [RjsJsonNode::default(); 2];
+            // SAFETY: the owner keeps the array live and provides space for the whole batch.
+            let status = unsafe {
+                glue::rjs_json_items(
+                    g,
+                    enc(list),
+                    at,
+                    2,
+                    null_mut(),
+                    nodes.as_mut_ptr(),
+                    2,
+                    &mut count,
+                )
+            };
+            assert_eq!(status, glue::OK);
+            assert_eq!(count, 1);
+            nodes[0]
+        };
+        let first = item(0);
+        assert_eq!(m.text(dec(first.value)), "0");
+        m.set(list, "1", F);
+        assert_eq!(item(1).kind, kind::FALSE);
     }
 
     #[test]

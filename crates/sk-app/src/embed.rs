@@ -198,13 +198,13 @@ fn host_types(modules: &[Module], elements: &[Element]) -> Result<String, String
 /// A host function: called with the [`Call`] on the Skathi thread.
 pub type Handler = Arc<dyn Fn(Call) + Send + Sync + 'static>;
 
-#[cfg(feature = "c_api")]
+#[cfg(all(feature = "c_api", not(feature = "mini")))]
 type PageLoader = std::rc::Rc<dyn sk_runtime::redjs::module_loader::ModuleLoader>;
 
-#[cfg(feature = "c_api")]
+#[cfg(all(feature = "c_api", not(feature = "mini")))]
 type Loader = fn() -> PageLoader;
 
-#[cfg(feature = "c_api")]
+#[cfg(all(feature = "c_api", not(feature = "mini")))]
 pub(crate) fn page_loader() -> Option<PageLoader> {
     CONFIG.get()?.page_loader.map(|create| create())
 }
@@ -219,7 +219,7 @@ struct Config {
     visible: bool,
     desktop_launch: bool,
     setup: SetupHook,
-    #[cfg(feature = "c_api")]
+    #[cfg(all(feature = "c_api", not(feature = "mini")))]
     page_loader: Option<Loader>,
     functions: HashMap<String, Handler>,
     modules: Vec<Module>,
@@ -567,7 +567,7 @@ pub struct Builder {
     desktop_launch: bool,
     instance_id: Option<String>,
     setup: Option<Setup>,
-    #[cfg(feature = "c_api")]
+    #[cfg(all(feature = "c_api", not(feature = "mini")))]
     page_loader: Option<Loader>,
     payload: Option<PayloadSource>,
     args: Vec<String>,
@@ -667,7 +667,7 @@ impl Builder {
             desktop_launch: false,
             instance_id: None,
             setup: None,
-            #[cfg(feature = "c_api")]
+            #[cfg(all(feature = "c_api", not(feature = "mini")))]
             page_loader: None,
             payload: None,
             args: Vec::new(),
@@ -759,10 +759,10 @@ impl Builder {
         self
     }
 
-    #[cfg(feature = "c_api")]
+    #[cfg(all(feature = "c_api", not(feature = "mini")))]
     #[doc(hidden)]
     pub fn page_loader(mut self, create: Loader) -> Result<Self, &'static str> {
-        if cfg!(feature = "mini") || !sk_runtime::redjs::module_loader::source_available() {
+        if !sk_runtime::redjs::backend::SOURCE {
             return Err("Use a source-capable Skathi engine to load managed ES modules");
         }
         self.page_loader = Some(create);
@@ -1421,7 +1421,7 @@ impl Builder {
             visible: self.visible,
             desktop_launch: self.desktop_launch,
             setup: SetupHook(Mutex::new(self.setup)),
-            #[cfg(feature = "c_api")]
+            #[cfg(all(feature = "c_api", not(feature = "mini")))]
             page_loader: self.page_loader,
             functions: self.functions,
             modules: self.modules,

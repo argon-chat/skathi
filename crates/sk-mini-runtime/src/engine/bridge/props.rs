@@ -498,7 +498,9 @@ unsafe extern "C" fn rjs_has(g: G, obj: u64, a: G) -> i32 {
             .props(dec(obj))
             .is_some_and(|o| o.private.contains_key(&id)) as i32;
     }
-    vm(g).has_key(dec(obj), key(a), false) as i32
+    let m = vm(g);
+    let found = m.has_key(dec(obj), key(a), false);
+    property_status(m, i32::from(found))
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rjs_private_slot(g: G, obj: u64, a: G) -> u64 {
@@ -538,7 +540,12 @@ unsafe extern "C" fn rjs_get_own_data(g: G, obj: u64, a: G, out: *mut u64) -> i3
     }
 }
 unsafe fn own(m: &mut Vm, v: V, k: &str, out: *mut u64) -> i32 {
-    if !m.has_key(v, k, true) {
+    let found = m.has_key(v, k, true);
+    if m.failed() {
+        result(m, U, out);
+        return -1;
+    }
+    if !found {
         return 0;
     }
     let x = m.get(v, k);
@@ -610,7 +617,16 @@ unsafe extern "C" fn rjs_delete(g: G, obj: u64, a: G) -> i32 {
         }
         return 1;
     }
-    delete_key(m, v, k)
+    let deleted = delete_key(m, v, k);
+    property_status(m, deleted)
+}
+
+fn property_status(m: &mut Vm, status: i32) -> i32 {
+    if m.failed() {
+        m.take_exception();
+        return -1;
+    }
+    status
 }
 
 pub(super) fn delete_key(m: &mut Vm, v: V, k: &str) -> i32 {

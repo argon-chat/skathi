@@ -19,6 +19,7 @@ pub mod host;
 pub mod issues;
 pub mod runtime;
 pub mod standins;
+#[cfg(not(feature = "mini"))]
 pub mod testing;
 mod unsupported;
 pub mod vue_hook;

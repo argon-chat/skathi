@@ -1,17 +1,14 @@
 use super::*;
 use redjs::capi::{
-    JSClassDefinition, JSClassRef, JSObjectFinalizeCallback, JSObjectRef,
+    JSClassDefinition, JSClassRef, JSObjectDeletePropertyCallback as Delete,
+    JSObjectFinalizeCallback, JSObjectGetPropertyCallback as Get,
+    JSObjectGetPropertyNamesCallback as Names, JSObjectRef, JSObjectSetPropertyCallback as Set,
     JSPropertyNameAccumulatorRef, JSStringRef, JSValueRef,
 };
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
-
-type Get = unsafe extern "C" fn(G, JSObjectRef, JSStringRef, *mut JSValueRef) -> JSValueRef;
-type Set = unsafe extern "C" fn(G, JSObjectRef, JSStringRef, JSValueRef, *mut JSValueRef) -> bool;
-type Delete = unsafe extern "C" fn(G, JSObjectRef, JSStringRef, *mut JSValueRef) -> bool;
-type Names = unsafe extern "C" fn(G, JSObjectRef, JSPropertyNameAccumulatorRef);
 
 struct Class {
     name: String,

@@ -8,7 +8,7 @@ pub(crate) const MINI_VARIANT: &str = if cfg!(sk_devtools) {
 
 pub(crate) const ENGINE: &[(&str, bool)] = &[
     ("native-aot", cfg!(feature = "mini")),
-    ("no-jsc", cfg!(feature = "mini")),
+    ("no-jsc", !redjs::backend::JSC),
     ("no-jit", cfg!(feature = "mini")),
     ("no-wasm", cfg!(feature = "mini")),
 ];
