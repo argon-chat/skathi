@@ -26,6 +26,8 @@ struct Continuation {
     resume: usize,
 }
 mod stdlib;
+#[cfg(all(test, feature = "gc-profile"))]
+mod storage_bench;
 pub type V = u64;
 pub(crate) const SYMBOL_TO_PRIMITIVE: &str = "\0s4";
 const TAG: u64 = 0x7ff9000000000000;

@@ -78,6 +78,140 @@ fn checksum(count: u64) -> f64 {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn large_array_stores_preserve_inline_writes_moves_and_restrictions() {
+    let bytes = compile_files(
+        "entry.ts",
+        r#"
+        const a = new Array(8192);
+        globalThis.warm = () => { a[1] = { n: 1 }; };
+        globalThis.sparse = () => { a[8191] = { n: 2 }; };
+        globalThis.dense = () => {
+            for (let i = 0; i < 128; i++) a[i] = { n: i };
+        };
+        globalThis.move = () => {
+            if (a[127].n !== 127 || a[8191].n !== 2) throw "lost dense store";
+            a[5000] = { n: 3 };
+            a.reverse();
+            a.length = 4096;
+        };
+        globalThis.lock = () => {
+            a[2] = { n: 4 };
+            Object.defineProperty(a, 2, { writable: false });
+            a[3] = { n: 5 };
+            a[4] = { n: 6 };
+            try { a[2] = { n: -1 }; } catch {}
+        };
+        globalThis.check = () => [a[0].n, a[3191].n, a[2].n, a[3].n, a[4].n].join(",");
+        "#,
+        &[],
+    );
+    with_instance(&bytes, |m| {
+        m.collect(true);
+        for name in ["warm", "sparse", "dense", "move", "lock", "check"] {
+            let f = m.global(name).unwrap();
+            // SAFETY: all functions take no arguments and belong to this pinned instance.
+            let value = unsafe { m.call(&f, &[]) }.unwrap();
+            m.collect(false);
+            if name == "check" {
+                assert_eq!(m.text(&value).unwrap(), "2,3,4,5,6");
+            }
+        }
+    });
+}
+
+#[cfg(feature = "gc-profile")]
+#[test]
+#[ignore = "manual array barrier comparison with the SDK's sk-aot in SK_AOT_COMPILER"]
+fn array_writes() {
+    use crate::bench::{distribution, process_memory};
+    use std::time::Instant;
+
+    const MINORS: usize = 31;
+    const EPOCHS: usize = 16;
+    let bytes = compile_files(
+        "entry.ts",
+        r#"
+        let frame = 0;
+        const array = new Array(1_000_000);
+        globalThis.write = () => {
+            const previous = frame ? array[((frame - 1) * 17089 + 1) % array.length].id : -1;
+            array[(frame * 17089 + 1) % array.length] = { id: frame++ };
+            return previous;
+        };
+        globalThis.check = () => {
+            for (let i = 0; i < frame; i++)
+                if (array[(i * 17089 + 1) % array.length].id !== i) return false;
+            return true;
+        };
+        "#,
+        &[],
+    );
+    let before = process_memory();
+    with_instance(&bytes, |m| {
+        let write = m.global("write").unwrap();
+        let check = m.global("check").unwrap();
+        m.collect(true);
+        let initial = m.stats();
+        let setup = process_memory();
+        let mut calls = Vec::with_capacity(MINORS * EPOCHS);
+        let mut minor = Vec::with_capacity(MINORS * EPOCHS);
+        let mut full = Vec::with_capacity(EPOCHS);
+        let start = Instant::now();
+        for frame in 0..MINORS * EPOCHS {
+            let call = Instant::now();
+            // SAFETY: both zero-argument functions belong to this pinned instance.
+            let previous = unsafe { m.call(&write, &[]) }.unwrap();
+            calls.push(call.elapsed().as_nanos() as u64);
+            assert_eq!(previous.as_number(), Some(frame as f64 - 1.));
+            let pause = Instant::now();
+            m.collect(false);
+            minor.push(pause.elapsed().as_nanos() as u64);
+            if (frame + 1).is_multiple_of(MINORS) {
+                let pause = Instant::now();
+                m.collect(true);
+                full.push(pause.elapsed().as_nanos() as u64);
+            }
+        }
+        let elapsed = start.elapsed();
+        let stats = m.stats();
+        assert!(m.layout.lookup(&m.image, "17090").is_none());
+        for (key, count) in [
+            ("minorCollections", minor.len()),
+            ("fullCollections", full.len()),
+        ] {
+            assert_eq!(
+                stats[key].as_u64().unwrap() - initial[key].as_u64().unwrap(),
+                count as u64
+            );
+        }
+        // SAFETY: the owner stays pinned until the readback has finished.
+        assert_eq!(
+            unsafe { m.call(&check, &[]) }.unwrap().as_bool(),
+            Some(true)
+        );
+        let whole = env::var_os("SK_GC_WHOLE_OWNER").is_some();
+        let scans = stats["arrayRangeScans"].as_u64().unwrap();
+        assert_eq!(stats["tenure"], 1);
+        assert_eq!(stats["arrayRangeEdges"], scans);
+        assert!(if whole {
+            scans == 0
+        } else {
+            scans >= minor.len() as u64 - 1
+        });
+        let result = serde_json::json!({
+            "bench": "array_writes", "elements": 1_000_000,
+            "policy": if whole { "owner" } else { "range" }, "range_scans": scans,
+            "allocation_and_write_ns": distribution(&calls),
+            "minor_pause_ns": distribution(&minor), "full_pause_ns": distribution(&full),
+            "frames_per_sec": minor.len() as f64 / elapsed.as_secs_f64(),
+            "elapsed_ns": elapsed.as_nanos(), "before": before, "setup": setup, "after": process_memory()
+        });
+        println!("\n{result}");
+    });
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn frozen_cycles_and_barriers_survive_two_minors_then_clear() {
     let bytes = compile_files(
         "entry.ts",

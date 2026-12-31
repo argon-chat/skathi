@@ -338,7 +338,7 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
         if a.accessor(i).is_some() {
             return Ok(Some(UNDEF));
         }
-        return Ok(a.elements().nth(i).filter(|v| *v != 0));
+        return Ok(a.element(i).filter(|v| *v != 0));
     }
     if let NativeCell::Object(o) = receiver
         && let Some(slot) = super::arguments::mapped_slot(c, o, key)

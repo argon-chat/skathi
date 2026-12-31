@@ -63,6 +63,22 @@ enum Storage {
 pub(crate) struct Image(pub(crate) *mut u8, Storage);
 
 impl Image {
+    #[cfg(all(test, feature = "gc-profile"))]
+    pub(crate) fn reserved_uncommitted_bytes() -> usize {
+        let mut info = MemoryBasicInformation::default();
+        let size = size_of::<MemoryBasicInformation>();
+        let mut cursor = ptr::null();
+        let mut reserved = 0;
+        // SAFETY: VirtualQuery reads mapping metadata without dereferencing cursor.
+        while unsafe { VirtualQuery(cursor, &mut info, size) } == size {
+            if info.state == MEM_RESERVE {
+                reserved += info.region_size;
+            }
+            cursor = info.base_address.wrapping_add(info.region_size);
+        }
+        reserved
+    }
+
     pub(crate) fn load(bytes: &[u8]) -> Result<Self, String> {
         if bytes.is_empty() || bytes.len() > 16_000_000 {
             return Err("Invalid native image size".into());

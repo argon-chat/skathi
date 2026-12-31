@@ -2,6 +2,8 @@
 #![cfg(feature = "mini")]
 
 pub mod aot;
+#[cfg(all(test, feature = "gc-profile"))]
+mod bench;
 mod collections;
 mod engine;
 

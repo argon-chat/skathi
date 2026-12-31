@@ -92,8 +92,8 @@ impl Header {
     pub(super) fn bigint(negative: bool) -> Self {
         Self::new(40, 0, ty::HEAP_BIG_INT, 8 | (u8::from(negative) << 7))
     }
-    pub(super) fn guard_indexed_writes(&mut self) {
-        self.indexing |= 0x10;
+    pub(super) fn guard_indexed_writes(&mut self, enable: bool) {
+        self.indexing = (self.indexing & !0x10) | (u8::from(enable) << 4);
     }
 
     pub(super) fn guard_inherited_reads(&mut self) {

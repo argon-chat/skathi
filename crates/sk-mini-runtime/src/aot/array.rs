@@ -176,12 +176,12 @@ impl Array {
         Ok(a)
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.storage[0] as u32 as usize
     }
 
     fn restrictions(&mut self) -> &mut Restrictions {
-        self.cell.header.guard_indexed_writes();
+        self.cell.header.guard_indexed_writes(true);
         self.restrictions.get_or_insert_with(Default::default)
     }
 
@@ -211,6 +211,12 @@ impl Array {
 
     pub(super) fn allows_bulk_writes(&self) -> bool {
         self.restrictions.is_none()
+    }
+
+    pub(crate) fn track_indexed_writes(&mut self, enable: bool) {
+        if self.restrictions.is_none() && self.kind() == Kind::Boxed {
+            self.cell.header.guard_indexed_writes(enable);
+        }
     }
 
     pub(super) fn fill_range(&mut self, start: usize, count: usize, value: u64) -> usize {
@@ -271,7 +277,7 @@ impl Array {
         let Some(r) = &self.restrictions else {
             return true;
         };
-        let present = self.accessor(i).is_some() || self.elements().nth(i).is_some_and(|v| v != 0);
+        let present = self.accessor(i).is_some() || self.element(i).is_some_and(|v| v != 0);
         if value == 0 {
             !present
                 || (r.level < Integrity::Sealed && r.indices.get(&i).is_none_or(|a| a.configurable))
@@ -326,6 +332,10 @@ impl Array {
         }
     }
 
+    pub(super) fn element(&self, index: usize) -> Option<u64> {
+        (index < self.len()).then(|| self.kind().boxed(self.storage[index + 1]))
+    }
+
     pub(super) fn elements(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
         let kind = self.kind();
         self.storage[1..=self.len()]
@@ -372,7 +382,7 @@ impl Array {
         }
         self.cell.header = kind.header();
         if let Some(limits) = &self.restrictions {
-            self.cell.header.guard_indexed_writes();
+            self.cell.header.guard_indexed_writes(true);
             if limits.custom_prototype {
                 self.cell.header.guard_inherited_reads();
             }
@@ -529,10 +539,14 @@ mod tests {
     #[test]
     fn growth_widens_numeric_storage_and_preserves_holes() {
         let mut a = Array::literal(Kind::Int32, &[enc_i32(42)], 1).unwrap();
+        assert_eq!(a.element(0), Some(enc_i32(42)));
+        assert_eq!(a.element(usize::MAX), None);
         let address = a.address();
         a.put(3, enc_f64(-0.)).unwrap();
         assert_eq!(a.kind(), Kind::Double);
         assert!(a.values().is_empty());
+        assert_eq!(a.element(2), Some(0));
+        assert_eq!(a.element(3), Some(enc_f64(-0.)));
         assert!(f64::from_bits(a.storage[3]).is_nan());
         a.put(17, TRUE).unwrap();
         assert_eq!(a.kind(), Kind::Boxed);
@@ -540,10 +554,27 @@ mod tests {
         assert_eq!(a.cell.butterfly.cast_const(), a.storage[1..].as_ptr());
         assert_eq!(&a.values()[..4], &[enc_i32(42), 0, 0, enc_f64(-0.)]);
         a.set_len(3).unwrap();
+        assert_eq!(a.element(3), None);
         a.set_len(18).unwrap();
         assert!(a.values()[3..].iter().all(|v| *v == 0));
         assert!(a.put(usize::MAX, UNDEF).is_err());
         assert_eq!(a.len(), 18);
+    }
+
+    #[test]
+    fn returning_to_inline_writes_keeps_descriptor_guards() {
+        let mut a = Array::new(&[TRUE]).unwrap();
+        let original = a.cell.header.bits();
+        a.track_indexed_writes(true);
+        assert_ne!(a.cell.header.bits(), original);
+        a.track_indexed_writes(false);
+        assert_eq!(a.cell.header.bits(), original);
+        a.track_indexed_writes(true);
+        a.restrict(Integrity::Frozen);
+        let restricted = a.cell.header.bits();
+        a.track_indexed_writes(false);
+        assert_eq!(a.cell.header.bits(), restricted);
+        assert!(a.put(0, NULL).is_err());
     }
 
     #[test]

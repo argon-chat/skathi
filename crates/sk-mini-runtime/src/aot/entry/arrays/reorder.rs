@@ -7,7 +7,7 @@ pub(super) fn store(c: &mut Calls<'_>, base: u64, i: usize, value: u64) -> Resul
     if value == 0 {
         keyed::remove(c, base, key, true).map(|_| ())
     } else if let Some(super::NativeCell::Array(a)) = c.vm.native_cell(base)
-        && (a.elements().nth(i).is_some_and(|v| v != 0) || access::plain_hole(c, base, i))
+        && (a.element(i).is_some_and(|v| v != 0) || access::plain_hole(c, base, i))
     {
         super::mutate(c, base, |a| a.put(i, value))
     } else {

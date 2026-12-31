@@ -284,7 +284,9 @@ impl Vm {
         self.red_ctx();
         self.bridge.gc_count += 1;
         let mut pending = Finalizers::default();
-        self.bridge.classes.sweep(marked, &mut pending);
+        self.bridge
+            .classes
+            .sweep(marked, (!full).then_some(&self.gc.retired), &mut pending);
         self.bridge.buffers.sweep(marked, &mut pending);
         self.bridge.strings.retain(|v, _| live(*v, marked));
         self.bridge.side.retain(|v, _| live(*v, marked));
@@ -345,7 +347,7 @@ impl Drop for Vm {
             // A callback can create another native resource before the context closes.
             loop {
                 let mut pending = Finalizers::default();
-                self.bridge.classes.sweep(&[], &mut pending);
+                self.bridge.classes.sweep(&[], None, &mut pending);
                 for instance in &pending.classes {
                     self.heap[instance.index()] = None;
                 }
@@ -466,6 +468,8 @@ mod tests {
     use redjs::capi::JSClassDefinition;
     use std::ptr::null_mut;
 
+    #[cfg(feature = "gc-profile")]
+    mod native_bench;
     mod outstanding;
 
     struct Probe {
@@ -804,6 +808,51 @@ mod tests {
         assert!(cleanup.run_batch(0));
         assert!(cleanup.run_batch(1));
         assert!(EVENTS.take().is_empty());
+    }
+
+    #[test]
+    fn minor_finalizes_only_retired_class_instances_in_handle_order() {
+        thread_local! {
+            static EVENTS: std::cell::RefCell<Vec<V>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn on_object(object: G) {
+            EVENTS.with_borrow_mut(|events| events.push(dec(object as u64)));
+        }
+        let mut m = empty_vm();
+        let mut def = JSClassDefinition::empty();
+        def.finalize = Some(on_object);
+        // SAFETY: all handles and finalizers belong to this thread's VM.
+        unsafe {
+            let class = classes::JSClassCreate(&def);
+            let make =
+                |m: &mut Vm| dec(classes::JSObjectMake(m.red_ctx(), class, null_mut()) as u64);
+            let instances = (0..256).map(|_| make(&mut m)).collect();
+            let old = m.array(instances);
+            m.scoped_roots(&[old], |m| {
+                m.collect(true);
+                let baseline = m.bridge.classes.len();
+                for _ in 0..2 {
+                    let live = make(m);
+                    let mut dead = [make(m), make(m)];
+                    m.object(None);
+                    let g = m.red_ctx();
+                    let weak = lifetime::JSWeakCreate(g, enc(dead[0]) as _);
+                    m.scoped_roots(&[live], |m| m.collect(false));
+                    dead.sort_unstable();
+                    assert_eq!(EVENTS.take(), dead);
+                    assert!(lifetime::JSWeakGetObject(weak).is_null());
+                    lifetime::JSWeakRelease(g, weak);
+                    assert!(dead.iter().all(|&v| !m.bridge.classes.contains(v)));
+                    assert!(m.bridge.classes.contains(live));
+                    assert_eq!(m.bridge.classes.len(), baseline + 1);
+                    m.collect(true);
+                    assert_eq!(EVENTS.take(), [live]);
+                }
+            });
+            classes::JSClassRelease(class);
+            m.collect(true);
+            assert_eq!(EVENTS.take().len(), 256);
+        }
     }
 
     #[test]

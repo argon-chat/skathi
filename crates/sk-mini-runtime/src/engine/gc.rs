@@ -37,7 +37,7 @@ pub(super) struct Collector {
     pub in_gc: bool,
     pub pumping: bool,
     pub(super) finalizing: bool,
-    retired: Vec<usize>,
+    pub(super) retired: Vec<usize>,
     cleanup: Option<bridge::Cleanup>,
     deferred: Vec<NativeCell>,
     pub cleanup_slices: usize,
@@ -85,6 +85,7 @@ pub(super) struct Collector {
     reused: Vec<usize>,
     dirty: Vec<bool>,
     remembered: Vec<usize>,
+    array_range: Option<(usize, std::ops::Range<usize>)>,
     weak_collections: HashSet<usize>,
     pub pauses: usize,
     pub forced: usize,
@@ -101,6 +102,7 @@ pub(super) struct Collector {
 // Operations without a compiler safepoint must still have a hard allocation limit.
 pub(super) const MAX_IMAGE_CELLS: usize = 6 * 1024 * 1024;
 const PAUSE_WINDOW: usize = 65536;
+const LARGE_ARRAY: usize = 4096;
 
 impl Collector {
     pub(super) fn new() -> Self {
@@ -208,6 +210,26 @@ impl Collector {
             self.remembered.push(i);
         }
     }
+
+    fn remember_index(&mut self, i: usize, index: usize) {
+        if self.marked.get(i) != Some(&true) || self.dirty[i] {
+            return;
+        }
+        #[cfg(feature = "gc-profile")]
+        if self.experiment.delay {
+            self.remember_old(i);
+            return;
+        }
+        // Bound bookkeeping to one span. Other owners use the ordinary dirty bit.
+        match &mut self.array_range {
+            None => self.array_range = Some((i, index..index + 1)),
+            Some((owner, span)) if *owner == i => {
+                span.start = span.start.min(index);
+                span.end = span.end.max(index + 1);
+            }
+            _ => self.remember_old(i),
+        }
+    }
 }
 
 impl Vm {
@@ -223,11 +245,19 @@ impl Vm {
         let Some(i) = self.native_cells.handle(address).and_then(idx) else {
             return;
         };
+        self.element_barrier(i, None, value);
+    }
+
+    fn element_barrier(&mut self, i: usize, index: Option<usize>, value: u64) {
         if self.gc.whole_owner || self.gc.cycle.work.len() > self.heap.len().max(65536) {
             self.gc.remember(i);
             return;
         }
-        self.gc.remember_old(i);
+        if let Some(index) = index {
+            self.gc.remember_index(i, index);
+        } else {
+            self.gc.remember_old(i);
+        }
         if self.gc.marking
             && self.gc.cycle.marks.get(i) == Some(&true)
             && let Some(v) = self.native_cells.handle(value)
@@ -254,7 +284,11 @@ impl Vm {
         let before = a.bytes();
         a.put(index, value)?;
         self.gc.charge(a.bytes().saturating_sub(before));
-        self.remember_element(address, value);
+        let large = a.len() >= LARGE_ARRAY;
+        if self.gc.array_range.is_some() || self.gc.dirty.get(i) == Some(&true) {
+            a.track_indexed_writes(false);
+        }
+        self.element_barrier(i, large.then_some(index), value);
         Ok(())
     }
 
@@ -622,6 +656,21 @@ impl Vm {
         } else {
             #[cfg(feature = "gc-profile")]
             self.scan_survivors(&mut marked, &mut todo);
+            // A structural edit or an unindexed barrier supersedes the span.
+            if let Some((i, span)) = &self.gc.array_range
+                && !self.gc.dirty[*i]
+                && let Some(Cell::Aot(cell)) = &self.heap[*i]
+            {
+                let edges = cell.references();
+                let edges = &edges[span.start.min(edges.len())..span.end.min(edges.len())];
+                self.native_cells.trace(edges, &mut todo);
+                #[cfg(feature = "gc-profile")]
+                {
+                    self.gc.experiment.range_scans += 1;
+                    self.gc.experiment.range_edges += edges.len();
+                }
+                self.gc.old_scans += 1;
+            }
             self.gc.old_scans += self.gc.remembered.len();
             for &i in &self.gc.remembered {
                 #[cfg(feature = "gc-profile")]
@@ -630,6 +679,14 @@ impl Vm {
                     continue;
                 }
                 self.children(i, &mut todo);
+                // Inline barriers omit the index. Ask for it on the next store, but
+                // leave bulk writers on the inline path after their second store.
+                if !self.gc.whole_owner
+                    && let Some(Cell::Aot(NativeCell::Array(a))) = &mut self.heap[i]
+                    && a.len() >= LARGE_ARRAY
+                {
+                    a.track_indexed_writes(true);
+                }
             }
             if self.gc.verify {
                 let mut all = vec![false; self.heap.len()];
@@ -687,7 +744,6 @@ impl Vm {
         );
         self.gc.weak_time += weak_start.elapsed();
         let sweep_start = Instant::now();
-        let finalizers = self.red_sweep(&marked, full);
         // Both keys and values are borrowed until the next collection.
         self.native_cells.host_strings.clear();
         #[cfg(feature = "gc-profile")]
@@ -717,6 +773,7 @@ impl Vm {
                 }
             }
         }
+        let finalizers = self.red_sweep(&marked, full);
         // Cap the temporary storage retained by a single sweep.
         const MAX_DEFERRED: usize = 16384;
         if sliced {
@@ -756,6 +813,7 @@ impl Vm {
         }
         self.gc.images.host_pass = false;
         self.gc.reused.clear();
+        self.gc.array_range = None;
         for &i in &self.gc.remembered {
             self.gc.dirty[i] = false;
         }
@@ -887,6 +945,73 @@ mod tests {
         vm.gc.verify = true;
         vm.gc.slice_stress = true;
         vm
+    }
+
+    #[test]
+    fn minor_scans_current_elements_and_discards_overwritten_edges() {
+        let mut vm = test_vm();
+        vm.gc.whole_owner = false;
+        let [a, b] = [8192, 4096].map(|n| {
+            vm.alloc_native(NativeCell::array_with_length(n).unwrap())
+                .unwrap()
+        });
+        vm.collect(true);
+        let [gone, first, last, other] = ["gone", "first", "last", "other"]
+            .map(|s| vm.alloc_image_cell(NativeCell::string(s)).unwrap());
+        vm.array_store(a.bits, 8191, gone).unwrap();
+        vm.array_store(a.bits, 8192, last).unwrap();
+        vm.array_store(a.bits, 8188, first).unwrap();
+        vm.array_store(a.bits, 8191, 0).unwrap();
+        vm.array_store(b.bits, 100, other).unwrap();
+        vm.collect(false);
+        assert!(vm.gc.array_range.is_none());
+        assert!(vm.native_cell(gone).is_none());
+        vm.collect(false);
+        for value in [first, last, other] {
+            assert!(vm.native_cell(value).is_some());
+        }
+        drop((a, b));
+        vm.collect(true);
+        for value in [first, last, other] {
+            assert!(vm.native_cell(value).is_none());
+        }
+    }
+
+    #[test]
+    fn unindexed_and_structural_array_writes_supersede_a_partial_scan() {
+        let mut vm = test_vm();
+        vm.gc.whole_owner = false;
+        let a = vm
+            .alloc_native(NativeCell::array_with_length(8192).unwrap())
+            .unwrap();
+        vm.collect(true);
+        let i = idx(vm.native_cells.handle(a.bits).unwrap()).unwrap();
+        for inline in [true, false] {
+            let [left, right] =
+                ["left", "right"].map(|s| vm.alloc_image_cell(NativeCell::string(s)).unwrap());
+            vm.array_store(a.bits, 8191, right).unwrap();
+            if inline {
+                let Some(Cell::Aot(NativeCell::Array(array))) = &mut vm.heap[i] else {
+                    unreachable!()
+                };
+                array.put(0, left).unwrap();
+                vm.remember_element(a.bits, left);
+            } else {
+                let Some(NativeCell::Array(array)) = vm.native_cell_mut(a.bits) else {
+                    unreachable!()
+                };
+                array.put(1, left).unwrap();
+            }
+            assert!(vm.gc.dirty[i]);
+            vm.collect(false);
+            assert!(vm.native_cell(left).is_some() && vm.native_cell(right).is_some());
+        }
+        vm.array_store(a.bits, 12000, 0).unwrap();
+        drop(a);
+        vm.collect(true);
+        assert!(vm.gc.array_range.is_none());
+        let reused = vm.array(Vec::new());
+        vm.scoped_roots(&[reused], |vm| vm.collect(false));
     }
 
     #[test]

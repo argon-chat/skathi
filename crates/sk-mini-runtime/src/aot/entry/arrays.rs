@@ -901,13 +901,22 @@ op!(word set_len(c, addr: u64, len: u32) {
 op!(value truncate(c, addr: u64, len: u32) {
     mutate(c, addr, |a| { a.set_len(len as usize)?; Ok(addr) })
 });
-fn put_index(
+pub(super) fn put_index(
     c: &mut Calls<'_>,
     addr: u64,
     v: u64,
     index: usize,
     strict: bool,
 ) -> Result<u64, String> {
+    // A GC write guard must not intern a permanent property name per array index.
+    if let Some(NativeCell::Array(a)) = c.vm.native_cell(addr)
+        && a.allows_bulk_writes()
+        && let Some(slot) = a.element(index)
+        && (slot != 0 || access::plain_hole(c, addr, index))
+    {
+        c.vm.array_store(addr, index, v)?;
+        return Ok(0);
+    }
     let key = c.layout.intern(&c.image, &index.to_string())?;
     objects::assign(c, addr, key, v, strict)?;
     Ok(0)

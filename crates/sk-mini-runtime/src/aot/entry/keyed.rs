@@ -72,7 +72,7 @@ pub(super) fn delete_index(
 ) -> Result<bool, String> {
     let accessor = match c.vm.native_cell(base) {
         Some(NativeCell::Array(a)) if a.accessor(index).is_some() => a.accessor(index),
-        Some(NativeCell::Array(a)) if a.elements().nth(index).unwrap_or(0) == 0 => return Ok(true),
+        Some(NativeCell::Array(a)) if a.element(index).unwrap_or(0) == 0 => return Ok(true),
         _ => None,
     };
     let ok = set_index(c, base, index, 0)?;
@@ -145,7 +145,7 @@ pub(super) fn has(c: &mut Calls<'_>, base: u64, property: u64, own: bool) -> Res
     let id = match key(c, base, property)? {
         Key::Index(index) => {
             if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
-                && (a.accessor(index).is_some() || a.elements().nth(index).is_some_and(|v| v != 0))
+                && (a.accessor(index).is_some() || a.element(index).is_some_and(|v| v != 0))
             {
                 return Ok(true);
             }
@@ -196,6 +196,12 @@ pub(super) fn write(
     value: u64,
     strict: bool,
 ) -> Result<(), String> {
+    if let Some(n) = dec_f64(property)
+        && n == n as u32 as f64
+        && matches!(c.vm.native_cell(base), Some(NativeCell::Array(_)))
+    {
+        return arrays::put_index(c, base, value, n as usize, strict).map(|_| ());
+    }
     let id = super::descriptors::property_key(c, property)?;
     objects::assign(c, base, id, value, strict)
 }
@@ -230,7 +236,7 @@ fn read_with_receiver(
         Key::Index(index) => {
             match c.vm.native_cell(base) {
                 Some(NativeCell::Array(a)) => {
-                    if let Some(v) = a.elements().nth(index).filter(|v| *v != 0) {
+                    if let Some(v) = a.element(index).filter(|v| *v != 0) {
                         return Ok(v);
                     }
                 }
@@ -367,7 +373,7 @@ unsafe fn leaf_read<const NAMED: bool>(instance: InstancePtr, base: u64, propert
     };
     if let Some(index) = array_index(s) {
         if !NAMED && let Some(NativeCell::Array(a)) = c.vm.native_cell(base) {
-            return a.elements().nth(index).unwrap_or(0);
+            return a.element(index).unwrap_or(0);
         }
         return 0;
     }
@@ -401,7 +407,7 @@ unsafe fn leaf_write(instance: InstancePtr, base: u64, property: u64, value: u64
         && let Some(index) = array_index(s)
         && let Some(NativeCell::Array(a)) = c.vm.native_cell_mut(base)
         && a.kind() == crate::aot::array::Kind::Boxed
-        && a.elements().nth(index).is_some_and(|v| v != 0)
+        && a.element(index).is_some_and(|v| v != 0)
         && a.put(index, value).is_ok()
     {
         return 2;
