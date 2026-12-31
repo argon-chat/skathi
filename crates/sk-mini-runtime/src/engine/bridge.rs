@@ -39,6 +39,7 @@ pub(super) struct Bridge {
     termination: std::sync::Arc<termination::Signal>,
     serial: usize,
     pub(super) buffers: buffers::Buffers,
+    resources: Option<std::sync::Arc<redjs::webapi::isolate::ResourceBytes>>,
     pub(super) classes: classes::Classes,
 
     pub(super) strings: HashMap<V, Box<[u16]>>,
@@ -49,6 +50,13 @@ pub(super) struct Bridge {
     pub(super) gc_count: u64,
     pub(super) installing: bool,
     pub(super) calls: usize,
+}
+
+impl Bridge {
+    pub(super) fn resource_bytes(&self) -> u64 {
+        use redjs::webapi::isolate::ByteBudget;
+        self.resources.as_ref().map_or(0, |r| r.held_bytes() as u64)
+    }
 }
 
 #[derive(Default)]
@@ -177,6 +185,8 @@ impl Vm {
         self.bridge.context = self.bridge.weak.attach()?;
         let g = self.red_ctx();
         self.bridge.installing = true;
+        // SAFETY: this new context is released through redjs on the owner thread.
+        self.bridge.resources = Some(unsafe { redjs::webapi::isolate::track_resources(g) }?);
         let proto = self.object(None);
         let getter = self.native("TypedArray.prototype.buffer.get");
         let o = self.props_mut(proto).unwrap();
@@ -778,13 +788,16 @@ mod tests {
             marked[idx(dec(object as V)).unwrap()] = false;
         }
         let mut cleanup = m.red_sweep(&marked, true).into_cleanup();
+        assert_eq!(m.bridge.buffers.byte_usage(), 1);
         let mut expected = [a as usize, b as usize];
         expected.sort_unstable();
         assert!(!cleanup.run_batch(0));
         assert!(EVENTS.take().is_empty());
         assert!(!cleanup.run_batch(1));
         assert_eq!(EVENTS.take(), [expected[0]]);
+        assert_eq!(m.bridge.buffers.byte_usage(), 1);
         assert!(!cleanup.run_batch(3));
+        assert_eq!(m.bridge.buffers.byte_usage(), 0);
         assert_eq!(EVENTS.take(), [expected[1], 0, 1]);
         assert!(cleanup.run_batch(1));
         assert_eq!(EVENTS.take(), [2]);

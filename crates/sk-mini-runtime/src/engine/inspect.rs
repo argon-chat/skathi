@@ -41,10 +41,12 @@ impl Vm {
     }
     pub fn stats(&mut self) -> Json {
         let [p50, p95, p99] = self.gc.percentiles();
+        let buffers = self.bridge.buffers.retained();
+        let resources = self.bridge.resource_bytes();
         let mut stats = serde_json::json!({
             "peak":bridge::output::peak(),"live":self.heap.len()-self.free.len()-self.gc.quarantined(),
             "timers":redjs::web::timer_count(self.red_ctx()),"collections":self.bridge.gc_count,
-            "callbacks":self.bridge.calls,"buffers":self.bridge.buffers.byte_usage(),
+            "callbacks":self.bridge.calls,"buffers":buffers.total(),
             "hostObjects":self.bridge.classes.len(),"gcMicros":self.gc.total.as_micros(),
             "maxPauseMicros":self.gc.longest.as_micros(),"reclaimed":self.gc.reclaimed,
             "threshold":self.gc.threshold,"slots":self.heap.len(),"peakSlots":self.gc.peak_slots,
@@ -61,6 +63,12 @@ impl Vm {
             "staticStrings":self.atoms.len(),"staticBytes":self.atoms.byte_len(),
             "typedBytes":self.bridge.buffers.typed_bytes()
         });
+        stats["localBufferBytes"] = buffers.local.into();
+        stats["externalBufferBytes"] = buffers.external.into();
+        stats["leasedBytes"] = buffers.leased.into();
+        stats["resourceBytes"] = resources.into();
+        stats["extraMemory"] = buffers.total().saturating_add(resources).into();
+        stats["allocatedSinceGc"] = self.gc.allocated.into();
         stats["cleanupSlices"] = self.gc.cleanup_slices.into();
         stats["shadedWrites"] = self.gc.shaded.into();
         stats["pauses"] = self.gc.pauses.into();

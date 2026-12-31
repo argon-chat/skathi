@@ -108,6 +108,85 @@ fn queue_response(g: G, socket: &mut TcpStream) {
     wait_for(|| redjs::web::is_prompted(g).then_some(()));
 }
 
+fn usage(m: &mut Vm) -> ffi::RjsHeapUsage {
+    let g = m.red_ctx();
+    let mut usage = ffi::RjsHeapUsage::default();
+    let mut stats = ffi::RjsHeapStats::default();
+    // SAFETY: the owner holds both output records for the duration of the calls.
+    unsafe {
+        lifetime::rjs_heap_usage(g, &mut usage);
+        lifetime::rjs_heap_stats(g, &mut stats);
+    }
+    assert_eq!(usage.extra_memory, stats.extra_memory);
+    assert_eq!(usage.size, stats.heap_size);
+    assert_eq!(usage.capacity, stats.heap_capacity);
+    usage
+}
+
+#[test]
+fn pressure_is_not_a_live_allocation_and_shared_responses_keep_one_charge() {
+    let mut m = empty_vm();
+    m.collect(true);
+    let before = usage(&mut m);
+    let pressure = m.gc.allocated;
+    // SAFETY: the notification only adds pressure to this VM.
+    unsafe { lifetime::rjs_report_extra_memory(m.red_ctx(), 1 << 20) };
+    assert_eq!(m.gc.allocated - pressure, 1 << 20);
+    assert_eq!(usage(&mut m).size, before.size);
+    for _ in 0..32 {
+        let body = m.string("x".repeat(8192));
+        let ctor = m.get(m.global, "Response");
+        let response = m.dispatch(ctor, U, &[body], ctor);
+        assert!(!m.failed());
+        let alias = call(&mut m, response, "clone", &[]);
+        for full in [false, true] {
+            m.scoped_roots(&[alias], |m| m.collect(full));
+            let live = usage(&mut m);
+            assert_eq!(live.array_buffers, before.array_buffers);
+            assert_eq!(live.extra_memory, before.extra_memory + 8192);
+        }
+        m.collect(true);
+        assert_eq!(usage(&mut m).extra_memory, before.extra_memory);
+    }
+}
+
+#[test]
+fn unread_body_charge_survives_gc_until_abort_or_shutdown() {
+    use redjs::webapi::isolate::ByteBudget;
+    const SIZE: usize = 96 * 1024;
+    for abort in [false, true] {
+        let mut m = empty_vm();
+        let counter = m.bridge.resources.clone().unwrap();
+        let controller = m.construct_host("AbortController", &[]).unwrap();
+        let (promise, mut socket) = fetch(&mut m, controller);
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            SIZE * 2
+        )
+        .unwrap();
+        socket.write_all(&vec![1; SIZE]).unwrap();
+        wait_for(|| (counter.held_bytes() == SIZE).then_some(()));
+        let response = settle(&mut m, promise).unwrap();
+        assert_eq!(CALLS.take(), 1);
+        m.scoped_roots(&[controller, response], |m| {
+            for full in [false, true] {
+                m.red_pump();
+                m.collect(full);
+                let live = usage(m);
+                assert_eq!(live.extra_memory - live.array_buffers, SIZE as u64);
+            }
+            if abort {
+                call(m, controller, "abort", &[]);
+                wait_for(|| (counter.held_bytes() == 0).then_some(()));
+                assert_eq!(usage(m).extra_memory, 0);
+            }
+        });
+        drop(m);
+        wait_for(|| (counter.held_bytes() == 0).then_some(()));
+    }
+}
+
 #[test]
 fn abort_wins_over_a_queued_response_and_releases_the_fetch() {
     let mut m = empty_vm();

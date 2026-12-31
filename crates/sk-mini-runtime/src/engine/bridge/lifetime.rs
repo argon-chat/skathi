@@ -126,7 +126,6 @@ pub(super) struct WeakState {
     finalizers: Vec<(V, usize, Finalizer)>,
     requested: bool,
     full_requested: bool,
-    extra: u64,
     stats: ffi::RjsGcStats,
     observing: bool,
 }
@@ -167,7 +166,6 @@ impl WeakState {
             self.full_requested = false;
         }
         self.requested = self.full_requested;
-        self.extra = 0;
     }
 
     pub(super) fn clear(&mut self, pending: &mut WeakCallbacks) {
@@ -328,18 +326,15 @@ pub unsafe extern "C" fn rjs_marked_by_last_collection(g: G, v: u64) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rjs_report_extra_memory(g: G, bytes: u64) {
-    let m = vm(g);
-    m.gc.charge(bytes as usize);
-    let weak = &mut m.bridge.weak;
-    weak.extra = weak.extra.saturating_add(bytes);
+    // This notification has no matching release. Only an owner can report live bytes.
+    vm(g).gc.charge(bytes as usize);
 }
 
 fn usage(m: &Vm) -> ffi::RjsHeapUsage {
-    let w = &m.bridge.weak;
     let count = (m.heap.len() - m.free.len() - m.gc.quarantined()) as u64;
     let cell = std::mem::size_of::<Option<Cell>>() as u64;
     let buffers = m.bridge.buffers.byte_usage();
-    let extra = w.extra.saturating_add(buffers);
+    let extra = m.bridge.resource_bytes().saturating_add(buffers);
     ffi::RjsHeapUsage {
         size: (count * cell).saturating_add(extra),
         capacity: (m.heap.capacity() as u64 * cell).saturating_add(extra),

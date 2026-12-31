@@ -182,10 +182,13 @@ fn gpu_mapping_survives_pending_work_and_aliases_detach_on_device_loss() {
         m.set(descriptor, "usage", num(6.)); // MAP_WRITE | COPY_SRC
         m.set(descriptor, "mappedAtCreation", T);
         let buffer = call(m, device, "createBuffer", &[descriptor]);
+        let baseline = m.bridge.buffers.byte_usage();
         let initial = call(m, buffer, "getMappedRange", &[]);
         let words = m.aot_typed_new(7, &[initial]).unwrap();
+        assert_eq!(m.bridge.buffers.byte_usage(), baseline + 16);
         m.buffer_write(words, 1, 42.);
         call(m, buffer, "unmap", &[]);
+        assert_eq!(m.bridge.buffers.byte_usage(), baseline);
         assert_eq!(m.typed_len(words), Some(0));
         let mapping = call(m, buffer, "mapAsync", &[num(2.)]);
         m.scoped_roots(&[mapping], |m| {
@@ -198,10 +201,14 @@ fn gpu_mapping_survives_pending_work_and_aliases_detach_on_device_loss() {
         let alias = m.aot_typed_new(7, &[range, num(4.)]).unwrap();
         let data = m.aot_typed_new(DATA_VIEW, &[range]).unwrap();
         m.scoped_roots(&[alias, data], |m| {
+            m.collect(false);
+            assert_eq!(m.bridge.buffers.byte_usage(), baseline + 16);
             m.collect(true);
+            assert_eq!(m.bridge.buffers.byte_usage(), baseline + 16);
             assert!(m.bridge.classes.contains(buffer));
             assert_eq!(m.get(alias, "0"), num(42.));
             call(m, device, "destroy", &[]);
+            assert_eq!(m.bridge.buffers.byte_usage(), baseline);
             assert_eq!(m.typed_len(alias), Some(0));
             assert!(m.aot_view_bytes(data).is_none());
             assert!(m.aot_buffer_length(range).is_err());

@@ -345,6 +345,49 @@ fn native_buffer_big_int_roundtrip() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn retained_bytes_plateau_after_collecting_transferred_views() {
+    fixture(
+        r#"() {
+            const source = new ArrayBuffer(65536, {maxByteLength: 131072});
+            const old = new Uint8Array(source);
+            const moved = source.transferToFixedLength(65536);
+            return [old, new Uint8Array(moved), new Uint32Array(moved, 16), new DataView(moved)];
+        }"#,
+        |m, f| {
+            m.collect(true);
+            let baseline = m.stats();
+            let mut cached = None;
+            for i in 0..64 {
+                // SAFETY: the returned array roots every view until its handle is dropped.
+                let result = unsafe { m.call(f, &[]) }.unwrap();
+                for full in [false, true] {
+                    m.collect(full);
+                    let live = m.stats();
+                    for field in ["typedBytes", "buffers", "localBufferBytes", "extraMemory"] {
+                        assert_eq!(
+                            live[field],
+                            baseline[field].as_u64().unwrap() + 65536,
+                            "{field}"
+                        );
+                    }
+                }
+                drop(result);
+                m.collect(true);
+                let released = m.stats();
+                for field in ["typedBytes", "buffers", "extraMemory", "propertyCacheBytes"] {
+                    assert_eq!(released[field], baseline[field], "{field}");
+                }
+                if i >= 8 {
+                    let bytes = released["cageCachedBytes"].as_u64().unwrap();
+                    assert_eq!(bytes, *cached.get_or_insert(bytes));
+                }
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn native_buffer_resize_tracks_aliases_and_detach() {
     numbers(
         r#"() {
