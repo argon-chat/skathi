@@ -51,6 +51,22 @@ pub(super) fn base() -> u64 {
     ARENA.with(|arena| arena.base as u64)
 }
 
+pub(super) fn usage() -> (usize, usize) {
+    ARENA.with(|arena| {
+        let state = arena.state.borrow();
+        let mut cached = state.committed - state.next;
+        for (index, offsets) in state.free.iter().enumerate() {
+            let size = if index <= class(SMALL) {
+                (index + 1) * ALIGN
+            } else {
+                SMALL << (index - class(SMALL))
+            };
+            cached += offsets.len() * size;
+        }
+        (state.committed - PREFIX - cached, cached)
+    })
+}
+
 impl Arena {
     fn new() -> Self {
         let reservation = Self::reserve(Layout::from_size_align(RESERVE, ALIGN).unwrap());
@@ -259,6 +275,22 @@ impl<T> Drop for Local<T> {
 mod tests {
     use super::*;
     use crate::aot::cell::Words;
+
+    #[test]
+    fn cached_blocks_are_reused_without_growing_the_arena() {
+        let blocks = || [Block::zeroed(272), Block::zeroed(1025)];
+        let initial = usage().0;
+        drop(blocks());
+        let (live, cached) = usage();
+        assert_eq!(live, initial);
+        for _ in 0..64 {
+            let held = blocks();
+            let size = 272 + 2048;
+            assert_eq!(usage(), (live + size, cached - size));
+            drop(held);
+            assert_eq!(usage(), (live, cached));
+        }
+    }
 
     #[test]
     fn size_classes_keep_small_records_aligned_and_separate() {

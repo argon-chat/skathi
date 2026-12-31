@@ -341,7 +341,12 @@ impl<'a> Instance<'a> {
 
     /// Snapshot runtime counters and GC pause statistics for inspection.
     pub fn stats(&mut self) -> serde_json::Value {
-        self.vm.stats()
+        let mut stats = self.vm.stats();
+        let (live, cached) = super::cage::usage();
+        stats["cageLiveBytes"] = live.into();
+        stats["cageCachedBytes"] = cached.into();
+        stats["propertyCacheBytes"] = self.layout.property_cache_bytes().into();
+        stats
     }
 
     pub fn collect(&mut self, full: bool) {

@@ -841,6 +841,15 @@ impl Layout {
         (address != 0 && address == caller as u64).then_some(kept)
     }
 
+    pub(super) fn property_cache_bytes(&self) -> usize {
+        self.first_index - self.cache_start
+            + self
+                .property_caches
+                .iter()
+                .map(|cache| cache.capacity() * size_of::<u64>())
+                .sum::<usize>()
+    }
+
     pub(super) fn sync_cell_caches(&mut self, collections: u64) {
         if self.cache_epoch != collections {
             self.clear_cell_caches();
@@ -1055,6 +1064,8 @@ mod tests {
         layout.words[base + RELEASED_FRAMES.start] = 112;
         layout.words[base + 0x32c8 / 8] = 128;
         layout.property_caches[1][2] = 144;
+        let capacity = layout.property_cache_bytes();
+        assert!(capacity >= 2 * 4096 * 4 * size_of::<u64>());
         let mut roots = vec![];
         layout.visit_roots(|v| roots.push(v));
         for v in [16, 32, 48, 64, 80, 96] {
@@ -1072,6 +1083,7 @@ mod tests {
         assert_eq!(layout.property_caches[0][3], 160);
         layout.sync_cell_caches(1);
         assert_eq!(layout.property_caches[0][3], 0);
+        assert_eq!(layout.property_cache_bytes(), capacity);
     }
 
     #[test]
