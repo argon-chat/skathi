@@ -7,9 +7,13 @@ use redjs::{
 };
 use std::{
     cell::UnsafeCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ptr::{self, null_mut},
     rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
 };
 
 #[cfg(test)]
@@ -109,8 +113,32 @@ impl Drop for Storage {
     }
 }
 
+/// A backing allocation retained until the last native owner releases it.
+#[must_use]
+pub struct BufferCharge {
+    counter: Arc<AtomicU64>,
+    bytes: usize,
+}
+
+impl BufferCharge {
+    fn new(counter: &Arc<AtomicU64>, bytes: usize) -> Self {
+        counter.fetch_add(bytes as u64, Relaxed);
+        Self {
+            counter: counter.clone(),
+            bytes,
+        }
+    }
+}
+
+impl Drop for BufferCharge {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(self.bytes as u64, Relaxed);
+    }
+}
+
 pub(super) struct Bytes {
     storage: Storage,
+    charge: Option<BufferCharge>,
     n: usize,
     max: Option<usize>,
     lease: bool,
@@ -126,6 +154,7 @@ impl Bytes {
         words.resize_with(size, || UnsafeCell::new(0));
         Some(Self {
             storage: Storage::Local(words.into_boxed_slice()),
+            charge: None,
             n,
             max: None,
             lease: false,
@@ -158,10 +187,17 @@ impl Bytes {
         }
         Some(Self {
             storage,
+            charge: None,
             n,
             max: None,
             lease,
         })
+    }
+    fn capacity(&self) -> usize {
+        match &self.storage {
+            Storage::Local(words) => size_of_val(&**words),
+            Storage::External { .. } => self.n,
+        }
     }
     fn ptr(&self) -> *mut u8 {
         match &self.storage {
@@ -219,30 +255,53 @@ impl View {
     }
 }
 
+pub(crate) struct BufferUsage {
+    pub(crate) local: u64,
+    pub(crate) external: u64,
+    pub(crate) leased: u64,
+}
+
+impl BufferUsage {
+    pub(crate) fn total(&self) -> u64 {
+        // A revocable lease borrows host memory outside the VM's heap limit.
+        self.local + self.external
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Buffers {
     buffers: HashMap<V, Option<Rc<Bytes>>>,
     views: HashMap<V, View>,
     pinned: HashMap<V, Rc<Bytes>>,
+    local: Arc<AtomicU64>,
+    external: Arc<AtomicU64>,
+    leased: Arc<AtomicU64>,
 }
 impl Buffers {
     pub(crate) fn typed_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
         self.views
             .values()
-            .filter(|view| view.k != DATA_VIEW)
-            .map(|view| view.len * width(view.k))
+            .filter(|view| view.k != DATA_VIEW && seen.insert(view.ab))
+            .map(|view| self.owner_bytes(view.ab))
             .sum()
     }
 
     pub(crate) fn owner_bytes(&self, v: V) -> usize {
-        self.bytes(v).map_or(0, |b| b.max.unwrap_or(b.n))
+        self.bytes(v)
+            .filter(|b| !b.lease)
+            .and_then(|b| b.charge.as_ref())
+            .map_or(0, |charge| charge.bytes)
+    }
+    pub(crate) fn retained(&self) -> BufferUsage {
+        BufferUsage {
+            local: self.local.load(Relaxed),
+            external: self.external.load(Relaxed),
+            leased: self.leased.load(Relaxed),
+        }
     }
     pub(crate) fn byte_usage(&self) -> u64 {
-        self.buffers
-            .values()
-            .flatten()
-            .map(|b| b.max.unwrap_or(b.n) as u64)
-            .sum()
+        self.retained().total()
     }
     pub(crate) fn trace(&self, v: V, roots: &mut Vec<V>) {
         if let Some(view) = self.views.get(&v) {
@@ -545,6 +604,23 @@ impl Vm {
         self.bridge.buffers.buffers.contains_key(&v)
     }
     fn attach_buffer(&mut self, mut b: Bytes) -> Option<V> {
+        let capacity = b.capacity();
+        let buffers = &self.bridge.buffers;
+        let counter = match &b.storage {
+            Storage::Local(_) => &buffers.local,
+            Storage::External { .. } if b.lease => &buffers.leased,
+            Storage::External { .. } => &buffers.external,
+        };
+        // A transfer keeps the sender's charge until another VM adopts the bytes.
+        let fresh = b.charge.take().is_none() && !b.lease;
+        b.charge = Some(BufferCharge::new(counter, capacity));
+        let ab = self.attach_counted_buffer(b)?;
+        if fresh {
+            self.gc.charge(capacity);
+        }
+        Some(ab)
+    }
+    fn attach_counted_buffer(&mut self, mut b: Bytes) -> Option<V> {
         let ab = self.object(None);
         if ab == U {
             // Only leases leave the callback context with the caller on failure.
@@ -555,7 +631,6 @@ impl Vm {
             }
             return None;
         }
-        self.gc.charge(b.max.unwrap_or(b.n));
         self.bridge.buffers.buffers.insert(ab, Some(Rc::new(b)));
         Some(ab)
     }
@@ -1362,6 +1437,8 @@ fn views_have_constant_heap_cost_and_keep_only_their_owner_alive() {
     assert_eq!(m.gc.allocated - before, small_cost);
     m.pin_aot_typed(small).unwrap().unwrap();
     m.pin_aot_typed(large).unwrap().unwrap();
+    assert_eq!(m.bridge.buffers.typed_bytes(), 1024 * 1024);
+    assert_eq!(m.bridge.buffers.byte_usage(), 1024 * 1024);
     m.buffer_write(small, 0, 187.);
     m.scoped_roots(&[large], |m| {
         m.collect(true);
@@ -1375,6 +1452,126 @@ fn views_have_constant_heap_cost_and_keep_only_their_owner_alive() {
     m.collect(true);
     assert!(!m.is_buffer(ab));
     assert!(!m.bridge.buffers.pinned.contains_key(&large));
+    assert_eq!(m.bridge.buffers.byte_usage(), 0);
+}
+
+#[test]
+fn resizable_storage_counts_reserved_words_until_transfer_or_detachment() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let ab = m.aot_array_buffer(6, Some(69)).unwrap();
+    let view = m.aot_typed_new(2, &[ab]).unwrap();
+    m.aot_change_buffer(ab, 0, false, false).unwrap();
+    m.scoped_roots(&[view], |m| {
+        for full in [false, true] {
+            m.collect(full);
+            assert_eq!(m.bridge.buffers.retained().local, 72);
+            assert_eq!(m.bridge.buffers.typed_bytes(), 72);
+        }
+    });
+    let (other, _) = m.aot_change_buffer(ab, 9, true, true).unwrap();
+    assert_eq!(m.bridge.buffers.typed_bytes(), 0);
+    assert_eq!(m.bridge.buffers.byte_usage(), 16);
+    // SAFETY: the transferred ArrayBuffer belongs to this context.
+    assert_eq!(
+        unsafe { rjs_arraybuffer_detach(m.red_ctx(), enc(other)) },
+        OK
+    );
+    assert_eq!(m.bridge.buffers.byte_usage(), 0);
+}
+
+#[test]
+fn transfers_retain_one_charge_until_adoption_or_cancellation() {
+    use redjs::agent::BufferContents;
+
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let g = m.red_ctx();
+    const SIZE: usize = 32 * 1024;
+    for i in 0..64 {
+        let ab = m.aot_array_buffer(SIZE, None).unwrap();
+        let view = m.aot_typed_new(2, &[ab]).unwrap();
+        m.scoped_roots(&[view], |m| m.collect(false));
+        // SAFETY: the view rooted its backing store through the minor collection.
+        let contents = unsafe { BufferContents::take(g, enc(ab)) }.unwrap();
+        m.scoped_roots(&[view], |m| m.collect(true));
+        assert_eq!(m.bridge.buffers.typed_bytes(), 0);
+        assert_eq!(m.bridge.buffers.byte_usage(), SIZE as u64);
+        if i % 2 == 0 {
+            // SAFETY: adoption consumes the only owner in the active context.
+            let adopted = dec(unsafe { contents.adopt(g) });
+            assert!(m.gc.allocated < SIZE);
+            m.scoped_roots(&[adopted], |m| m.collect(false));
+            assert_eq!(m.bridge.buffers.byte_usage(), SIZE as u64);
+        } else {
+            drop(contents);
+        }
+        m.collect(true);
+        assert_eq!(m.bridge.buffers.byte_usage(), 0);
+    }
+}
+
+#[test]
+fn transfer_can_outlive_its_vm_and_change_owners_on_another_thread() {
+    use redjs::agent::BufferContents;
+
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let sender = m.bridge.buffers.local.clone();
+    let ab = m.aot_array_buffer(1024, None).unwrap();
+    // SAFETY: the buffer is attached and has no outstanding borrows.
+    let contents = unsafe { BufferContents::take(m.red_ctx(), enc(ab)) }.unwrap();
+    drop(m);
+    assert_eq!(sender.load(Relaxed), 1024);
+    let receiver = std::thread::spawn(move || {
+        let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+        // SAFETY: the receiver is active on this thread and takes the sole token.
+        let ab = dec(unsafe { contents.adopt(m.red_ctx()) });
+        m.scoped_roots(&[ab], |m| m.collect(true));
+        assert_eq!(sender.load(Relaxed), 0);
+        assert_eq!(m.bridge.buffers.byte_usage(), 1024);
+        m.bridge.buffers.local.clone()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(receiver.load(Relaxed), 0);
+}
+
+#[test]
+fn native_regions_share_one_charge_through_detach_reuse_and_last_release() {
+    struct Chunk {
+        data: [u8; 8192],
+        _charge: BufferCharge,
+    }
+
+    unsafe extern "C" fn release(_: G, context: G) {
+        // SAFETY: every region hands off one strong reference to its chunk.
+        unsafe { Arc::decrement_strong_count(context.cast::<Chunk>()) }
+    }
+
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let g = m.red_ctx();
+    let chunk = Arc::new(Chunk {
+        data: [0; 8192],
+        // SAFETY: the owner keeps the charge even while the chunk is idle.
+        _charge: unsafe { retain_external(g, 8192) },
+    });
+    for _ in 0..32 {
+        let before = m.gc.allocated;
+        let [first, second] = [0, 4096].map(|start| {
+            let context = Arc::into_raw(chunk.clone()).cast_mut().cast();
+            let ptr = chunk.data[start..].as_ptr().cast_mut().cast();
+            // SAFETY: these disjoint ranges remain live and are never written.
+            unsafe { retained_array_buffer(g, ptr, 4096, release, context) }.unwrap()
+        });
+        assert!(m.gc.allocated - before < 4096);
+        m.scoped_roots(&[dec(first), dec(second)], |m| m.collect(false));
+        // SAFETY: the first range is still attached to this context.
+        assert_eq!(unsafe { rjs_arraybuffer_detach(g, first) }, OK);
+        assert_eq!(m.bridge.buffers.byte_usage(), 8192);
+        m.collect(true);
+        assert_eq!(Arc::strong_count(&chunk), 1);
+        assert_eq!(m.bridge.buffers.byte_usage(), 8192);
+    }
+    std::thread::spawn(move || drop(chunk)).join().unwrap();
+    assert_eq!(m.bridge.buffers.byte_usage(), 0);
 }
 
 #[test]
@@ -1410,14 +1607,55 @@ fn host_hold_keeps_external_bytes_alive_after_the_last_view_is_collected() {
     m.collect(true);
     assert!(!m.is_buffer(ab));
     assert_eq!(releases, 0);
+    assert_eq!(m.bridge.buffers.retained().external, 8);
     // SAFETY: the hold retains the second word until unhold consumes the token.
     unsafe {
         assert_eq!(hold.data.cast::<u32>().read(), 42);
         rjs_arraybuffer_unhold(g, hold.token);
     }
     assert_eq!(releases, 1);
+    assert_eq!(m.bridge.buffers.byte_usage(), 0);
     drop(m);
     assert_eq!(releases, 1);
+}
+
+#[test]
+fn borrowed_lease_stays_visible_to_its_last_hold_outside_the_heap() {
+    unsafe extern "C" fn release(_: G, _: G) {}
+    let mut storage = [0u8; 4096];
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let g = m.red_ctx();
+    let mut ab = 0;
+    let mut token = null_mut();
+    let before = m.gc.allocated;
+    // SAFETY: storage outlives the VM and both the output locations are writable.
+    unsafe {
+        assert_eq!(
+            rjs_arraybuffer_lease(
+                g,
+                storage.as_mut_ptr().cast(),
+                storage.len() as u64,
+                release,
+                null_mut(),
+                &mut ab,
+            ),
+            OK
+        );
+        rjs_arraybuffer_hold(g, ab, &mut token);
+    }
+    assert!(m.gc.allocated - before < storage.len());
+    assert!(!token.is_null());
+    for full in [false, true] {
+        m.collect(full);
+        assert_eq!(m.bridge.buffers.retained().leased, 4096);
+        assert_eq!(m.bridge.buffers.byte_usage(), 0);
+    }
+    let counter = m.bridge.buffers.leased.clone();
+    drop(m);
+    assert_eq!(counter.load(Relaxed), 4096);
+    // SAFETY: Mini's raw token owns one count independently of the context.
+    unsafe { rjs_arraybuffer_unhold(null_mut(), token) };
+    assert_eq!(counter.load(Relaxed), 0);
 }
 
 #[test]
@@ -1471,6 +1709,27 @@ fn data_view_method(name: &str) -> Option<(bool, u32)> {
 
 fn object(v: Option<V>) -> G {
     v.map_or(null_mut(), |v| enc(v) as G)
+}
+
+/// # Safety
+/// `g` must be the current Mini context. Keep the charge with the allocation.
+pub unsafe fn retain_external(g: G, capacity: usize) -> BufferCharge {
+    let m = vm(g);
+    m.gc.charge(capacity);
+    BufferCharge::new(&m.bridge.buffers.external, capacity)
+}
+
+/// # Safety
+/// `g` must be current and the charged range valid until `release`, called even on failure.
+pub unsafe fn retained_array_buffer(
+    g: G,
+    ptr: G,
+    len: usize,
+    release: unsafe extern "C" fn(G, G),
+    context: G,
+) -> Option<u64> {
+    let b = Bytes::external(ptr, len, Some(release), context, false)?;
+    vm(g).attach_counted_buffer(b).map(enc)
 }
 
 #[unsafe(no_mangle)]

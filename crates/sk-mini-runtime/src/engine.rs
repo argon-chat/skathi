@@ -1,6 +1,7 @@
 mod atoms;
 mod bridge;
 use crate::aot::{cell::NativeCell, entry::bigint};
+pub use bridge::buffers::{retain_external, retained_array_buffer, BufferCharge};
 pub use bridge::script_runtime;
 use serde::Deserialize;
 use serde_json::Value as Json;

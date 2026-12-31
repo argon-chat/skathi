@@ -32,6 +32,8 @@ const OWNER: &str = "skathi.nativeOwner";
 const ISSUED: &str = "skathi.issued";
 
 struct Chunk {
+    #[cfg(feature = "mini")]
+    retained: OnceLock<sk_mini_runtime::BufferCharge>,
     charge: Option<super::image::Charge>,
     ptr: NonNull<u8>,
     layout: Layout,
@@ -56,6 +58,8 @@ impl Chunk {
             }
         };
         NonNull::new(raw).map(|ptr| Chunk {
+            #[cfg(feature = "mini")]
+            retained: OnceLock::new(),
             ptr,
             charge: None,
             layout,
@@ -71,6 +75,8 @@ impl Chunk {
         // alignment 1, or nothing at a dangling pointer when its capacity is 0 (see `drop`).
         unsafe {
             Chunk {
+                #[cfg(feature = "mini")]
+                retained: OnceLock::new(),
                 ptr: NonNull::new_unchecked(v.as_mut_ptr()),
                 charge: None,
                 contents: None,
@@ -179,6 +185,8 @@ impl Region {
                     return invalid(g, "Image.wrap could not transfer the ArrayBuffer");
                 };
                 let chunk = Chunk {
+                    #[cfg(feature = "mini")]
+                    retained: OnceLock::new(),
                     ptr: NonNull::new(data.cast()).expect("transferred contents have data"),
                     layout: Layout::array::<u8>(size as usize).expect("ArrayBuffer size"),
                     contents: Some(contents),
@@ -224,6 +232,8 @@ impl Region {
         match Arc::try_unwrap(self.chunk) {
             Ok(mut chunk) => {
                 drop(chunk.charge.take());
+                #[cfg(feature = "mini")]
+                drop(chunk.retained.take());
                 let chunk = ManuallyDrop::new(chunk);
                 // SAFETY: the chunk is ours alone, and its memory came from the global allocator
                 // with alignment 1 and `layout.size()` bytes, as a `Vec<u8>` of that capacity holds;
@@ -386,20 +396,40 @@ unsafe extern "C" fn release(_bytes: *mut c_void, chunk: *mut c_void) {
 unsafe fn external(g: *mut c_void, region: &Region) -> Option<u64> {
     unsafe {
         let held = Arc::into_raw(region.chunk.clone()) as *mut c_void;
-        let mut out = UNDEF;
-        let release: unsafe extern "C" fn(*mut c_void, *mut c_void) = release;
-        let status = sk_runtime::redjs::ffi::redjs_arraybuffer_external(
-            g,
-            region.ptr().cast(),
-            region.len,
-            release as *const c_void,
-            held,
-            &mut out,
-        );
-        if status != 0 {
-            drop(Arc::from_raw(held as *const Chunk));
-            return None;
-        }
+        #[cfg(feature = "mini")]
+        let out = {
+            let chunk = &region.chunk;
+            // Transferred ArrayBuffer contents already hold their original charge.
+            if chunk.contents.is_none() {
+                chunk
+                    .retained
+                    .get_or_init(|| sk_mini_runtime::retain_external(g, chunk.size()));
+            }
+            sk_mini_runtime::retained_array_buffer(
+                g,
+                region.ptr().cast(),
+                region.len,
+                release,
+                held,
+            )?
+        };
+        #[cfg(not(feature = "mini"))]
+        let out = {
+            let mut out = UNDEF;
+            let status = sk_runtime::redjs::ffi::redjs_arraybuffer_external(
+                g,
+                region.ptr().cast(),
+                region.len,
+                release as *const c_void,
+                held,
+                &mut out,
+            );
+            if status != 0 {
+                drop(Arc::from_raw(held as *const Chunk));
+                return None;
+            }
+            out
+        };
         known(&region.chunk);
         Some(out)
     }
@@ -555,9 +585,11 @@ pub(super) unsafe fn check_current(
     unsafe {
         if usable(g, v, what)?.is_some() && slot_get(g, v, BUFFER) != buffer {
             return invalid(
-            g,
-            &format!("{what}: the NativeBuffer went to a call on another thread since; make a new one over it"),
-        );
+                g,
+                &format!(
+                    "{what}: the NativeBuffer went to a call on another thread since; make a new one over it"
+                ),
+            );
         }
         Ok(())
     }
@@ -700,8 +732,8 @@ unsafe fn alignment(g: *mut c_void, v: u64, what: &str) -> Js<usize> {
 }
 
 unsafe fn report(g: *mut c_void, bytes: usize) {
-    unsafe {
-        glue::rjs_report_extra_memory(g, bytes as u64);
+    if !cfg!(feature = "mini") {
+        unsafe { glue::rjs_report_extra_memory(g, bytes as u64) };
     }
 }
 
