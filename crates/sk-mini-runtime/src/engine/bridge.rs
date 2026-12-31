@@ -468,6 +468,7 @@ mod tests {
     use redjs::capi::JSClassDefinition;
     use std::ptr::null_mut;
 
+    mod backend;
     #[cfg(feature = "gc-profile")]
     mod native_bench;
     mod outstanding;
