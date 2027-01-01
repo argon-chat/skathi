@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -83,7 +84,7 @@ const filesIn = (dir: string): string[] =>
 
 /** Keeps a file open, so that it cannot be replaced, until the returned function is called. */
 async function hold(path: string): Promise<() => Promise<void>> {
-  const script = "$f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'None'); 'open'; [Console]::In.ReadLine()";
+  const script = "$f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine()";
   const child = Bun.spawn(["pwsh", "-NoProfile", "-Command", script], {
     env: { ...process.env, SK_TEST_FILE: path },
     stdin: "pipe",
@@ -97,6 +98,12 @@ async function hold(path: string): Promise<() => Promise<void>> {
   };
 }
 
+async function uninstall(dir: string): Promise<void> {
+  await run(join(dir, "uninstall.exe"), "/S");
+  // It goes on in a copy of itself, which can delete the folder.
+  for (let i = 0; i < 100 && existsSync(dir); i++) await Bun.sleep(100);
+}
+
 async function installUpgradeUninstall(hive: Hive): Promise<void> {
   const scheme = `sk${randomUUID().slice(0, 8)}`;
   const id = `com.example.${scheme}`;
@@ -105,7 +112,6 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
   const odd = join("sub $dir", "`100%` it's 日本.txt");
   const dir = join(tmp(), "It's $5 installed");
   const exe = join(dir, "Notes.exe");
-  const uninstaller = join(dir, "uninstall.exe");
 
   const keys = tmp();
   const fixture = signingFixture(keys);
@@ -176,12 +182,31 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
     const second = await pack("1.1.0", "second.txt");
     expect(await run(first, `/S /D=${dir}`)).toBe(0);
     expectInstalled("1.0.0", "first.txt");
-    for (const path of [first, exe, uninstaller]) expect(signatureThumbprints(path)).toEqual(fixture.thumbprints);
+    for (const path of [first, exe, join(dir, "uninstall.exe")]) {
+      expect(signatureThumbprints(path)).toEqual(fixture.thumbprints);
+    }
+    if (hive === "HKLM") {
+      const sameAccess = `
+$a, $b = $env:SK_TEST_DIR, $env:ProgramFiles | ForEach-Object { (Get-Acl -LiteralPath $_).Access | Out-String }
+$a -eq $b`;
+      expect(powershell(sameAccess, { SK_TEST_DIR: dir })).toBe("True");
+    }
 
-    const release = await hold(join(dir, "assets.skpk"));
-    const blocked = await run(second, "/S");
-    await release();
-    expect(blocked).toBe(2);
+    const copy = join(tmp(), "copy");
+    cpSync(dir, copy, { recursive: true });
+    await uninstall(copy);
+    expect(existsSync(copy)).toBe(false);
+
+    const theirs = join(dir, "second.txt");
+    writeFileSync(theirs, "the user's");
+    for (const path of ["assets.skpk", "second.txt"]) {
+      const release = await hold(join(dir, path));
+      const blocked = await run(second, "/S");
+      await release();
+      expect(blocked).toBe(2);
+    }
+    expect(readFileSync(theirs, "utf8")).toBe("the user's");
+    rmSync(theirs);
     expectInstalled("1.0.0", "first.txt");
 
     // In a hidden console of its own: a program without any window is stopped only after 30 seconds.
@@ -194,9 +219,7 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
     expectInstalled("1.1.0", "second.txt");
   } finally {
     await server.stop(true);
-    if (existsSync(uninstaller)) await run(uninstaller, "/S");
-    // The uninstaller goes on in a copy of itself, which can delete the folder.
-    for (let i = 0; i < 100 && existsSync(dir); i++) await Bun.sleep(100);
+    if (existsSync(dir)) await uninstall(dir);
   }
   expect(existsSync(dir)).toBe(false);
   expect(Object.values(installed(hive, id, scheme)).filter((v) => v !== null)).toEqual([]);

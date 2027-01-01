@@ -48,7 +48,7 @@ export interface NsisOptions {
   createStartMenuShortcut: boolean;
   /** One click: start the app when done; the wizard: offer it on the last page. */
   runAfterFinish: boolean;
-  /** The uninstaller also removes the app's data folder. */
+  /** The uninstaller also removes the app's data folder, but not when the app was installed for every user. */
   deleteAppDataOnUninstall: boolean;
   /** Absolute path of a `.txt` or `.rtf` the wizard asks to accept; null: no such page. */
   license: string | null;

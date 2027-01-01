@@ -830,7 +830,7 @@
                   "default": true
                 },
                 "deleteAppDataOnUninstall": {
-                  "description": "The uninstaller also removes the app's data folder, %LOCALAPPDATA%\\<name>.",
+                  "description": "The uninstaller also removes the app's data folder, %LOCALAPPDATA%\\<name>, but not when the app was installed for every user.",
                   "type": "boolean",
                   "default": false
                 },

@@ -1,16 +1,21 @@
+!define UN ""
+!define COMPACT_TEXT "$(MUI_TEXT_INSTALLING_SUBTITLE)"
 !include "${__FILEDIR__}\common.nsh"
 
 OutFile "installer.exe"
 VIAddVersionKey /LANG=0 "FileDescription" `${FILE_NAME} Setup`
 
 !define FOLDERID_UserProgramFiles {5CD7AEE2-2219-4A67-B85D-6C9CE15660CB}
+!define ERROR_ACCESS_DENIED 5
 !define ERROR_ALREADY_EXISTS 183
 
 ; The folder of /D=, which wins over every default.
 Var Given
 Var Mutex
-; The folder of the installed version, empty when there is none.
+; The folder of the installed version, and $INSTDIR when there is none.
 Var OldDir
+; How many files of this version are in their places.
+Var Placed
 
 !ifdef WIZARD
   ; 1 when the command line or an installed version decides who the install is for.
@@ -43,14 +48,11 @@ Var OldDir
   !insertmacro MUI_PAGE_FINISH
 !else
   AutoCloseWindow true
-  !insertmacro COMPACT_PAGE "" "$(MUI_TEXT_INSTALLING_SUBTITLE)"
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW InstallPage
   !insertmacro MUI_PAGE_INSTFILES
 !endif
 ShowInstDetails nevershow
 !include "${__FILEDIR__}\languages.nsh"
-
-!insertmacro COMMON_FUNCTIONS ""
 
 ; NSIS moves the bar with every command, and a single one unpacks most of the app, so the bar only shows that the
 ; setup works.
@@ -65,19 +67,56 @@ Function InstallPage
 FunctionEnd
 
 Function GiveUp
-  RMDir /r "$INSTDIR\.new"
+  !insertmacro RemoveTree "$INSTDIR\.new"
   RMDir $INSTDIR
   SetErrorLevel 2
   Quit
 FunctionEnd
 
 Function .onInstFailed
-  RMDir /r "$INSTDIR\.new"
+  !insertmacro RemoveTree "$INSTDIR\.new"
   RMDir $INSTDIR
 !ifndef WIZARD
   SetErrorLevel 2
   Quit
 !endif
+FunctionEnd
+
+; Lets one setup of the app run at a time. A second one brings the first to the front and quits.
+Function Lock
+  System::Call 'kernel32::CloseHandle(p$Mutex)'
+  StrCpy $0 "Local"
+  ${If} $ForAll = 1
+    StrCpy $0 "Global"
+  ${EndIf}
+  System::Call 'kernel32::CreateMutex(p0, i0, w "$0\setup-${APP_KEY}")p.r1 ?e'
+  Pop $0
+  StrCpy $Mutex $1
+  ${If} $0 = ${ERROR_ALREADY_EXISTS}
+  ${OrIf} $0 = ${ERROR_ACCESS_DENIED}
+    ${If} ${Silent}
+      SetErrorLevel ${ERROR_INSTALL_ALREADY_RUNNING}
+    ${Else}
+      FindWindow $0 "#32770" "$(^SetupCaption)"
+      System::Call 'user32::SetForegroundWindow(pr0)'
+    ${EndIf}
+    Quit
+  ${EndIf}
+FunctionEnd
+
+; $0 is 1 when $INSTDIR holds anything but the unpacked files of a setup that was stopped.
+Function HoldsFiles
+  StrCpy $0 0
+  FindFirst $1 $2 "$INSTDIR\*"
+  ${DoUntil} $2 == ""
+    ${If} $2 != "."
+    ${AndIf} $2 != ".."
+    ${AndIf} $2 != ".new"
+      StrCpy $0 1
+    ${EndIf}
+    FindNext $1 $2
+  ${Loop}
+  FindClose $1
 FunctionEnd
 
 Function DefaultFolder
@@ -87,31 +126,35 @@ Function DefaultFolder
   ${EndIf}
   ReadRegStr $INSTDIR SHCTX "${ENTRY}" "InstallLocation"
   ${If} $INSTDIR != ""
+  ${AndIf} ${FileExists} "$INSTDIR\*.*"
     Return
   ${EndIf}
   ${If} $ForAll = 1
-    StrCpy $0 $PROGRAMFILES64
+    StrCpy $3 $PROGRAMFILES64
   ${Else}
-    GetKnownFolderPath $0 ${FOLDERID_UserProgramFiles}
-    ${If} $0 == ""
-      StrCpy $0 "$LOCALAPPDATA\Programs"
+    GetKnownFolderPath $3 ${FOLDERID_UserProgramFiles}
+    ${If} $3 == ""
+      StrCpy $3 "$LOCALAPPDATA\Programs"
     ${EndIf}
   ${EndIf}
-  StrCpy $INSTDIR "$0\${APP_FILE_NAME}"
+  StrCpy $INSTDIR "$3\${APP_FILE_NAME}"
   ; That may be the folder of another app with this name, such as the version of this one that was made with Electron,
   ; whose uninstaller removes everything in it.
-  ${DirState} $INSTDIR $1
-  ${If} $1 = 1
-    StrCpy $INSTDIR "$0\${APP_KEY}"
+  Call HoldsFiles
+  ${If} $0 = 1
+    StrCpy $INSTDIR "$3\${APP_KEY}"
   ${EndIf}
 FunctionEnd
 
 !ifdef WIZARD
 ; Starts this setup again as an administrator and quits. Returns when the user declines.
 Function Elevate
-  System::Call 'kernel32::CloseHandle(p$Mutex)'
+  StrCpy $0 "/allusers /accepted $Args"
+  ${If} $Given != ""
+    StrCpy $0 "$0 /D=$Given"
+  ${EndIf}
   ClearErrors
-  ExecShell "runas" "$EXEPATH" "/allusers /accepted $Args"
+  ExecShell "runas" "$EXEPATH" $0
   ${IfNot} ${Errors}
     Quit
   ${EndIf}
@@ -216,6 +259,7 @@ Function ModePageLeave
   ${Else}
     !insertmacro UseScope 0
   ${EndIf}
+  Call Lock
   Call DefaultFolder
 FunctionEnd
 !endif
@@ -225,7 +269,7 @@ FunctionEnd
 Function FolderPageLeave
   ReadRegStr $0 SHCTX "${ENTRY}" "InstallLocation"
   ${If} $0 != $INSTDIR
-    ${DirState} $INSTDIR $0
+    Call HoldsFiles
     ${If} $0 = 1
       StrCpy $INSTDIR "$INSTDIR\${APP_FILE_NAME}"
     ${EndIf}
@@ -263,19 +307,6 @@ Function .onInit
     Quit
   ${EndIf}
 
-  System::Call 'kernel32::CreateMutex(p0, i0, w "Local\setup-${APP_KEY}")p.r1 ?e'
-  Pop $0
-  StrCpy $Mutex $1
-  ${If} $0 = ${ERROR_ALREADY_EXISTS}
-    ${If} ${Silent}
-      SetErrorLevel ${ERROR_INSTALL_ALREADY_RUNNING}
-    ${Else}
-      FindWindow $0 "#32770" "$(^SetupCaption)"
-      System::Call 'user32::SetForegroundWindow(pr0)'
-    ${EndIf}
-    Quit
-  ${EndIf}
-
 !ifdef FOR_ALL
   !insertmacro UseScope 1
 !else
@@ -284,16 +315,28 @@ Function .onInit
     Call PickScope
   !endif
 !endif
+  Call Lock
   Call DefaultFolder
 FunctionEnd
 
-; Started by an administrator, the app would run with the administrator's rights; through the shell it does not.
+; Started from here, the app would have the administrator's rights; the shell starts it without them. When Windows asked
+; for the password of another account, the shell is not that account's, and starting the app is left to the user.
 Function Launch
   Call IsAdmin
-  ${If} $0 = 1
-    Exec `"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"`
-  ${Else}
+  ${If} $0 = 0
     Exec `"$INSTDIR\${APP_EXE}"`
+    Return
+  ${EndIf}
+  UserInfo::GetName
+  Pop $0
+  StrCpy $1 ""
+  System::Call 'wtsapi32::WTSQuerySessionInformation(p0, i-1, i5, *p.r2, *i)i.r3' ; WTSUserName
+  ${If} $3 <> 0
+    System::Call '*$2(&w257.r1)'
+    System::Call 'wtsapi32::WTSFreeMemory(pr2)'
+  ${EndIf}
+  ${If} $0 == $1
+    Exec `"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"`
   ${EndIf}
 FunctionEnd
 
@@ -313,33 +356,88 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; Runs the uninstaller of the installed version with the switches uninstall.nsi describes.
-Function RemoveOld
-  ReadRegStr $OldDir SHCTX "${ENTRY}" "InstallLocation"
-  ${If} $OldDir == ""
+; Other users must not be able to change what everyone runs, so a new folder outside Program Files gets the permissions
+; of that one.
+Function ProtectFolder
+  StrLen $0 "$PROGRAMFILES64\"
+  StrCpy $0 $INSTDIR $0
+  ${If} $ForAll = 0
+  ${OrIf} $0 == "$PROGRAMFILES64\"
     Return
   ${EndIf}
+  ; Whoever made an empty folder owns it and could change the permissions back.
+  RMDir $INSTDIR
+  ${If} ${FileExists} "$INSTDIR\*.*"
+    Return
+  ${EndIf}
+  CreateDirectory $INSTDIR
+  StrCpy $0 $PROGRAMFILES64
+  ; SE_FILE_OBJECT, DACL_SECURITY_INFORMATION and, for the new one, PROTECTED_DACL_SECURITY_INFORMATION.
+  System::Call 'advapi32::GetNamedSecurityInfo(wr0, i1, i4, p0, p0, *p.r1, p0, *p.r2)i.r3'
+  ${If} $3 = 0
+    StrCpy $0 $INSTDIR
+    System::Call 'advapi32::SetNamedSecurityInfo(wr0, i1, i0x80000004, p0, p0, pr1, p0)'
+    System::Call 'kernel32::LocalFree(pr2)'
+  ${EndIf}
+FunctionEnd
+
+!macro StageFile REL SOURCE
+  StrCpy $R9 "${REL}"
+  ${GetParent} "$INSTDIR\.new\$R9" $0
+  CreateDirectory $0
+  File "/oname=$INSTDIR\.new\${REL}" "${SOURCE}"
+!macroend
+
+; Brings the unpacked file $R9 to its place.
+Function Place
+  Call Aside
+  ${If} $Failed = 0
+    StrCpy $1 "$INSTDIR\.new\$R9"
+    StrCpy $2 "$INSTDIR\$R9"
+    Call Move
+  ${EndIf}
+  ${If} $Failed = 0
+    IntOp $Placed $Placed + 1
+  ${EndIf}
+FunctionEnd
+
+; Undoes that for the files it was done for, which are the first $Placed ones.
+Function Unplace
+  ${If} $Placed > 0
+    IntOp $Placed $Placed - 1
+    StrCpy $1 "$INSTDIR\$R9"
+    StrCpy $2 "$INSTDIR\.new\$R9"
+    Call Move
+  ${EndIf}
+FunctionEnd
+
+; Puts the unpacked version in the place of the installed one, whose files wait in .old. $Failed is 1 when that does not
+; work, and then everything is as it was.
+Function Replace
+  StrCpy $Failed 0
+  StrCpy $Placed 0
   StrCpy $AppDir $OldDir
-  Call CloseApp
-  ${If} ${FileExists} "$OldDir\${UNINSTALLER}"
-    ${Do}
-      ClearErrors
-      ExecWait `"$OldDir\${UNINSTALLER}" /S /update _?=$OldDir` $0
-      ${If} ${Errors}
-        StrCpy $0 1
-      ${EndIf}
-      ${If} $0 = 0
-        ${Break}
-      ${EndIf}
-      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDCANCEL`
-        Call GiveUp
-      ${EndIf}
-    ${Loop}
+  !insertmacro EachInstalled Files Aside
+  StrCpy $AppDir $INSTDIR
+  !insertmacro EachFile Place
+  ${If} $Failed = 0
+    Return
   ${EndIf}
-  ${If} $OldDir != $INSTDIR
-    Delete "$OldDir\${UNINSTALLER}"
-    RMDir $OldDir
+
+  StrCpy $Failed 0
+  !insertmacro EachFile Unplace
+  !insertmacro EachFile PutBack
+  StrCpy $AppDir $OldDir
+  !insertmacro EachInstalled Files PutBack
+  ${If} $Failed = 0
+    !insertmacro RemoveTree "$OldDir\.old"
+    !insertmacro RemoveTree "$INSTDIR\.old"
   ${EndIf}
+  StrCpy $Failed 1
+FunctionEnd
+
+Function ListFile
+  WriteRegStr SHCTX "${INSTALLED}\Files" $R9 ""
 FunctionEnd
 
 ; Makes the shortcut $9 to the app. It carries the app's id, so Windows shows the app's name and icon on its
@@ -370,29 +468,15 @@ Function MakeShortcut
   Pop $0
 FunctionEnd
 
-!macro StageFolder REL
-  CreateDirectory "$INSTDIR\.new\${REL}"
-!macroend
-
-!macro StageFile REL SOURCE
-  File "/oname=$INSTDIR\.new\${REL}" "${SOURCE}"
-!macroend
-
-!macro PlaceFolder REL
-  CreateDirectory "$INSTDIR\${REL}"
-!macroend
-
-; LogicLib cannot take a file name with a backquote.
-!macro PlaceFile REL SOURCE
-  IfFileExists "$INSTDIR\.new\${REL}" 0 +3
-  Delete "$INSTDIR\${REL}"
-  Rename "$INSTDIR\.new\${REL}" "$INSTDIR\${REL}"
-!macroend
-
-; The first install makes the shortcut. Later ones move it, and leave it out when the user has deleted it.
+; The first install makes the shortcut. Later ones move it, and leave it out when the user has deleted it. Another app's
+; shortcut with this name stays as it is.
 !macro Shortcut VALUE FOLDER WANTED
-  StrCpy $9 `${FOLDER}\${APP_FILE_NAME}.lnk`
   ReadRegStr $0 SHCTX "${ENTRY}" "${VALUE}"
+  StrCpy $9 `${FOLDER}\${APP_FILE_NAME}.lnk`
+  ${If} $9 != $0
+  ${AndIf} ${FileExists} $9
+    StrCpy $9 `${FOLDER}\${APP_FILE_NAME} (2).lnk`
+  ${EndIf}
   StrCpy $1 0
   ${If} $0 == ""
     StrCpy $1 ${WANTED}
@@ -412,6 +496,7 @@ FunctionEnd
 !macroend
 
 !macro RegisterType PROGID NAME ICON
+  WriteRegStr SHCTX "${INSTALLED}\Types" "${PROGID}" ""
   WriteRegStr SHCTX "Software\Classes\${PROGID}" "" `${NAME}`
   WriteRegStr SHCTX "Software\Classes\${PROGID}\DefaultIcon" "" `"$INSTDIR\${ICON}",0`
   WriteRegStr SHCTX "Software\Classes\${PROGID}\shell\open\command" "" `"$INSTDIR\${APP_EXE}" "%1"`
@@ -419,6 +504,7 @@ FunctionEnd
 
 ; CLAIM is 1 for a type the app opens by default when nothing else does.
 !macro RegisterExtension EXTENSION PROGID CLAIM
+  WriteRegStr SHCTX "${INSTALLED}\Extensions" "${EXTENSION}" "${PROGID}"
   WriteRegStr SHCTX "Software\Classes\${EXTENSION}\OpenWithProgids" "${PROGID}" ""
   !if ${CLAIM} = 1
     ReadRegStr $0 HKCR "${EXTENSION}" ""
@@ -441,6 +527,7 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
   ${If} $1 = 1
+    WriteRegStr SHCTX "${INSTALLED}\Schemes" "${SCHEME}" $9
     WriteRegStr SHCTX "Software\Classes\${SCHEME}" "VnOwner" $9
     WriteRegStr SHCTX "Software\Classes\${SCHEME}" "" "URL:${SCHEME}"
     WriteRegStr SHCTX "Software\Classes\${SCHEME}" "URL Protocol" ""
@@ -451,38 +538,37 @@ FunctionEnd
 
 Section
   SetDetailsPrint none
+  ReadRegStr $OldDir SHCTX "${ENTRY}" "InstallLocation"
+  ${If} $OldDir == ""
+    StrCpy $OldDir $INSTDIR
+  ${EndIf}
 
   ; Asked before the long part; a silent setup closes the app only when the new version is ready.
+  StrCpy $AppDir $OldDir
   ${IfNot} ${Silent}
-    ReadRegStr $AppDir SHCTX "${ENTRY}" "InstallLocation"
-    ${If} $AppDir != ""
-      Call CloseApp
-    ${EndIf}
+    Call CloseApp
   ${EndIf}
 
   ; Unpacked beside the installed version, which stays as it is until everything is on the disk.
-  RMDir /r "$INSTDIR\.new"
-  CreateDirectory "$INSTDIR\.new"
-  !insertmacro PAYLOAD_FOLDERS StageFolder
-  !insertmacro PAYLOAD_FILES StageFile
+  !insertmacro RemoveTree "$OldDir\.old"
+  !insertmacro RemoveTree "$INSTDIR\.old"
+  !insertmacro RemoveTree "$INSTDIR\.new"
+  Call ProtectFolder
   !insertmacro StageFile "${UNINSTALLER}" "${UNINSTALLER}"
+  !insertmacro PAYLOAD_FILES StageFile
 
-  Call RemoveOld
-  StrCpy $AppDir $INSTDIR
   Call CloseApp
   ${Do}
-    ClearErrors
-    !insertmacro PAYLOAD_FOLDERS PlaceFolder
-    !insertmacro PAYLOAD_FILES PlaceFile
-    !insertmacro PlaceFile "${UNINSTALLER}" "${UNINSTALLER}"
-    ${IfNot} ${Errors}
+    Call Replace
+    ${If} $Failed = 0
       ${Break}
     ${EndIf}
     ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDCANCEL`
       Call GiveUp
     ${EndIf}
   ${Loop}
-  RMDir /r "$INSTDIR\.new"
+  Call Unregister
+  !insertmacro EachFile ListFile
 
   ; A shortcut starts the app in $OUTDIR.
   SetOutPath $INSTDIR
@@ -505,4 +591,10 @@ Section
   StrCpy $9 `${APP_ID}`
   !insertmacro URL_SCHEMES RegisterScheme
   System::Call 'shell32::SHChangeNotify(i0x08000000, i0, p0, p0)'
+
+  !insertmacro RemoveTree "$OldDir\.old"
+  !insertmacro RemoveTree "$INSTDIR\.old"
+  ${If} $OldDir != $INSTDIR
+    RMDir $OldDir
+  ${EndIf}
 SectionEnd

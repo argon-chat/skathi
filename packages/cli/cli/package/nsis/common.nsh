@@ -1,5 +1,6 @@
-; Shared by setup.nsi and uninstall.nsi. nsis.ts passes the APP_* values and the options with /D and writes
-; payload.nsh, whose macros run the macro they are given for each file, folder, file type and URL scheme.
+; Shared by setup.nsi and uninstall.nsi, which define UN: the names of an uninstaller's functions start with "un.".
+; nsis.ts passes the APP_* values and the options with /D and writes payload.nsh, whose macros run the macro they are
+; given for each file, file type and URL scheme.
 ;
 ; Texts are written in backquotes: they may hold both other quotes, and nsis.ts escapes the backquotes in them. A macro
 ; would read them a second time, so they reach LogicLib and the macros here in a variable.
@@ -38,6 +39,10 @@ VIAddVersionKey /LANG=0 "CompanyName" `${FILE_PUBLISHER}`
 VIAddVersionKey /LANG=0 "LegalCopyright" `${FILE_COPYRIGHT}`
 
 !define ENTRY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_KEY}"
+; What the installed version consists of, by which the setup of any other version replaces it: a value in Files for each
+; path in its folder, in Types for each ProgID, in Extensions for each extension, with the ProgID, and in Schemes for
+; each URL scheme, with the owner.
+!define INSTALLED "${ENTRY}\Installed"
 !define UNINSTALLER "uninstall.exe"
 
 ; Exit codes beside NSIS's own 1 (cancelled by the user) and 2 (aborted).
@@ -52,9 +57,11 @@ VIAddVersionKey /LANG=0 "LegalCopyright" `${FILE_COPYRIGHT}`
 ; 1 when the install is for every user of the computer.
 Var ForAll
 Var Args
-; The folder CloseApp looks in.
+; The app's folder, in which the functions here work.
 Var AppDir
 Var Session
+; 1 when a file could not be moved.
+Var Failed
 
 !macro UseScope ALL
   StrCpy $ForAll ${ALL}
@@ -65,17 +72,38 @@ Var Session
   !endif
 !macroend
 
-!macro TestProgram REL
-  IfFileExists "$AppDir\${REL}" 0 +6
-  ClearErrors
-  FileOpen $1 "$AppDir\${REL}" a
-  IfErrors 0 +3
-  StrCpy $0 1
-  Goto +2
-  FileClose $1
+; Calls FUNCTION for each value in a list of the installed version, with its name in $R9.
+!macro EachInstalled LIST FUNCTION
+  StrCpy $R8 0
+  ${Do}
+    EnumRegValue $R9 SHCTX "${INSTALLED}\${LIST}" $R8
+    ${If} $R9 == ""
+      ${Break}
+    ${EndIf}
+    Call ${UN}${FUNCTION}
+    IntOp $R8 $R8 + 1
+  ${Loop}
 !macroend
 
-!macro COMMON_FUNCTIONS UN
+; Calls FUNCTION for each file of this version, with its path in $R9. The uninstaller deletes itself, last of all.
+!macro EachFile FUNCTION
+  !define EACH_FILE ${FUNCTION}
+  !if "${UN}" == ""
+    !insertmacro CallForFile "${UNINSTALLER}" ""
+  !endif
+  !insertmacro PAYLOAD_FILES CallForFile
+  !undef EACH_FILE
+!macroend
+
+!macro CallForFile REL SOURCE
+  StrCpy $R9 "${REL}"
+  Call ${UN}${EACH_FILE}
+!macroend
+
+!macro RemoveTree PATH
+  StrCpy $0 "${PATH}"
+  Call ${UN}RemoveTree
+!macroend
 
 Function ${UN}IsAdmin
   UserInfo::GetAccountType
@@ -87,18 +115,33 @@ Function ${UN}IsAdmin
   ${EndIf}
 FunctionEnd
 
-; $0 is 1 when a program in $AppDir is in use: one that runs cannot be opened for writing.
-Function ${UN}InUse
-  StrCpy $0 0
-  !insertmacro PAYLOAD_PROGRAMS TestProgram
+Function ${UN}TestProgram
+  StrCpy $1 $R9 "" -4
+  ${If} $1 == ".exe"
+  ${AndIf} $R9 != "${UNINSTALLER}"
+  ${AndIf} ${FileExists} "$AppDir\$R9"
+    ClearErrors
+    FileOpen $1 "$AppDir\$R9" a
+    ${If} ${Errors}
+      StrCpy $0 1
+    ${Else}
+      FileClose $1
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
-; Puts the programs that run from $AppDir into the Restart Manager's session and counts them in $0. Given files instead,
-; the Restart Manager would also close whatever else has them open, Explorer included.
+; $0 is 1 when one of the installed version's programs runs: then it cannot be opened for writing. The search through all
+; processes below can take a second.
+Function ${UN}InUse
+  StrCpy $0 0
+  !insertmacro EachInstalled Files TestProgram
+FunctionEnd
+
+; Puts the programs that run into the Restart Manager's session and counts them in $0. Given files instead, the Restart
+; Manager would also close whatever else has them open, Explorer included.
 Function ${UN}FindPrograms
   StrCpy $0 0
   StrLen $1 "$AppDir\"
-  System::Call 'kernel32::GetCurrentProcessId()i.r9'
   System::Call '*(&i16384)p.r2'
   System::Call 'psapi::EnumProcesses(pr2, i16384, *i.r3)'
   IntOp $3 $3 - 4
@@ -109,14 +152,19 @@ Function ${UN}FindPrograms
     ${If} $6 P<> 0
       StrCpy $7 ""
       System::Call 'kernel32::QueryFullProcessImageName(pr6, i0, w.r7, *i${NSIS_MAX_STRLEN})'
-      StrCpy $7 $7 $1
-      ${If} $7 == "$AppDir\"
-      ${AndIf} $5 <> $9
-        System::Call 'kernel32::GetProcessTimes(pr6, *l.r7, *l, *l, *l)'
-        System::Call '*${SYSSTRUCT_RM_UNIQUE_PROCESS}(r5, r7)p.r8'
-        System::Call 'RSTRTMGR::RmRegisterResources(i$Session, i0, p0, i1, pr8, i0, p0)'
-        System::Free $8
-        IntOp $0 $0 + 1
+      StrCpy $8 $7 $1
+      ${If} $8 == "$AppDir\"
+        StrCpy $7 $7 "" $1
+        ClearErrors
+        ReadRegStr $8 SHCTX "${INSTALLED}\Files" $7
+        ${IfNot} ${Errors}
+        ${AndIf} $7 != "${UNINSTALLER}"
+          System::Call 'kernel32::GetProcessTimes(pr6, *l.r7, *l, *l, *l)'
+          System::Call '*${SYSSTRUCT_RM_UNIQUE_PROCESS}(r5, r7)p.r8'
+          System::Call 'RSTRTMGR::RmRegisterResources(i$Session, i0, p0, i1, pr8, i0, p0)'
+          System::Free $8
+          IntOp $0 $0 + 1
+        ${EndIf}
       ${EndIf}
       System::Call 'kernel32::CloseHandle(pr6)'
     ${EndIf}
@@ -168,7 +216,116 @@ Function ${UN}CloseApp
   ${Loop}
 FunctionEnd
 
-!macroend
+; Deletes the file or folder $0. RMDir /r would go through a junction and delete what is behind it.
+Function ${UN}RemoveTree
+  Push $1
+  Push $2
+  System::Call 'kernel32::GetFileAttributes(wr0)i.r1'
+  ${If} $1 <> -1
+    IntOp $2 $1 & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+    ${If} $2 = 0
+      Delete $0
+    ${Else}
+      IntOp $2 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+      ${If} $2 = 0
+        FindFirst $1 $2 "$0\*"
+        ${DoUntil} $2 == ""
+          ${If} $2 != "."
+          ${AndIf} $2 != ".."
+            Push $0
+            StrCpy $0 "$0\$2"
+            Call ${UN}RemoveTree
+            Pop $0
+          ${EndIf}
+          FindNext $1 $2
+        ${Loop}
+        FindClose $1
+      ${EndIf}
+      RMDir $0
+    ${EndIf}
+  ${EndIf}
+  Pop $2
+  Pop $1
+FunctionEnd
+
+; Moves the file $1 to $2, both in $AppDir: makes the folders it needs and removes the ones it leaves empty. It tries for
+; a second, because a virus scanner may hold a new file.
+Function ${UN}Move
+  ${GetParent} $2 $0
+  CreateDirectory $0
+  ${For} $0 1 10
+    ClearErrors
+    Rename $1 $2
+    ${IfNot} ${Errors}
+      ${Break}
+    ${EndIf}
+    Sleep 100
+  ${Next}
+  ${If} $0 > 10
+    StrCpy $Failed 1
+    StrCpy $1 $2
+  ${EndIf}
+  StrLen $2 $AppDir
+  ${Do}
+    ${GetParent} $1 $1
+    StrLen $0 $1
+    ${If} $0 <= $2
+      ${Break}
+    ${EndIf}
+    RMDir $1
+  ${Loop}
+FunctionEnd
+
+; Moves the file $R9 out of the way, which works for a program that runs and can be undone. A folder of that name stays.
+Function ${UN}Aside
+  ${If} $Failed = 0
+  ${AndIf} ${FileExists} "$AppDir\$R9"
+  ${AndIfNot} ${FileExists} "$AppDir\$R9\*.*"
+    StrCpy $1 "$AppDir\$R9"
+    StrCpy $2 "$AppDir\.old\$R9"
+    Call ${UN}Move
+  ${EndIf}
+FunctionEnd
+
+Function ${UN}PutBack
+  ${If} ${FileExists} "$AppDir\.old\$R9"
+  ${AndIfNot} ${FileExists} "$AppDir\$R9"
+    StrCpy $1 "$AppDir\.old\$R9"
+    StrCpy $2 "$AppDir\$R9"
+    Call ${UN}Move
+  ${EndIf}
+FunctionEnd
+
+Function ${UN}UnregisterExtension
+  ReadRegStr $1 SHCTX "${INSTALLED}\Extensions" $R9
+  DeleteRegValue SHCTX "Software\Classes\$R9\OpenWithProgids" $1
+  DeleteRegKey /ifempty SHCTX "Software\Classes\$R9\OpenWithProgids"
+  ReadRegStr $0 SHCTX "Software\Classes\$R9" ""
+  ${If} $0 == $1
+    DeleteRegValue SHCTX "Software\Classes\$R9" ""
+  ${EndIf}
+  DeleteRegKey /ifempty SHCTX "Software\Classes\$R9"
+FunctionEnd
+
+Function ${UN}UnregisterType
+  DeleteRegKey SHCTX "Software\Classes\$R9"
+FunctionEnd
+
+Function ${UN}UnregisterScheme
+  ReadRegStr $1 SHCTX "${INSTALLED}\Schemes" $R9
+  ReadRegStr $0 SHCTX "Software\Classes\$R9" "VnOwner"
+  ${If} $0 == $1
+    DeleteRegKey SHCTX "Software\Classes\$R9"
+  ${EndIf}
+FunctionEnd
+
+; Takes the installed version's file types and URL schemes out of the registry, and its lists with them.
+Function ${UN}Unregister
+  !insertmacro EachInstalled Extensions UnregisterExtension
+  !insertmacro EachInstalled Types UnregisterType
+  !insertmacro EachInstalled Schemes UnregisterScheme
+  DeleteRegKey SHCTX "${INSTALLED}"
+FunctionEnd
 
 !ifndef WIZARD
 Var Dpi
@@ -179,7 +336,7 @@ Var Dpi
   IntOp ${OUT} ${OUT} / 96
 !macroend
 
-!macro Place HWND X Y W H
+!macro SetBounds HWND X Y W H
   !insertmacro Px $R1 ${X}
   !insertmacro Px $R2 ${Y}
   !insertmacro Px $R3 ${W}
@@ -192,9 +349,7 @@ Var Dpi
   ShowWindow $R0 ${SW_HIDE}
 !macroend
 
-; The one-click window: the icon, the name, one line of text and the bar, without the wizard around them.
-!macro COMPACT_PAGE UN TEXT
-
+; The one-click window: the icon, the name, COMPACT_TEXT and the bar, without the wizard around them.
 Function ${UN}CompactPage
   System::Call 'user32::GetDpiForSystem()i.s'
   Pop $Dpi
@@ -237,20 +392,20 @@ Function ${UN}CompactPage
   System::Call 'user32::SetWindowPos(p$HWNDPARENT, p0, iR1, iR2, iR3, iR4, i0x14)'
 
   FindWindow $R9 "#32770" "" $HWNDPARENT
-  !insertmacro Place $R9 0 0 400 116
+  !insertmacro SetBounds $R9 0 0 400 116
   SetCtlColors $R9 "" 0xFFFFFF
   !insertmacro Hide $R9 1016
   !insertmacro Hide $R9 1027
 
   GetDlgItem $R8 $R9 1006
-  !insertmacro Place $R8 88 46 288 18
+  !insertmacro SetBounds $R8 88 46 288 18
   SetCtlColors $R8 0x5C5C5C 0xFFFFFF
   CreateFont $R7 "Segoe UI" 9
   SendMessage $R8 ${WM_SETFONT} $R7 1
-  SendMessage $R8 ${WM_SETTEXT} 0 `STR:${TEXT}`
+  SendMessage $R8 ${WM_SETTEXT} 0 "STR:${COMPACT_TEXT}"
 
   GetDlgItem $R8 $R9 1004
-  !insertmacro Place $R8 88 76 288 6
+  !insertmacro SetBounds $R8 88 76 288 6
 
   !insertmacro Px $R1 88
   !insertmacro Px $R2 20
@@ -270,6 +425,4 @@ Function ${UN}CompactPage
   SetCtlColors $R8 "" 0xFFFFFF
   SendMessage $R8 ${STM_SETICON} $R7 0
 FunctionEnd
-
-!macroend
 !endif

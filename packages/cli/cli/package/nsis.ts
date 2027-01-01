@@ -178,10 +178,6 @@ interface SetupFileType {
 
 /** payload.nsh: one macro for each list, which runs the macro it is given for every entry. */
 function payloadScript(files: readonly SetupFile[], types: readonly SetupFileType[], schemes: string[]): string {
-  const folders = new Set<string>();
-  for (const { path } of files) {
-    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) folders.add(path.slice(0, at));
-  }
   const macro = (name: string, entries: string[][]) =>
     [
       `!macro ${name} DO`,
@@ -192,15 +188,6 @@ function payloadScript(files: readonly SetupFile[], types: readonly SetupFileTyp
     macro(
       "PAYLOAD_FILES",
       files.map((f) => [dollars(windowsPath(f.path)), f.source]),
-    ),
-    // Subfolders first, as removing them needs.
-    macro(
-      "PAYLOAD_FOLDERS",
-      [...folders].sort((a, b) => b.length - a.length).map((f) => [dollars(windowsPath(f))]),
-    ),
-    macro(
-      "PAYLOAD_PROGRAMS",
-      files.filter((f) => /\.exe$/i.test(f.path)).map((f) => [dollars(windowsPath(f.path))]),
     ),
     macro(
       "FILE_TYPES",
@@ -313,7 +300,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const { exe, files } = buildPayload(ctx);
   const arch = MACHINES[readPe(ctx.exe).machine];
   if (!arch) throw new Error(`${ctx.exe} is neither an x64 nor an ARM64 program`);
-  const taken = files.find((f) => f.toLowerCase() === UNINSTALLER || f.toLowerCase().startsWith("file-types/"));
+  const taken = files.find((f) => /^(uninstall\.exe$|(file-types|\.new|\.old)\/)/i.test(f));
   if (taken) throw new Error(`${join(ctx.buildDir, taken)}: the name is reserved for the setup's own files; rename it`);
 
   const work = join(ctx.workDir, "nsis-build");

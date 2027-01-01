@@ -250,14 +250,14 @@ The setup is in the language of Windows when that is English, Chinese, French, G
 
 ### What it installs
 
-- **The app** goes to `%LOCALAPPDATA%\Programs\<displayName>`, or to `Program Files` for every user. When another app already has that folder, it goes to one named after `package.id`.
-- **Shortcuts** go to the Start menu and the desktop, unless `createStartMenuShortcut` or `createDesktopShortcut` is false. Keep the one in the Start menu if the app shows notifications: Windows takes their name and icon from it.
+- **The app** goes to `%LOCALAPPDATA%\Programs\<displayName>`, or to `Program Files` for every user. When another app already has that folder, it goes to one named after `package.id`. Only administrators can change an app that is installed for every user: a new folder outside `Program Files` gets the same permissions.
+- **Shortcuts** go to the Start menu and the desktop, unless `createStartMenuShortcut` or `createDesktopShortcut` is false. Keep the one in the Start menu if the app shows notifications: Windows takes their name and icon from it. Another app's shortcut with the same name stays, and this app's is then called `<displayName> (2)`.
 - **File types and URL schemes** of the `"package"` section are registered. One that another app has already stays with it; for a file type, this app is then offered under Open with.
-- **Settings › Apps** lists the app with its uninstaller, which removes all of this and leaves the app's data in `%LOCALAPPDATA%\<name>`, unless `deleteAppDataOnUninstall` is true.
+- **Settings › Apps** lists the app with its uninstaller, which removes all of this and leaves the app's data in `%LOCALAPPDATA%\<name>`, unless `deleteAppDataOnUninstall` is true. An app installed for every user always leaves its data.
 
 ### New versions
 
-The setup of a new version replaces the installed one in its folder, and asks to close the app when it is open. It unpacks the new files beside the old ones first, so when one cannot be replaced, the installed version stays as it was.
+The setup of a new version replaces the installed one in its folder, and asks to close the app when it is open. It unpacks the new files beside the old ones and deletes those only when every new one is in its place, so a setup that fails leaves the installed version as it was. Files that came into the folder later stay there.
 
 It recognises the installed version by `package.id`. Keep that, and `perMachine`, the same in every release: a setup for the current user does not replace a copy installed for everyone, nor the other way round, and the app would be there twice.
 
@@ -276,12 +276,12 @@ A one-click setup waits for the app to quit, installs the new version and starts
 
 ### From a script
 
-| Switch                        | What it does                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------- |
-| `/S`                          | No windows and no questions; an open app is closed. `uninstall.exe` takes it too. |
-| `/D=<folder>`                 | Install there. It comes last and takes no quotes, even around a path with spaces. |
-| `/run`                        | With `/S`: start the app afterwards.                                              |
-| `/allusers` or `/currentuser` | For a wizard: whom to install for, without the page that asks.                    |
+| Switch                        | What it does                                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `/S`                          | No windows and no questions; an open app is closed. `uninstall.exe` takes it too.                                                |
+| `/D=<folder>`                 | Install there: an absolute path, but not the root of a drive. It comes last and takes no quotes, even around a path with spaces. |
+| `/run`                        | With `/S`: start the app afterwards.                                                                                             |
+| `/allusers` or `/currentuser` | For a wizard: whom to install for, without the page that asks.                                                                   |
 
 | Exit code | Meaning                                                        |
 | --------- | -------------------------------------------------------------- |
