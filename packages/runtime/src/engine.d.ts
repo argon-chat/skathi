@@ -1092,5 +1092,25 @@ interface AudioContext {
   ): SkNativeAudioWorkletNode;
 }
 declare var AudioContext: { new (): AudioContext; prototype: AudioContext };
-/** Declared so a probe compiles; there is no offline rendering. */
-declare var OfflineAudioContext: undefined;
+
+interface OfflineAudioContextOptions {
+  numberOfChannels?: number;
+  length: number;
+  sampleRate: number;
+}
+interface OfflineAudioCompletionEvent extends Event {
+  readonly renderedBuffer: AudioBuffer;
+}
+interface OfflineAudioContext extends AudioContext, EventTarget {
+  readonly length: number;
+  oncomplete: ((event: OfflineAudioCompletionEvent) => void) | null;
+  startRendering(): Promise<AudioBuffer>;
+  /** Offline rendering runs uninterrupted. Both suspend and resume reject with NotSupportedError. */
+  suspend(suspendTime?: number): Promise<never>;
+  resume(): Promise<never>;
+}
+declare var OfflineAudioContext: {
+  new (numberOfChannels: number, length: number, sampleRate: number): OfflineAudioContext;
+  new (options: OfflineAudioContextOptions): OfflineAudioContext;
+  prototype: OfflineAudioContext;
+};
