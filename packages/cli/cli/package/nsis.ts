@@ -300,7 +300,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const { exe, files } = buildPayload(ctx);
   const arch = MACHINES[readPe(ctx.exe).machine];
   if (!arch) throw new Error(`${ctx.exe} is neither an x64 nor an ARM64 program`);
-  const taken = files.find((f) => /^(uninstall\.exe$|(file-types|\.new|\.old)\/)/i.test(f));
+  const taken = files.find((f) => /^(uninstall\.exe$|file-types\/)/i.test(f));
   if (taken) throw new Error(`${join(ctx.buildDir, taken)}: the name is reserved for the setup's own files; rename it`);
 
   const work = join(ctx.workDir, "nsis-build");

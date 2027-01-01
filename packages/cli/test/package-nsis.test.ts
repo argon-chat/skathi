@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -112,6 +113,8 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
   const odd = join("sub $dir", "`100%` it's 日本.txt");
   const dir = join(tmp(), "It's $5 installed");
   const exe = join(dir, "Notes.exe");
+  const menu = join(process.env[hive === "HKLM" ? "ProgramData" : "APPDATA"]!, "Microsoft/Windows/Start Menu/Programs");
+  const otherShortcut = join(menu, `${displayName.replaceAll('"', "-")}.lnk`);
 
   const keys = tmp();
   const fixture = signingFixture(keys);
@@ -180,16 +183,19 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
   try {
     const first = await pack("1.0.0", "first.txt");
     const second = await pack("1.1.0", "second.txt");
+    writeFileSync(otherShortcut, "another app's");
+    mkdirSync(dir);
     expect(await run(first, `/S /D=${dir}`)).toBe(0);
     expectInstalled("1.0.0", "first.txt");
     for (const path of [first, exe, join(dir, "uninstall.exe")]) {
       expect(signatureThumbprints(path)).toEqual(fixture.thumbprints);
     }
     if (hive === "HKLM") {
-      const sameAccess = `
-$a, $b = $env:SK_TEST_DIR, $env:ProgramFiles | ForEach-Object { (Get-Acl -LiteralPath $_).Access | Out-String }
-$a -eq $b`;
-      expect(powershell(sameAccess, { SK_TEST_DIR: dir })).toBe("True");
+      const onlyAdministrators = `
+$app, $programs = $env:SK_TEST_DIR, $env:ProgramFiles | ForEach-Object { Get-Acl -LiteralPath $_ }
+$owner = $app.GetOwner([Security.Principal.SecurityIdentifier]).Value
+$owner -eq 'S-1-5-32-544' -and ($app.Access | Out-String) -eq ($programs.Access | Out-String)`;
+      expect(powershell(onlyAdministrators, { SK_TEST_DIR: dir })).toBe("True");
     }
 
     const copy = join(tmp(), "copy");
@@ -197,17 +203,26 @@ $a -eq $b`;
     await uninstall(copy);
     expect(existsSync(copy)).toBe(false);
 
+    const expectBlockedBy = async (path: string) => {
+      const release = await hold(join(dir, path));
+      const code = await run(second, "/S");
+      await release();
+      expect(code).toBe(2);
+    };
     const theirs = join(dir, "second.txt");
     writeFileSync(theirs, "the user's");
-    for (const path of ["assets.skpk", "second.txt"]) {
-      const release = await hold(join(dir, path));
-      const blocked = await run(second, "/S");
-      await release();
-      expect(blocked).toBe(2);
-    }
+    await expectBlockedBy("assets.skpk");
+    await expectBlockedBy("second.txt");
     expect(readFileSync(theirs, "utf8")).toBe("the user's");
     rmSync(theirs);
     expectInstalled("1.0.0", "first.txt");
+
+    // A setup that is stopped while it replaces the files leaves the only copy of some here.
+    const onlyCopy = join(dir, `.setup-${id}`, "1", "assets.skpk");
+    mkdirSync(dirname(onlyCopy), { recursive: true });
+    renameSync(join(dir, "assets.skpk"), onlyCopy);
+    await expectBlockedBy("first.txt");
+    expect(readFileSync(onlyCopy, "utf8")).toBe("1.0.0");
 
     // In a hidden console of its own: a program without any window is stopped only after 30 seconds.
     const app = powershell(
@@ -217,9 +232,12 @@ $a -eq $b`;
     expect(await run(second, "/S")).toBe(0);
     expect(() => process.kill(Number(app), 0)).toThrow();
     expectInstalled("1.1.0", "second.txt");
+    await uninstall(dir);
+    expect(readFileSync(otherShortcut, "utf8")).toBe("another app's");
   } finally {
     await server.stop(true);
-    if (existsSync(dir)) await uninstall(dir);
+    if (existsSync(exe)) await uninstall(dir);
+    rmSync(otherShortcut, { force: true });
   }
   expect(existsSync(dir)).toBe(false);
   expect(Object.values(installed(hive, id, scheme)).filter((v) => v !== null)).toEqual([]);

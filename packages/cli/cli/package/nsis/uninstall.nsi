@@ -90,8 +90,9 @@ FunctionEnd
 
 !macro RemoveShortcut VALUE
   ReadRegStr $0 SHCTX "${ENTRY}" "${VALUE}"
-  ${If} $0 != ""
-    Delete $0
+  Call un.IsOwnShortcut
+  ${If} $1 = 1
+    !insertmacro Remove $0
   ${EndIf}
 !macroend
 
@@ -101,18 +102,20 @@ Section "Uninstall"
   StrCpy $AppDir $INSTDIR
   Call un.CloseApp
 
-  !insertmacro RemoveTree "$INSTDIR\.old"
   StrCpy $Failed 0
+  Call un.NameOld
   !insertmacro EachFile Aside
   ${If} $Failed = 1
     StrCpy $Failed 0
     !insertmacro EachFile PutBack
     ${If} $Failed = 0
-      !insertmacro RemoveTree "$INSTDIR\.old"
+      !insertmacro Remove "$INSTDIR\$Old"
+      RMDir "$INSTDIR\${WORK}"
     ${EndIf}
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDOK
     Call un.GiveUp
   ${EndIf}
+  !insertmacro EachFile DropFolders
 
   ${If} $Registered = 1
     Call un.Unregister
@@ -124,14 +127,14 @@ Section "Uninstall"
     DeleteRegKey SHCTX "${ENTRY}"
 !ifdef DELETE_DATA
     ${If} $ForAll = 0
-      !insertmacro RemoveTree "$LOCALAPPDATA\${APP_DATA_FOLDER}"
+      !insertmacro Remove "$LOCALAPPDATA\${APP_DATA_FOLDER}"
     ${EndIf}
 !endif
     System::Call 'shell32::SHChangeNotify(i0x08000000, i0, p0, p0)'
   ${EndIf}
 
-  !insertmacro RemoveTree "$INSTDIR\.old"
-  !insertmacro RemoveTree "$INSTDIR\.new"
-  Delete "$INSTDIR\${UNINSTALLER}"
-  RMDir $INSTDIR
+  !insertmacro Remove "$INSTDIR\${WORK}"
+  !insertmacro Remove "$INSTDIR\${UNINSTALLER}"
+  StrCpy $0 $INSTDIR
+  Call un.RemoveFolder
 SectionEnd

@@ -66,16 +66,32 @@ Function InstallPage
   SendMessage $0 ${PBM_SETMARQUEE} 1 0
 FunctionEnd
 
+Function CleanUp
+  !insertmacro Remove "$INSTDIR\${WORK}\new"
+  RMDir "$INSTDIR\${WORK}"
+  StrCpy $0 $INSTDIR
+  Call RemoveFolder
+FunctionEnd
+
 Function GiveUp
-  !insertmacro RemoveTree "$INSTDIR\.new"
-  RMDir $INSTDIR
+  Call CleanUp
   SetErrorLevel 2
   Quit
 FunctionEnd
 
+; Calls FUNCTION until it leaves $Failed at 0 or the user gives up.
+!macro Insist FUNCTION
+  ${Do}
+    Call ${FUNCTION}
+    ${If} $Failed = 0
+      ${Break}
+    ${EndIf}
+    Call AskRetry
+  ${Loop}
+!macroend
+
 Function .onInstFailed
-  !insertmacro RemoveTree "$INSTDIR\.new"
-  RMDir $INSTDIR
+  Call CleanUp
 !ifndef WIZARD
   SetErrorLevel 2
   Quit
@@ -104,19 +120,37 @@ Function Lock
   ${EndIf}
 FunctionEnd
 
-; $0 is 1 when $INSTDIR holds anything but the unpacked files of a setup that was stopped.
+; $0 is 1 when $INSTDIR holds anything but ${WORK}.
 Function HoldsFiles
   StrCpy $0 0
   FindFirst $1 $2 "$INSTDIR\*"
   ${DoUntil} $2 == ""
     ${If} $2 != "."
     ${AndIf} $2 != ".."
-    ${AndIf} $2 != ".new"
+    ${AndIf} $2 != "${WORK}"
       StrCpy $0 1
     ${EndIf}
     FindNext $1 $2
   ${Loop}
   FindClose $1
+FunctionEnd
+
+; $0 is 1 when $INSTDIR holds files of something else. Beside ${WORK} they are from a setup of this app that was stopped.
+Function IsTaken
+  Call HoldsFiles
+  ${If} ${FileExists} "$INSTDIR\${WORK}\*.*"
+    StrCpy $0 0
+  ${EndIf}
+FunctionEnd
+
+; Picks the app's folder in $3. The one with its name may be another app's, such as the version of this one that was made
+; with Electron, whose uninstaller removes everything in it.
+Function OwnFolder
+  StrCpy $INSTDIR "$3\${APP_FILE_NAME}"
+  Call IsTaken
+  ${If} $0 = 1
+    StrCpy $INSTDIR "$3\${APP_KEY}"
+  ${EndIf}
 FunctionEnd
 
 Function DefaultFolder
@@ -137,19 +171,13 @@ Function DefaultFolder
       StrCpy $3 "$LOCALAPPDATA\Programs"
     ${EndIf}
   ${EndIf}
-  StrCpy $INSTDIR "$3\${APP_FILE_NAME}"
-  ; That may be the folder of another app with this name, such as the version of this one that was made with Electron,
-  ; whose uninstaller removes everything in it.
-  Call HoldsFiles
-  ${If} $0 = 1
-    StrCpy $INSTDIR "$3\${APP_KEY}"
-  ${EndIf}
+  Call OwnFolder
 FunctionEnd
 
 !ifdef WIZARD
-; Starts this setup again as an administrator and quits. Returns when the user declines.
+; Starts this setup again as an administrator, with the switch $1, and quits. Returns when the user declines.
 Function Elevate
-  StrCpy $0 "/allusers /accepted $Args"
+  StrCpy $0 "/allusers $1 $Args"
   ${If} $Given != ""
     StrCpy $0 "$0 /D=$Given"
   ${EndIf}
@@ -201,6 +229,7 @@ Function PickScope
     ${If} ${Silent}
       SetErrorLevel ${ERROR_ELEVATION_REQUIRED}
     ${Else}
+      StrCpy $1 ""
       Call Elevate
       SetErrorLevel 1
     ${EndIf}
@@ -252,6 +281,8 @@ Function ModePageLeave
   ${If} $0 = ${BST_CHECKED}
     Call IsAdmin
     ${If} $0 = 0
+      ; The license page comes before this one.
+      StrCpy $1 "/accepted"
       Call Elevate
       Abort
     ${EndIf}
@@ -269,9 +300,12 @@ FunctionEnd
 Function FolderPageLeave
   ReadRegStr $0 SHCTX "${ENTRY}" "InstallLocation"
   ${If} $0 != $INSTDIR
-    Call HoldsFiles
+    Call IsTaken
     ${If} $0 = 1
-      StrCpy $INSTDIR "$INSTDIR\${APP_FILE_NAME}"
+      StrCpy $3 $INSTDIR
+      Call OwnFolder
+      ; When it closes, the page sets $INSTDIR to its text again.
+      ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -356,8 +390,9 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; Other users must not be able to change what everyone runs, so a new or empty folder outside Program Files gets the
-; permissions of that one. Its owner could change them back, and becomes the administrators' group.
+; Other users must not be able to change what everyone runs, so a new folder outside Program Files is made with the
+; permissions of that one. An empty one is replaced, because whoever made it could still change it. $Failed is 1 when it
+; cannot be.
 Function ProtectFolder
   StrLen $0 "$PROGRAMFILES64\"
   StrCpy $0 $INSTDIR $0
@@ -369,31 +404,47 @@ Function ProtectFolder
   ${If} $0 = 1
     Return
   ${EndIf}
-  CreateDirectory $INSTDIR
+  !insertmacro Remove "$INSTDIR\${WORK}"
+  StrCpy $0 $INSTDIR
+  Call RemoveFolder
+  ${GetParent} $INSTDIR $0
+  CreateDirectory $0
   StrCpy $0 $PROGRAMFILES64
-  ; SE_FILE_OBJECT; DACL_SECURITY_INFORMATION and below also OWNER_ and PROTECTED_DACL_SECURITY_INFORMATION.
-  System::Call 'advapi32::GetNamedSecurityInfo(wr0, i1, i4, p0, p0, *p.r1, p0, *p.r2)i.r3'
-  ${If} $3 = 0
-    System::Call 'advapi32::ConvertStringSidToSid(w "BA", *p.r4)'
+  StrCpy $4 0
+  System::Call 'advapi32::GetNamedSecurityInfo(wr0, i1, i4, p0, p0, p0, p0, *p.r1)i.r2' ; SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
+  ${If} $2 = 0
     StrCpy $0 $INSTDIR
-    System::Call 'advapi32::SetNamedSecurityInfo(wr0, i1, i0x80000005, pr4, p0, pr1, p0)'
-    System::Call 'kernel32::LocalFree(pr4)'
-    System::Call 'kernel32::LocalFree(pr2)'
+    System::Call '*(i12, pr1, i0)p.r3' ; SECURITY_ATTRIBUTES
+    System::Call 'kernel32::CreateDirectory(wr0, pr3)i.r4'
+    System::Free $3
+    System::Call 'kernel32::LocalFree(pr1)'
+  ${EndIf}
+  ${If} $4 = 0
+    StrCpy $Failed 1
+  ${EndIf}
+FunctionEnd
+
+; Makes room for the unpacked files. $Failed is 1 when older ones cannot be deleted.
+Function Prepare
+  StrCpy $Failed 0
+  !insertmacro Remove "$INSTDIR\${WORK}\new"
+  Call ProtectFolder
+  ${If} ${FileExists} "$INSTDIR\${WORK}\new\*.*"
+    StrCpy $Failed 1
   ${EndIf}
 FunctionEnd
 
 !macro StageFile REL SOURCE
-  StrCpy $R9 "${REL}"
-  ${GetParent} "$INSTDIR\.new\$R9" $0
-  CreateDirectory $0
-  File "/oname=$INSTDIR\.new\${REL}" "${SOURCE}"
+  StrCpy $2 "$INSTDIR\${WORK}\new\${REL}"
+  Call MakeFolder
+  File "/oname=$INSTDIR\${WORK}\new\${REL}" "${SOURCE}"
 !macroend
 
 ; Brings the unpacked file $R9 to its place.
 Function Place
   Call Aside
   ${If} $Failed = 0
-    StrCpy $1 "$INSTDIR\.new\$R9"
+    StrCpy $1 "$INSTDIR\${WORK}\new\$R9"
     StrCpy $2 "$INSTDIR\$R9"
     Call Move
   ${EndIf}
@@ -407,18 +458,20 @@ Function Unplace
   ${If} $Placed > 0
     IntOp $Placed $Placed - 1
     StrCpy $1 "$INSTDIR\$R9"
-    StrCpy $2 "$INSTDIR\.new\$R9"
+    StrCpy $2 "$INSTDIR\${WORK}\new\$R9"
     Call Move
   ${EndIf}
 FunctionEnd
 
-; Puts the unpacked version in the place of the installed one, whose files wait in .old. $Failed is 1 when that does not
-; work, and then everything is as it was.
+; Puts the unpacked version in the place of the installed one. $Failed is 1 when that does not work, and then everything is
+; as it was.
 Function Replace
   StrCpy $Failed 0
   StrCpy $Placed 0
+  Call NameOld
   StrCpy $AppDir $OldDir
   !insertmacro EachInstalled Files Aside
+  !insertmacro EachInstalled Files DropFolders
   StrCpy $AppDir $INSTDIR
   !insertmacro EachFile Place
   ${If} $Failed = 0
@@ -427,12 +480,14 @@ Function Replace
 
   StrCpy $Failed 0
   !insertmacro EachFile Unplace
+  !insertmacro EachFile DropFolders
   !insertmacro EachFile PutBack
   StrCpy $AppDir $OldDir
   !insertmacro EachInstalled Files PutBack
   ${If} $Failed = 0
-    !insertmacro RemoveTree "$OldDir\.old"
-    !insertmacro RemoveTree "$INSTDIR\.old"
+    !insertmacro Remove "$OldDir\$Old"
+    RMDir "$OldDir\${WORK}"
+    !insertmacro Remove "$INSTDIR\$Old"
   ${EndIf}
   StrCpy $Failed 1
 FunctionEnd
@@ -473,25 +528,24 @@ FunctionEnd
 ; shortcut with this name stays as it is.
 !macro Shortcut VALUE FOLDER WANTED
   ReadRegStr $0 SHCTX "${ENTRY}" "${VALUE}"
-  StrCpy $9 `${FOLDER}\${APP_FILE_NAME}.lnk`
-  ${If} $9 != $0
-  ${AndIf} ${FileExists} $9
-    StrCpy $9 `${FOLDER}\${APP_FILE_NAME} (2).lnk`
-  ${EndIf}
-  StrCpy $1 0
-  ${If} $0 == ""
-    StrCpy $1 ${WANTED}
-  ${ElseIf} ${FileExists} $0
-    StrCpy $1 1
-    ${If} $0 != $9
-      Delete $0
-    ${EndIf}
+  StrCpy $1 ${WANTED}
+  ${If} $0 != ""
+    Call IsOwnShortcut
   ${EndIf}
   ${If} $1 = 1
+    StrCpy $9 `${FOLDER}\${APP_FILE_NAME}.lnk`
+    ${DoUntil} $9 == $0
+      ${IfNot} ${FileExists} $9
+        ${Break}
+      ${EndIf}
+      IntOp $1 $1 + 1
+      StrCpy $9 `${FOLDER}\${APP_FILE_NAME} ($1).lnk`
+    ${Loop}
+    ${If} $0 != ""
+    ${AndIf} $0 != $9
+      !insertmacro Remove $0
+    ${EndIf}
     Call MakeShortcut
-  ${EndIf}
-  ${If} $0 != ""
-  ${OrIf} $1 = 1
     WriteRegStr SHCTX "${ENTRY}" "${VALUE}" $9
   ${EndIf}
 !macroend
@@ -539,6 +593,10 @@ FunctionEnd
 
 Section
   SetDetailsPrint none
+  ; A shortcut's path is compared with this folder, and has no ".." or double backslash, as /D= may have.
+  StrCpy $0 $INSTDIR
+  System::Call 'kernel32::GetFullPathName(wr0, i${NSIS_MAX_STRLEN}, w.r1, p0)'
+  StrCpy $INSTDIR $1
   ReadRegStr $OldDir SHCTX "${ENTRY}" "InstallLocation"
   ${If} $OldDir == ""
     StrCpy $OldDir $INSTDIR
@@ -551,23 +609,12 @@ Section
   ${EndIf}
 
   ; Unpacked beside the installed version, which stays as it is until everything is on the disk.
-  !insertmacro RemoveTree "$OldDir\.old"
-  !insertmacro RemoveTree "$INSTDIR\.old"
-  !insertmacro RemoveTree "$INSTDIR\.new"
-  Call ProtectFolder
+  !insertmacro Insist Prepare
   !insertmacro StageFile "${UNINSTALLER}" "${UNINSTALLER}"
   !insertmacro PAYLOAD_FILES StageFile
 
   Call CloseApp
-  ${Do}
-    Call Replace
-    ${If} $Failed = 0
-      ${Break}
-    ${EndIf}
-    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDCANCEL`
-      Call GiveUp
-    ${EndIf}
-  ${Loop}
+  !insertmacro Insist Replace
   Call Unregister
   !insertmacro EachFile ListFile
 
@@ -593,9 +640,10 @@ Section
   !insertmacro URL_SCHEMES RegisterScheme
   System::Call 'shell32::SHChangeNotify(i0x08000000, i0, p0, p0)'
 
-  !insertmacro RemoveTree "$OldDir\.old"
-  !insertmacro RemoveTree "$INSTDIR\.old"
+  !insertmacro Remove "$OldDir\${WORK}"
+  !insertmacro Remove "$INSTDIR\${WORK}"
   ${If} $OldDir != $INSTDIR
-    RMDir $OldDir
+    StrCpy $0 $OldDir
+    Call RemoveFolder
   ${EndIf}
 SectionEnd

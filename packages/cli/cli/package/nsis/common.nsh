@@ -44,6 +44,9 @@ VIAddVersionKey /LANG=0 "LegalCopyright" `${FILE_COPYRIGHT}`
 ; each URL scheme, with the owner.
 !define INSTALLED "${ENTRY}\Installed"
 !define UNINSTALLER "uninstall.exe"
+; The setup's own folder in the app's, for the unpacked files and the ones they replace. Only a setup that succeeds empties
+; it: after one that was stopped it can hold the only copy of the installed version's files.
+!define WORK ".setup-${APP_KEY}"
 
 ; Exit codes beside NSIS's own 1 (cancelled by the user) and 2 (aborted).
 !define ERROR_ELEVATION_REQUIRED 740
@@ -59,6 +62,10 @@ Var ForAll
 Var Args
 ; The app's folder, in which the functions here work.
 Var AppDir
+; The folder in it for the files that are moved out of the way.
+Var Old
+; How many of the installed version's programs run.
+Var Running
 Var Session
 ; 1 when a file could not be moved.
 Var Failed
@@ -72,8 +79,10 @@ Var Failed
   !endif
 !macroend
 
-; Calls FUNCTION for each value in a list of the installed version, with its name in $R9.
+; Calls FUNCTION for each value in a list of the installed version, with its name in $R9. $R7 is empty at first, and
+; FUNCTION can keep something there.
 !macro EachInstalled LIST FUNCTION
+  StrCpy $R7 ""
   StrCpy $R8 0
   ${Do}
     EnumRegValue $R9 SHCTX "${INSTALLED}\${LIST}" $R8
@@ -85,8 +94,9 @@ Var Failed
   ${Loop}
 !macroend
 
-; Calls FUNCTION for each file of this version, with its path in $R9. The uninstaller deletes itself, last of all.
+; The same for each file of this version, with its path in $R9. The uninstaller deletes itself, last of all.
 !macro EachFile FUNCTION
+  StrCpy $R7 ""
   !define EACH_FILE ${FUNCTION}
   !if "${UN}" == ""
     !insertmacro CallForFile "${UNINSTALLER}" ""
@@ -100,9 +110,9 @@ Var Failed
   Call ${UN}${EACH_FILE}
 !macroend
 
-!macro RemoveTree PATH
+!macro Remove PATH
   StrCpy $0 "${PATH}"
-  Call ${UN}RemoveTree
+  Call ${UN}Remove
 !macroend
 
 Function ${UN}IsAdmin
@@ -115,108 +125,113 @@ Function ${UN}IsAdmin
   ${EndIf}
 FunctionEnd
 
-Function ${UN}TestProgram
-  StrCpy $1 $R9 "" -4
-  ${If} $1 == ".exe"
-  ${AndIf} $R9 != "${UNINSTALLER}"
-  ${AndIf} ${FileExists} "$AppDir\$R9"
-    ClearErrors
-    FileOpen $1 "$AppDir\$R9" a
-    ${If} ${Errors}
-      StrCpy $0 1
-    ${Else}
-      FileClose $1
-    ${EndIf}
+; Lets the user close what holds the app's files, or gives up.
+Function ${UN}AskRetry
+  ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDCANCEL`
+    Call ${UN}GiveUp
   ${EndIf}
 FunctionEnd
 
-; $0 is 1 when one of the installed version's programs runs: then it cannot be opened for writing. The search through all
-; processes below can take a second.
-Function ${UN}InUse
-  StrCpy $0 0
-  !insertmacro EachInstalled Files TestProgram
-FunctionEnd
+; Counts the processes that run the program $R9 and puts them into the Restart Manager's session, when there is one. Given
+; the file instead, the Restart Manager would also close whatever else has it open, Explorer included.
+Function ${UN}FindProgram
+  StrCpy $0 $R9 "" -4
+  ${If} $0 != ".exe"
+  ${OrIf} $R9 == "${UNINSTALLER}"
+  ${OrIfNot} ${FileExists} "$AppDir\$R9"
+    Return
+  ${EndIf}
+  ; A program that runs cannot be opened for writing, which is faster to find out than who runs it.
+  ClearErrors
+  FileOpen $0 "$AppDir\$R9" a
+  ${IfNot} ${Errors}
+    FileClose $0
+    Return
+  ${EndIf}
 
-; Puts the programs that run into the Restart Manager's session and counts them in $0. Given files instead, the Restart
-; Manager would also close whatever else has them open, Explorer included.
-Function ${UN}FindPrograms
-  StrCpy $0 0
-  StrLen $1 "$AppDir\"
-  System::Call '*(&i16384)p.r2'
-  System::Call 'psapi::EnumProcesses(pr2, i16384, *i.r3)'
-  IntOp $3 $3 - 4
-  ${ForEach} $4 0 $3 + 4
-    IntPtrOp $5 $2 + $4
-    System::Call '*$5(i.r5)'
-    System::Call 'kernel32::OpenProcess(i0x1000, i0, ir5)p.r6'
-    ${If} $6 P<> 0
+  ${GetFileName} $R9 $R6
+  StrCpy $0 "$AppDir\$R9"
+  System::Call 'kernel32::CreateFile(wr0, i0x80, i7, p0, i3, i0, p0)p.r1' ; FILE_READ_ATTRIBUTES, OPEN_EXISTING
+  System::Call '*(p, p)p.r2' ; IO_STATUS_BLOCK
+  System::Call '*(&i4096)p.r3'
+  System::Call 'ntdll::NtQueryInformationFile(pr1, pr2, pr3, i4096, i47)' ; FileProcessIdsUsingFileInformation
+  System::Call 'kernel32::CloseHandle(pr1)'
+  System::Call '*$3(i.r4)'
+  ${For} $5 1 $4
+    IntOp $6 $5 * ${NSIS_PTR_SIZE}
+    IntPtrOp $6 $3 + $6
+    System::Call '*$6(i.r6)'
+    System::Call 'kernel32::OpenProcess(i0x1000, i0, ir6)p.r1' ; PROCESS_QUERY_LIMITED_INFORMATION
+    ${If} $1 P<> 0
       StrCpy $7 ""
-      System::Call 'kernel32::QueryFullProcessImageName(pr6, i0, w.r7, *i${NSIS_MAX_STRLEN})'
-      StrCpy $8 $7 $1
-      ${If} $8 == "$AppDir\"
-        StrCpy $7 $7 "" $1
-        ClearErrors
-        ReadRegStr $8 SHCTX "${INSTALLED}\Files" $7
-        ${IfNot} ${Errors}
-        ${AndIf} $7 != "${UNINSTALLER}"
-          System::Call 'kernel32::GetProcessTimes(pr6, *l.r7, *l, *l, *l)'
-          System::Call '*${SYSSTRUCT_RM_UNIQUE_PROCESS}(r5, r7)p.r8'
-          System::Call 'RSTRTMGR::RmRegisterResources(i$Session, i0, p0, i1, pr8, i0, p0)'
-          System::Free $8
-          IntOp $0 $0 + 1
-        ${EndIf}
+      System::Call 'kernel32::QueryFullProcessImageName(pr1, i0, w.r7, *i${NSIS_MAX_STRLEN})'
+      ${GetFileName} $7 $7
+      ${If} $7 == $R6
+        System::Call 'kernel32::GetProcessTimes(pr1, *l.r7, *l, *l, *l)'
+        System::Call '*${SYSSTRUCT_RM_UNIQUE_PROCESS}(r6, r7)p.r8'
+        System::Call 'RSTRTMGR::RmRegisterResources(i$Session, i0, p0, i1, pr8, i0, p0)'
+        System::Free $8
+        IntOp $Running $Running + 1
       ${EndIf}
-      System::Call 'kernel32::CloseHandle(pr6)'
+      System::Call 'kernel32::CloseHandle(pr1)'
     ${EndIf}
   ${Next}
   System::Free $2
+  System::Free $3
 FunctionEnd
 
-; Closes those programs, asking first, and gives up when the user declines or one of them stays. They are asked as
-; Windows asks at the end of a session, and the ones that do not answer are stopped.
+Function ${UN}FindPrograms
+  ; SeDebugPrivilege shows an administrator's setup what other users run.
+  System::Call 'ntdll::RtlAdjustPrivilege(i20, i1, i0, *i)'
+  StrCpy $Running 0
+  !insertmacro EachInstalled Files FindProgram
+FunctionEnd
+
+; Closes the installed version's programs, asking first, and gives up when the user declines or one of them stays. They
+; are asked as Windows asks at the end of a session, and the ones that do not answer are stopped.
 Function ${UN}CloseApp
 !if "${UN}" == ""
   ; An app that starts its own update is still on its way out.
   ${For} $R0 1 10
-    Call InUse
-    ${If} $0 = 0
+    Call FindPrograms
+    ${If} $Running = 0
       Return
     ${EndIf}
     Sleep 200
   ${Next}
 !endif
-  StrCpy $R0 0
+  Call ${UN}FindPrograms
+  ${If} $Running = 0
+    Return
+  ${EndIf}
+  ${If} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(AppRunning)" /SD IDOK IDCANCEL`
+    Call ${UN}GiveUp
+  ${EndIf}
   ${Do}
-    Call ${UN}InUse
-    ${If} $0 = 0
-      Return
-    ${EndIf}
     !insertmacro RestartManager_StartSession $Session
     Call ${UN}FindPrograms
-    ${If} $0 = 0
-      !insertmacro RestartManager_EndSession $Session
+    !insertmacro RestartManager_Shutdown $Session
+    !insertmacro RestartManager_EndSession $Session
+    Call ${UN}FindPrograms
+    ${If} $Running = 0
       Return
     ${EndIf}
-    StrCpy $0 1
-    ${If} $R0 = 0
-      ${If} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(AppRunning)" /SD IDOK IDCANCEL`
-        StrCpy $0 0
-      ${EndIf}
-    ${ElseIf} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDCANCEL`
-      StrCpy $0 0
-    ${EndIf}
-    ${If} $0 = 1
-      !insertmacro RestartManager_Shutdown $Session
-    ${EndIf}
-    !insertmacro RestartManager_EndSession $Session
-    ${If} $0 = 0
-      Call ${UN}GiveUp
-    ${EndIf}
-    StrCpy $R0 1
+    Call ${UN}AskRetry
   ${Loop}
 FunctionEnd
 
-; Deletes the file or folder $0. RMDir /r would go through a junction and delete what is behind it.
+; Deletes the file or folder $0. It tries for a second, because a virus scanner or Explorer may be reading there.
+Function ${UN}Remove
+  ${For} $1 1 10
+    Call ${UN}RemoveTree
+    ${IfNot} ${FileExists} $0
+      ${Break}
+    ${EndIf}
+    Sleep 100
+  ${Next}
+FunctionEnd
+
+; RMDir /r would go through a junction and delete what is behind it.
 Function ${UN}RemoveTree
   Push $1
   Push $2
@@ -248,32 +263,62 @@ Function ${UN}RemoveTree
   Pop $1
 FunctionEnd
 
-; Moves the file $1 to $2, both in $AppDir: makes the folders it needs and removes the ones it leaves empty. It tries for
-; a second, because a virus scanner may hold a new file.
-Function ${UN}Move
+; Removes the folder $0 when it is empty. RMDir would also take a junction away, whatever is behind it.
+Function ${UN}RemoveFolder
+  System::Call 'kernel32::GetFileAttributes(wr0)i.r1'
+  IntOp $1 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+  ${If} $1 = 0
+    RMDir $0
+  ${EndIf}
+FunctionEnd
+
+; Removes the folders in $AppDir that the file $R9 was in, as far as they are empty. $R7 is the folder of the last file.
+Function ${UN}DropFolders
+  ${GetParent} "$AppDir\$R9" $0
+  ${If} $0 == $R7
+    Return
+  ${EndIf}
+  StrCpy $R7 $0
+  StrLen $2 $AppDir
+  ${Do}
+    StrLen $1 $0
+    ${If} $1 <= $2
+      Return
+    ${EndIf}
+    Call ${UN}RemoveFolder
+    ${If} ${FileExists} "$0\*.*"
+      Return
+    ${EndIf}
+    ${GetParent} $0 $0
+  ${Loop}
+FunctionEnd
+
+; Makes the folder of the file $2. CreateDirectory takes much longer than a look at whether it is there.
+Function ${UN}MakeFolder
   ${GetParent} $2 $0
-  CreateDirectory $0
+  ${IfNot} ${FileExists} "$0\*.*"
+    CreateDirectory $0
+  ${EndIf}
+FunctionEnd
+
+; Moves the file $1 to $2. It tries for a second, because a virus scanner may hold a new file.
+Function ${UN}Move
+  Call ${UN}MakeFolder
   ${For} $0 1 10
     ClearErrors
     Rename $1 $2
     ${IfNot} ${Errors}
-      ${Break}
+      Return
     ${EndIf}
     Sleep 100
   ${Next}
-  ${If} $0 > 10
-    StrCpy $Failed 1
-    StrCpy $1 $2
-  ${EndIf}
-  StrLen $2 $AppDir
-  ${Do}
-    ${GetParent} $1 $1
-    StrLen $0 $1
-    ${If} $0 <= $2
-      ${Break}
-    ${EndIf}
-    RMDir $1
-  ${Loop}
+  StrCpy $Failed 1
+FunctionEnd
+
+; Each run has a folder of its own for the old files: one from before can hold some that a program still uses.
+Function ${UN}NameOld
+  System::Call 'kernel32::GetTickCount()i.r0'
+  StrCpy $Old "${WORK}\$0"
 FunctionEnd
 
 ; Moves the file $R9 out of the way, which works for a program that runs and can be undone. A folder of that name stays.
@@ -282,17 +327,39 @@ Function ${UN}Aside
   ${AndIf} ${FileExists} "$AppDir\$R9"
   ${AndIfNot} ${FileExists} "$AppDir\$R9\*.*"
     StrCpy $1 "$AppDir\$R9"
-    StrCpy $2 "$AppDir\.old\$R9"
+    StrCpy $2 "$AppDir\$Old\$R9"
     Call ${UN}Move
   ${EndIf}
 FunctionEnd
 
 Function ${UN}PutBack
-  ${If} ${FileExists} "$AppDir\.old\$R9"
+  ${If} ${FileExists} "$AppDir\$Old\$R9"
   ${AndIfNot} ${FileExists} "$AppDir\$R9"
-    StrCpy $1 "$AppDir\.old\$R9"
+    StrCpy $1 "$AppDir\$Old\$R9"
     StrCpy $2 "$AppDir\$R9"
     Call ${UN}Move
+  ${EndIf}
+FunctionEnd
+
+; $1 is 1 when the shortcut $0 leads into the installed version's folder. Another app may have replaced it with its own.
+Function ${UN}IsOwnShortcut
+  StrCpy $4 ""
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IPersistFile} r2 ""
+  ${If} $2 P<> 0
+    ${IPersistFile::Load} $2 '("$0", ${STGM_READ})'
+    ${IUnknown::QueryInterface} $2 '("${IID_IShellLink}", .r3)'
+    ${If} $3 P<> 0
+      ${IShellLink::GetPath} $3 '(.r4, ${NSIS_MAX_STRLEN}, p0, 0)'
+      ${IUnknown::Release} $3 ""
+    ${EndIf}
+    ${IUnknown::Release} $2 ""
+  ${EndIf}
+  ReadRegStr $2 SHCTX "${ENTRY}" "InstallLocation"
+  StrLen $3 "$2\"
+  StrCpy $4 $4 $3
+  StrCpy $1 0
+  ${If} $4 == "$2\"
+    StrCpy $1 1
   ${EndIf}
 FunctionEnd
 
