@@ -35,8 +35,8 @@ bunx sk explain --list
 - **By hand or in CI**, as above.
 - **In `sk build` and `sk publish`.** The CSS codes are printed with the build, one line each.
 - **In a build with [Mini AOT](/guides/aot/).** The whole check runs first, and errors stop the build.
-  SK2001, SK2002, SK2009 and SK2011 become errors because Mini cannot evaluate JavaScript source,
-  run WebAssembly or load unbundled workers and worklets. Setting `"aot": true` in the app
+  SK2001–SK2003 and SK2009–SK2012 become errors for dynamic code, string timers, WebAssembly,
+  page reloads and unbundled scripts or modules. Setting `"aot": true` in the app
   configuration also enables these checks in `sk check`.
 
 ## Exit codes

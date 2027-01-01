@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { repoSkAot } from "../aot/native";
@@ -106,14 +106,23 @@ test.skipIf(
       const work = join(out, ".sk");
       const image = join(work, "aot", "app.image");
       const manifest = join(work, "aot", "app.native.json");
-      const build = (reject: boolean, flag = "--aot") =>
-        Bun.spawnSync(
-          [process.execPath, sk, "build", target, flag, "--out", out, "--aot-compiler", compiler, "--json"],
-          {
-            windowsHide: true,
-            env: { ...process.env, SK_MINI_HOST: host, SK_HOST_OFFLINE: "1", REJECT_IMAGE: reject ? "1" : "0" },
-          },
-        );
+      const build = (reject: boolean, flag = "--aot", app = target) =>
+        Bun.spawnSync([process.execPath, sk, "build", app, flag, "--out", out, "--aot-compiler", compiler, "--json"], {
+          windowsHide: true,
+          env: { ...process.env, SK_MINI_HOST: host, SK_HOST_OFFLINE: "1", REJECT_IMAGE: reject ? "1" : "0" },
+        });
+      const invalid = join(root, "invalid");
+      mkdirSync(join(invalid, "src"), { recursive: true });
+      writeFileSync(join(invalid, "sk.config.json"), '{"name":"minimal","version":"1.0.0"}');
+      writeFileSync(join(invalid, "vite.config.mjs"), "export default {};");
+      writeFileSync(join(invalid, "src/main.ts"), 'import "./plugin";');
+      writeFileSync(join(invalid, "src/plugin.ts"), '\nimport("https://cdn.invalid/plugin.js");');
+      const blocked = build(false, "--aot", invalid);
+      expect(blocked.exitCode).not.toBe(0);
+      expect(blocked.stderr.toString()).toContain("error[SK2012]");
+      expect(blocked.stderr.toString()).toContain("src/plugin.ts:2:8");
+      for (const path of [join(work, "app.prod.js"), image, checked, exe]) expect(existsSync(path)).toBe(false);
+
       const rejected = build(true, "--mini");
       expect(rejected.exitCode).not.toBe(0);
       expect(rejected.stderr.toString()).toContain("unsupported image operation");

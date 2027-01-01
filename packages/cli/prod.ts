@@ -9,7 +9,7 @@
 //        [--kernel-32=4]: the workload also supports scalar operands
 //        [--kernel-32=5]: the workload also supports f64 kernels
 //        [--kernel-f32-out <path>]: unique plans from the app and its workers, for the workload's AOT compiler
-//        [--aot-check]: the packager runs the full source checks after bundling
+//        [--aot-check]: the packager has already checked the app's sources
 //        [--source-map <path>]: also write the bundle's source map there, back to the .vue/.svelte/.ts sources
 //        [--shader-backends=<spirv,dxil,metallib>]: the blobs window.gpu shaders get (SK_SHADER_BLOBS without it)
 //        [--shader-platform=<platform>]: whose default blobs they get otherwise; this machine's by default

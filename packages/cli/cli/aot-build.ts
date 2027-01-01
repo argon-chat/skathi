@@ -169,6 +169,7 @@ export async function aotCheck(
   color: boolean,
   stdModules?: readonly string[],
   shaderCompiler?: string,
+  sourceArgs: readonly string[] = [],
 ): Promise<CheckReport> {
   const report = await runCheck({
     target,
@@ -177,6 +178,7 @@ export async function aotCheck(
     progress,
     stdModules,
     shaderCompiler,
+    sourceArgs,
     aot: true,
   });
   const code = exitCode(report, false);

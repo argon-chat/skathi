@@ -627,6 +627,94 @@ describe("sk check gates an AOT build", () => {
     for (const code of ["SK2001", "SK2002", "SK2009"]) expect(error).toContain(`error[${code}]`);
   }, 60000);
 
+  test("Mini rejects dynamic code at the original call sites in the app and dependencies", async () => {
+    const root = app(
+      {},
+      `import { run } from "codegen";
+const key = "eval" as const;
+const evaluate = globalThis[key];
+const build = Reflect.get(window, "Function");
+const Async = Object.getPrototypeOf(async () => {}).constructor;
+evaluate("1");
+build("return 2");
+new Async("return 3");
+setTimeout("tick()", 10);
+document.location.reload();
+const bound = eval.bind(null, "4");
+bound();
+run();`,
+    );
+    const pkg = join(root, "node_modules", "codegen");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "codegen", version: "1.2.3", main: "index.js" }));
+    writeFileSync(
+      join(pkg, "index.js"),
+      `export function run() {
+  const { eval: execute } = globalThis;
+  Reflect.apply(execute, null, ["4"]);
+  new WebAssembly.Memory({ initial: 1 });
+  Function.call(null, "return 5");
+}`,
+    );
+    const error = await aotCheck(root, undefined, quietProgress, false).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConfigError);
+    const message = (error as Error).message;
+    for (const [code, at] of [
+      ["SK2001", "src/main.ts:6:1"],
+      ["SK2002", "src/main.ts:7:1"],
+      ["SK2002", "src/main.ts:8:1"],
+      ["SK2003", "src/main.ts:9:12"],
+      ["SK2010", "src/main.ts:10:1"],
+      ["SK2001", "src/main.ts:12:1"],
+      ["SK2001", "node_modules/codegen/index.js:3:3"],
+      ["SK2009", "node_modules/codegen/index.js:4:7"],
+      ["SK2002", "node_modules/codegen/index.js:5:3"],
+    ] as const) {
+      expect(message).toContain(`error[${code}]`);
+      expect(message).toContain(at);
+    }
+    expect(message).toContain("9 errors");
+    expect(message).toContain("JSON.parse");
+    expect(message).toContain("codegen@1.2.3");
+  }, 60_000);
+
+  test("Mini accepts value inspection, shadowed names, and bundled resumable code", async () => {
+    const root = app(
+      {},
+      `import { values } from "stream-values";
+const read = eval;
+const factory = (async function* () {}).constructor;
+const value = 42;
+console.log(typeof eval, eval.name, read(value), read(null), factory.name, Promise.resolve.call(eval, 1));
+if (false) new Function("return 1")();
+if (ENABLE_RELOAD) location.reload();
+function local(Function: (s: string) => string, key: string) {
+  return [Function("local"), globalThis[key]("input")];
+}
+async function consume() {
+  try { for await (const value of values()) console.log(await value); }
+  catch (e) { console.log(e); }
+  finally { setTimeout(() => console.log("done"), 0); }
+}
+console.log(local, consume());`,
+    );
+    const pkg = join(root, "node_modules", "stream-values");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "stream-values", version: "1.0.0" }));
+    writeFileSync(
+      join(pkg, "index.js"),
+      `export async function* values() {
+  yield* [1, 2][Symbol.iterator]();
+  yield await Promise.resolve(3);
+  throw new Error("end");
+}`,
+    );
+    const report = await aotCheck(root, undefined, quietProgress, false, undefined, undefined, [
+      "--define=ENABLE_RELOAD=false",
+    ]);
+    expect(report.summary.errors).toBe(0);
+  }, 60_000);
+
   test("a clean app passes, its warnings printed", async () => {
     const warned: string[] = [];
     const progress = { ...quietProgress, warn: (text: string) => warned.push(text) };
