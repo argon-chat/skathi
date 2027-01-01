@@ -1,14 +1,44 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import reply from "./reply.worklet.ts?worklet";
 
-async function offline() {
+async function renderTone() {
   const ctx = new OfflineAudioContext(2, 4800, 48000);
   const oscillator = ctx.createOscillator();
   oscillator.type = "sine";
   oscillator.frequency.value = 1000;
   oscillator.connect(ctx.destination);
   oscillator.start(0);
+  return { buffer: await ctx.startRendering(), ctx };
+}
+
+async function samples() {
+  const { buffer } = await renderTone();
+  return [0, 1]
+    .map((channel) => {
+      const data = buffer.getChannelData(channel);
+      return [480, 486, 492, 504, 516].map((i) => Math.round(data[i]! * 1000)).join(" ");
+    })
+    .join(" / ");
+}
+
+async function renderTwice() {
+  const ctx = new OfflineAudioContext({ length: 128, sampleRate: 48000 });
+  const order: string[] = [];
+  ctx.oncomplete = (event) => order.push("complete", String(event.renderedBuffer.length));
   const buffer = await ctx.startRendering();
+  order.push("resolved", String(buffer.numberOfChannels));
+  const second = ctx.startRendering().catch((e: unknown) => {
+    if (!(e instanceof DOMException)) throw e;
+    order.push(e.name);
+  });
+  order.push(ctx.state);
+  await second;
+  return order.join(" ");
+}
+
+async function offline() {
+  const { buffer, ctx } = await renderTone();
   const data = buffer.getChannelData(0);
   let first = 0;
   let last = 0;
@@ -24,6 +54,23 @@ async function offline() {
   }
   const hz = rises > 1 ? Math.round((buffer.sampleRate * (rises - 1)) / (last - first)) : 0;
   return data.length + " frames / " + hz + " Hz / " + (peak > 0.9 && peak < 1.01) + " / " + ctx.state;
+}
+
+async function worklet() {
+  const ctx = new AudioContext();
+  let answer: string;
+  try {
+    await ctx.audioWorklet.addModule(reply);
+    const node = new AudioWorkletNode(ctx, "reply", { processorOptions: "reply:" });
+    answer = await new Promise<string>((resolve, reject) => {
+      node.onprocessorerror = () => reject(new Error("Processor failed"));
+      node.port.onmessage = (event) => resolve(String(event.data));
+      node.port.postMessage(42);
+    });
+  } finally {
+    await ctx.close();
+  }
+  return answer + " " + ctx.state;
 }
 
 async function compute() {
@@ -63,13 +110,28 @@ async function compute() {
   encoder.copyBufferToBuffer(result, 0, readback, 0, size);
   device.queue.submit([encoder.finish()]);
   await readback.mapAsync(GPUMapMode.READ);
-  const words = new Uint32Array(readback.getMappedRange());
+  const range = readback.getMappedRange();
+  const words = new Uint32Array(range);
+  const bytes = new Uint8Array(range, 4, 4);
   const output = words[0] + " " + words[1] + " " + words[2] + " " + words[3];
+  bytes[0] = 42;
+  const aliased = words[1] === 42;
   readback.unmap();
+  const detached = range.byteLength === 0 && words.length === 0 && bytes.length === 0;
+  let unmapped = "accepted";
+  try {
+    readback.getMappedRange();
+  } catch (e) {
+    if (!(e instanceof DOMException)) throw e;
+    unmapped = e.name;
+  }
   readback.destroy();
   source.destroy();
   result.destroy();
   device.destroy();
+  if (!aliased) return "Mapped views did not alias";
+  if (!detached) return "Mapped views survived unmap";
+  if (unmapped !== "OperationError") return "Read after unmap " + unmapped;
   return output;
 }
 
@@ -107,6 +169,18 @@ function paint() {
   return pixels[20] + " " + pixels[21] + " " + pixels[22] + " " + pixels[23] + " / " + pixels[3] + " " + pixels[43];
 }
 
+function emptyRegion() {
+  const ctx = new OffscreenCanvas(2, 2).getContext("2d");
+  if (!ctx) return "No 2D context";
+  try {
+    ctx.getImageData(0, 0, 0, 1);
+    return "accepted";
+  } catch (e) {
+    if (!(e instanceof DOMException)) throw e;
+    return e.name + " " + e.code;
+  }
+}
+
 function requestResult<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
@@ -121,6 +195,15 @@ function committed(tx: IDBTransaction): Promise<void> {
   });
 }
 
+async function readColor(db: IDBDatabase) {
+  const reader = db.transaction("colors", "readonly");
+  const done = committed(reader);
+  const item: unknown = await requestResult(reader.objectStore("colors").get(7));
+  await done;
+  if (!item || typeof item !== "object" || !("color" in item) || !("value" in item)) return "Missing color";
+  return item.color + " " + item.value;
+}
+
 async function database() {
   const name = "skathi-mini-probe-" + performance.now() + "-" + runs.value;
   const open = indexedDB.open(name, 1);
@@ -133,13 +216,33 @@ async function database() {
   writer.objectStore("colors").put(source, 7);
   source.value = 0;
   await committed(writer);
-  const reader = db.transaction("colors", "readonly");
-  const done = committed(reader);
-  const item = (await requestResult(reader.objectStore("colors").get(7))) as { color: string; value: number };
-  await done;
+  const color = await readColor(db);
   db.close();
   await requestResult(indexedDB.deleteDatabase(name));
-  return item.color + " " + item.value + " / " + source.value;
+  return color + " / " + source.value;
+}
+
+async function persisted() {
+  const open = indexedDB.open("skathi-mini-restart", 1);
+  let created = false;
+  open.onupgradeneeded = () => {
+    open.result.createObjectStore("colors").put({ color: "mint", value: 81 }, 7);
+    created = true;
+  };
+  const db = await requestResult(open);
+  if (created) {
+    const tx = db.transaction("colors", "readwrite");
+    const aborted = new Promise<void>((resolve, reject) => {
+      tx.onabort = () => resolve();
+      tx.oncomplete = () => reject(new Error("Aborted transaction committed"));
+    });
+    tx.objectStore("colors").put({ color: "red", value: 0 }, 7);
+    tx.abort();
+    await aborted;
+  }
+  const result = await readColor(db);
+  db.close();
+  return (created ? "stored " : "reopened ") + result;
 }
 
 interface Test {
@@ -153,10 +256,18 @@ const tests: Test[] = [
   { name: "Buffer transfer", read: transfer },
   { name: "Canvas 2D", read: paint },
   { name: "IndexedDB", read: database },
+  { name: "Offline samples", read: samples },
+  { name: "Second render", read: renderTwice },
+  { name: "Empty canvas region", read: emptyRegion },
+  { name: "AudioWorklet", read: worklet },
+  { name: "IndexedDB restart", read: persisted },
 ];
 const runs = ref(0);
 const heading = ref("Output");
 const result = ref("Select a test");
+function quit() {
+  setTimeout(() => window.close(), 50);
+}
 async function run(test: Test) {
   const seq = ++runs.value;
   heading.value = test.name + " / " + seq;
@@ -178,6 +289,7 @@ async function run(test: Test) {
       <strong>{{ result }}</strong>
     </section>
     <button v-for="test in tests" @click="run(test)">{{ test.name }}</button>
+    <button class="quit" @click="quit">Close</button>
   </main>
 </template>
 
@@ -214,7 +326,7 @@ strong {
   font-size: 16px;
 }
 button {
-  height: 46px;
+  height: 36px;
   border-radius: 8px;
   color: #ecf4fd;
   background: #203046;
