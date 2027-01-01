@@ -145,6 +145,21 @@ pub(crate) fn host_identity() -> Json {
     ])
 }
 
+pub(super) fn check_scripts(manifest: &Json, scripts: Option<&str>) -> Result<(), String> {
+    // The digest is optional for compatibility with existing workloads.
+    if let Some(expected) = manifest.get("scriptsManifestSha256") {
+        let text = scripts.ok_or("Missing native script manifest. Rebuild the app.")?;
+        if text.len() > super::scripts::MAX_MANIFEST_BYTES
+            || expected.as_str() != Some(&digest_hex(text.as_bytes()))
+        {
+            return Err(
+                "The app manifest differs from the native script manifest. Rebuild the app.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_image(
     manifest: &Json,
     preludes: &[u8],
@@ -304,6 +319,19 @@ mod tests {
         assert_eq!(old.source.line_offset, 0);
         assert_eq!(old.source.line_count, None);
         assert!(validate("sourceLineCount", Json::n(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn app_requires_the_script_manifest_it_was_built_with() {
+        let app = Json::obj(vec![(
+            "scriptsManifestSha256",
+            Json::s(digest_hex(b"scripts")),
+        )]);
+        assert!(check_scripts(&app, Some("scripts")).is_ok());
+        assert!(check_scripts(&app, None).is_err());
+        assert!(check_scripts(&app, Some("other")).is_err());
+        assert!(check_scripts(&manifest(), None).is_ok());
+        assert!(check_scripts(&manifest(), Some("legacy")).is_ok());
     }
 
     #[test]

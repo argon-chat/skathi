@@ -998,7 +998,6 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
       progress,
       log,
     });
-    inputs.push(...native.inputs);
     const template = library || (platform === "windows" && scripts.length && !singleFile) ? readTemplate(host) : null;
     if (platform === "linux") {
       inputs.push(elfApplication(native.image));
@@ -1026,7 +1025,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         workload: variant,
         progress,
       });
-      inputs.push(...scriptImages.inputs);
+      inputs.push(scriptImages.manifest);
       for (const { id, image } of scriptImages.images) {
         if (singleFile) {
           if (platform === "linux") inputs.push(elfApplication(image, `sk/scripts/${id}.image`));
@@ -1043,6 +1042,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
         );
       }
     }
+    inputs.push(native.writeManifest(scriptImages));
   }
   const msNative = performance.now() - tn;
   const sidecars: Sidecars = { packs, icu, containers };
