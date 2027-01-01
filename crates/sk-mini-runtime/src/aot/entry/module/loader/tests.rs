@@ -26,6 +26,39 @@ fn rejected_module_keeps_the_original_throw() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn literal_and_computed_blob_imports_reject_without_aborting_the_image() {
+    let bytes = compile_files(
+        "entry.cjs",
+        r#"
+        import("blob:sk://app/example").catch(e => { globalThis.literal = e.message; });
+        globalThis.load = path => import(path).catch(e => { globalThis.computed = e.message; });
+        "#,
+        &[],
+    );
+    let image = Image::parse(&bytes).unwrap();
+    let mut m = Box::new(Instance::new(&image).unwrap());
+    // SAFETY: this fixture holds the owning instance until both import jobs finish.
+    unsafe {
+        let context = m.context();
+        m.evaluate(1).unwrap();
+        let load = m.global("load").unwrap();
+        let path = m.string("blob:sk://app/example").unwrap();
+        m.call(&load, &[path]).unwrap();
+        assert!(m.global("literal").is_none() && m.global("computed").is_none());
+        m.collect(true);
+        redjs::web::checkpoint(context);
+    }
+    for key in ["literal", "computed"] {
+        let error = m.global(key).unwrap();
+        let message = m.text(&error).unwrap();
+        assert!(message.contains("blob:sk://app/example"), "{message}");
+        assert!(message.contains("Include it in the bundle"), "{message}");
+    }
+    assert!(!m.vm.failed());
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn dynamic_import_rejects_an_unbundled_file() {
     let bytes = compile(
         r#"
@@ -120,24 +153,29 @@ fn bundled_import_exposes_live_bindings_across_collections() {
     let bytes = compile_files(
         "entry.ts",
         r#"
-        async function run() {
+        async function run(specifier: string) {
             const ns = await import('./other.ts');
             globalThis.before = ns.a;
             ns.b();
             globalThis.after = ns.a;
             globalThis.same = ns === await import('./other.ts');
+            globalThis.dynamic = ns === await import(specifier);
         }
-        run();
+        globalThis.run = run;
     "#,
         &[("other.ts", COUNTER)],
     );
     let image = Image::parse(&bytes).unwrap();
     assert!(image.uses(op::IMPORT_MODULE));
+    assert!(image.uses(op::IMPORT_DYNAMIC));
     let mut m = Box::new(Instance::new(&image).unwrap());
     // SAFETY: this bundled fixture retains the owning instance until jobs drain.
     unsafe {
         let context = m.context();
         m.evaluate(1).unwrap();
+        let run = m.global("run").unwrap();
+        let specifier = m.string("./other.ts").unwrap();
+        m.call(&run, &[specifier]).unwrap();
         m.collect(true);
         redjs::web::checkpoint(context);
     }
@@ -145,6 +183,7 @@ fn bundled_import_exposes_live_bindings_across_collections() {
     assert_eq!(m.global("before").unwrap().as_number(), Some(37.));
     assert_eq!(m.global("after").unwrap().as_number(), Some(38.));
     assert_eq!(m.global("same").unwrap().as_bool(), Some(true));
+    assert_eq!(m.global("dynamic").unwrap().as_bool(), Some(true));
 }
 
 #[test]

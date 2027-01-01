@@ -46,6 +46,36 @@ fn eval_handles_values_and_rejects_source_in_the_callers_realm() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn runtime_constructor_lookup_rejects_function_compilation() {
+    fixture(
+        r#"(name: string, construct: boolean) {
+            const ctor = globalThis[name];
+            try { return construct ? new ctor("42").valueOf() : ctor("42"); }
+            catch (e) {
+                if (!(e instanceof TypeError)) throw e;
+                return e.message;
+            }
+        }"#,
+        |m, f| {
+            for construct in [false, true] {
+                let mut args = [m.string("Function").unwrap(), Value::boolean(construct)];
+                // SAFETY: the probe and its arguments belong to this instance.
+                let error = unsafe { m.call(f, &args) }.unwrap();
+                let message = m.text(&error).unwrap();
+                assert!(
+                    message.contains("Dynamic function compilation"),
+                    "{message}"
+                );
+                args[0] = m.string("Number").unwrap();
+                // SAFETY: the same entry accepts another rooted builtin name.
+                assert_eq!(unsafe { m.call(f, &args) }.unwrap().as_number(), Some(42.));
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn template_arrays_are_frozen_and_reused_at_the_same_site() {
     fixture(
         r#"() {
