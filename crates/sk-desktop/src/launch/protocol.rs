@@ -72,7 +72,9 @@ pub fn command_line(exe: &str, dev_slot: Option<&str>) -> String {
 
 pub fn command_targets(command: &str, exe: &str) -> bool {
     let want = quote_always(exe);
-    command.len() >= want.len() && command[..want.len()].eq_ignore_ascii_case(&want)
+    command
+        .get(..want.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(&want))
 }
 
 #[cfg(test)]
@@ -158,5 +160,7 @@ mod tests {
         assert!(command_targets(&c, r"c:\apps\notes.exe"));
         assert!(!command_targets(&c, r"C:\Apps\Other.exe"));
         assert!(!command_targets("short", r"C:\Apps\Notes.exe"));
+        let c = command_line(r"C:\Program Files\笔记\Notes.exe", None);
+        assert!(!command_targets(&c, r"D:\Notes\Notes.exe"));
     }
 }

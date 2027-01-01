@@ -267,8 +267,11 @@ fn delete(hive: &Hive, scheme: &str) -> bool {
     ok
 }
 
+/// Whether links stopped opening `exe`. They go on when an installer registered it for every user.
 pub fn unregister(hive: &Hive, scheme: &str, id: &str, exe: &str) -> bool {
-    is_registered(hive, scheme, id, exe) && delete(hive, scheme)
+    is_registered(hive, scheme, id, exe)
+        && delete(hive, scheme)
+        && !is_registered(hive, scheme, id, exe)
 }
 
 pub fn unregister_all(hive: &Hive, id: &str) -> Vec<String> {
@@ -451,6 +454,15 @@ mod tests {
             Ok(true)
         );
         assert!(is_registered(&s.0, "vntest", "gl.argon.notes", portable));
+        assert_eq!(
+            register(&s.0, "vntest", "gl.argon.notes", EXE, None),
+            Ok(true)
+        );
+        assert!(
+            !unregister(&s.0, "vntest", "gl.argon.notes", EXE),
+            "links open it still"
+        );
+        assert!(is_registered(&s.0, "vntest", "gl.argon.notes", EXE));
     }
 
     #[test]
