@@ -14,6 +14,7 @@ export function generate(seed: number, count: number): string {
     () => ["coerce", draw(8), draw(8), draw(8), draw(5), draw(4)],
     () => ["map", draw(7), draw(7), draw(7), draw(7), draw(7)],
     () => ["iterator", draw(6), draw(6), draw(2), draw(2), draw(2)],
+    () => ["promise", draw(3), draw(3), draw(3)],
   ];
   const inputs = Array.from({ length: count }, (_, i) => families[i % families.length]!());
   // Embed one data string so that larger batches don't produce more native instructions.
@@ -77,6 +78,16 @@ function run(input, log) {
             }
         }
         return m.size + "/" + Array.from(m.values()).join();
+    }
+    if (op === "promise") {
+        const [, factory, species, method] = input;
+        class P extends Promise {}
+        class Q extends Promise {}
+        if (species) Object.defineProperty(P, Symbol.species, { value: species === 1 ? null : Q });
+        const p = factory === 0 ? P.resolve(42) : factory === 1 ? P.all([]) : new P(() => {});
+        log.push(p instanceof P, P.resolve(p) === p, Promise.resolve(p) === p);
+        const next = method === 0 ? p.then() : method === 1 ? p.catch() : p.finally();
+        return next instanceof P ? "P" : next instanceof Q ? "Q" : next.constructor === Promise ? "Promise" : "?";
     }
     const [, failAt, stopAt, failOnClose, failOnVisit, earlyReturn] = input;
     function* source() {

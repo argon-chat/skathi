@@ -17,6 +17,7 @@ mod ops;
 use gc::{ActiveFrame, Collector};
 pub(crate) use image::Image;
 mod promises;
+pub(crate) use promises::{Group, PromiseFn};
 struct Continuation {
     id: usize,
     map: usize,
@@ -184,7 +185,7 @@ enum Cell {
     Proxy(V, V),
     Host(usize, usize, HostProperties),
     Promise(promises::PromiseState),
-    Resolver(promises::Resolver),
+    PromiseFn(PromiseFn),
     Continue(std::rc::Rc<Continuation>, bool),
     Str(String),
     Obj(Box<Object>),
@@ -578,21 +579,17 @@ impl Vm {
         }
     }
     pub(crate) fn callable(&self, v: V) -> bool {
-        matches!(
-            self.cell(v),
+        match self.cell(v) {
+            Some(Cell::Aot(cell)) => cell.callable(),
             Some(
                 Cell::Func(..)
-                    | Cell::Host(..)
-                    | Cell::Aot(
-                        crate::aot::cell::NativeCell::Closure(_)
-                            | crate::aot::cell::NativeCell::Method(..)
-                            | crate::aot::cell::NativeCell::Bound(_)
-                    )
-                    | Cell::Native(_)
-                    | Cell::Resolver(_)
-                    | Cell::Continue(..)
-            )
-        )
+                | Cell::Host(..)
+                | Cell::Native(_)
+                | Cell::PromiseFn(_)
+                | Cell::Continue(..),
+            ) => true,
+            _ => false,
+        }
     }
     fn import(&mut self, x: &Json) -> V {
         match x {
@@ -856,7 +853,7 @@ impl Vm {
                 }
                 .unwrap_or_else(|e| self.fail(e))
             }
-            Some(Cell::Resolver(r)) => self.resolve_call(*r, args),
+            Some(Cell::PromiseFn(f)) => self.promise_fn_call(fun, *f, args),
             Some(Cell::Continue(c, error)) => self.resume(
                 c.clone(),
                 *error,

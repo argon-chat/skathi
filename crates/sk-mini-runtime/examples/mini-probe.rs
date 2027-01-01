@@ -1,5 +1,7 @@
+use redjs::api::{Context, Value};
+use redjs::capi::{JSGlobalContextSetUnhandledRejectionCallback, JSObjectRef};
 use sk_mini_runtime::aot::{entry::Instance, Image};
-use std::fs;
+use std::{cell::Cell, fs, rc::Rc};
 
 #[cfg(windows)]
 fn peak_commit() -> Option<usize> {
@@ -32,6 +34,9 @@ fn peak_commit() -> Option<usize> {
 }
 
 fn main() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next();
+    let inspect = mode.as_deref() == Some("--inspect");
     let bytes = fs::read("entry.image").map_err(|e| e.to_string())?;
     let entry = fs::read_to_string("entry.image.entries")
         .map_err(|e| e.to_string())?
@@ -41,16 +46,34 @@ fn main() -> Result<(), String> {
         .ok_or("Missing AOT entry")?;
     let image = Image::parse(&bytes)?;
     let mut instance = Box::new(Instance::new(&image)?);
+    let unhandled = Rc::new(Cell::new(false));
     // SAFETY: the test runner supplies a trusted SDK image and the owner stays pinned.
     unsafe {
         let context = instance.context();
+        if mode.as_deref() == Some("--test262-async") {
+            // The default web hook defers delivery until a later task, beyond this checkpoint.
+            let seen = Rc::clone(&unhandled);
+            let callback = Context::from_raw(context)
+                .function("onUnhandledRejection", 2, move |_, _| {
+                    seen.set(true);
+                    Value::undefined().0
+                })
+                .map_err(|e| e.to_string())?;
+            let mut exception = std::ptr::null();
+            JSGlobalContextSetUnhandledRejectionCallback(
+                context,
+                callback.0 as JSObjectRef,
+                &mut exception,
+            );
+            if !exception.is_null() {
+                return Err("Cannot install the Test262 rejection callback".into());
+            }
+        }
         instance.evaluate(entry)?;
         instance.collect(true);
         redjs::web::checkpoint(context);
     }
     instance.after_wave();
-    let mut args = std::env::args().skip(1);
-    let inspect = args.next().as_deref() == Some("--inspect");
     if inspect && args.next().as_deref() == Some("--turns") {
         let turns = args
             .next()
@@ -74,7 +97,11 @@ fn main() -> Result<(), String> {
     let value = instance
         .global("__sk_aot_probe")
         .ok_or("Missing mini probe")?;
-    println!("{}", instance.text(&value)?);
+    let result = instance.text(&value)?;
+    if result == "pass" && unhandled.get() {
+        return Err("Test262: unhandled promise rejection".into());
+    }
+    println!("{result}");
     if inspect {
         #[cfg(windows)]
         let commit = peak_commit();

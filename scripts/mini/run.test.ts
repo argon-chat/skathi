@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { generate } from "./generate";
-import { compare, generated } from "./run";
+import { buildMiniProbe, compare, execute, generated } from "./run";
 import { variants } from "./test262";
 
 const source = (meta: string) => "/*---\n" + meta + "\n---*/\nassert(true);";
@@ -23,6 +26,60 @@ test("Test262 retains the harness order, test source and strictness directives",
     expect([...variants("a", source("flags: [" + mode + "]"), harness)].map((t) => t.id)).toEqual([id]);
   }
 });
+
+test("async Test262 requires exactly one completion from the harness", async () => {
+  const header = "/*---\nflags: [async, onlyStrict]\nincludes: [helper.js]\n---*/\n";
+  const load = (name: string) => {
+    if (name === "doneprintHandle.js") return "const $DONE = print;";
+    if (name === "helper.js") return 'function finish() { $DONE("Test262:AsyncTestComplete"); }';
+    return harness(name);
+  };
+  async function run(body: string) {
+    const [trial] = variants("a", header + body, load, true);
+    if (!trial || !("source" in trial)) throw Error("missing async variant");
+    expect(trial.async).toBe(true);
+    const context = { __sk_aot_probe: "" };
+    await runInNewContext(trial.source, context);
+    return compare(active("pass"), { value: context.__sk_aot_probe });
+  }
+  const failure = "Test262:AsyncTestFailure:TypeError: bad value";
+  expect(await run("Promise.resolve().then(finish);")).toEqual({ status: "pass" });
+  expect(await run('print("pass");')).toEqual({ status: "mini", mini: "Missing Test262 completion marker" });
+  expect(await run(`$DONE("${failure}");`)).toEqual({ status: "mini", mini: failure });
+  expect(await run("finish(); finish();")).toEqual({ status: "mini", mini: "Test262: duplicate $DONE" });
+  expect([...variants("a", source("flags: [async, module]"), load, true)]).toEqual([{ id: "a", skip: "module" }]);
+  const sync = source("flags: [noStrict]");
+  expect([...variants("a", sync, load, true)]).toEqual([...variants("a", sync, load)]);
+});
+
+test.skipIf(!process.env.SK_AOT_COMPILER)(
+  "both native probes check for unhandled rejections after $DONE",
+  async () => {
+    const mini = buildMiniProbe(false);
+    const load = (name: string) =>
+      name === "doneprintHandle.js" ? 'function $DONE() { print("Test262:AsyncTestComplete"); }' : harness(name);
+    async function run(body: string, flags = "async, onlyStrict") {
+      const [trial] = variants("probe", `/*---\nflags: [${flags}]\n---*/\n${body}`, load, true);
+      if (!trial || !("source" in trial)) throw Error("missing probe variant");
+      const dir = mkdtempSync(join(tmpdir(), "sk-mini-probe-"));
+      try {
+        return await execute(dir, trial, mini, 30_000);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const result = await run('$DONE(); Promise.resolve().then(() => { throw new Error("late"); });');
+    expect(result).toMatchObject({
+      status: "jsc+mini",
+      jsc: expect.stringContaining("unhandled promise rejection"),
+      mini: expect.stringContaining("unhandled promise rejection"),
+    });
+    const handled = "$DONE(); const p = Promise.reject(1); Promise.resolve().then(() => p.catch(() => {}));";
+    expect(await run(handled)).toEqual({ status: "pass" });
+    expect(await run("Promise.any([]);", "onlyStrict")).toEqual({ status: "pass" });
+  },
+  180_000,
+);
 
 test("incompatible Test262 files are visible as skips and bad metadata fails", () => {
   for (const flag of ["async", "module", "raw", "canBlockIsTrue"]) {
@@ -72,7 +129,13 @@ test("generated batches replay from the printed seed and preserve every operatio
   if (!Array.isArray(trace)) throw Error("missing generated trace");
   expect(trace).toHaveLength(256);
   const families = new Set(trace.map((value: string) => value.split(",")[0]));
-  expect([...families]).toEqual(["copyWithin", "unicode", "views", "coerce", "map", "iterator"]);
+  expect([...families]).toEqual(["copyWithin", "unicode", "views", "coerce", "map", "iterator", "promise"]);
+  const promises = trace.filter((value: string) => value.startsWith("promise,"));
+  for (const [species, name] of ["P", "Promise", "Q"].entries()) {
+    const cases = promises.filter((value: string) => value.split(",")[2] === String(species));
+    expect(cases.length).toBeGreaterThan(0);
+    for (const value of cases) expect(value).toEndWith("[true|true|false] " + name);
+  }
   expect(trace.some((value: string) => value.includes("close"))).toBe(true);
   expect(trace.some((value: string) => value.includes("throw RangeError"))).toBe(true);
 });

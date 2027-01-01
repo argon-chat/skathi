@@ -364,6 +364,14 @@ pub(crate) enum NativeCell {
 }
 
 impl NativeCell {
+    pub(crate) fn callable(&self) -> bool {
+        match self {
+            Self::Method(..) | Self::Closure(_) | Self::Bound(_) => true,
+            Self::Object(o) if Header::kind(o[0]) == ty::PROXY_OBJECT => o[0] & (2 << 48) != 0,
+            _ => false,
+        }
+    }
+
     pub(crate) fn array_with_length(len: usize) -> Result<Self, String> {
         Array::holes(super::array::Kind::Boxed, len, len | 1).map(Self::Array)
     }

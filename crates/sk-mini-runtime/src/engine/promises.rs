@@ -1,4 +1,4 @@
-use super::{Cell, Vm, U, V};
+use super::{Cell, Vm, ABS, U, V};
 use crate::aot::cell::NativeCell;
 use crate::aot::entry::AsyncArray;
 use std::collections::VecDeque;
@@ -11,16 +11,37 @@ fn value(result: Outcome) -> V {
 }
 
 #[derive(Clone, Copy)]
-enum Group {
+pub(crate) enum Group {
     All,
+    AllKeyed(V),
     Settled,
+    SettledKeyed(V),
     Any,
     Race,
+}
+
+impl Group {
+    pub(crate) fn keys(self) -> Option<V> {
+        match self {
+            Self::AllKeyed(keys) | Self::SettledKeyed(keys) => Some(keys),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn collects(self, rejected: bool) -> bool {
+        match self {
+            Self::All | Self::AllKeyed(_) => !rejected,
+            Self::Settled | Self::SettledKeyed(_) => true,
+            Self::Any => rejected,
+            Self::Race => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     Then(V, V),
+    Chain { yes: V, no: V, reject: V },
     Resume,
     Finally(V),
     Restore(Outcome),
@@ -39,10 +60,12 @@ impl Reaction {
         roots.push(self.next);
         match self.action {
             Action::Then(yes, no) => roots.extend([yes, no]),
+            Action::Chain { yes, no, reject } => roots.extend([yes, no, reject]),
             Action::Finally(f) => roots.push(f),
             Action::Restore(result) => roots.push(value(result)),
             Action::ArrayItem(state) => state.trace(roots),
-            Action::Resume | Action::Forward(_) | Action::Group(..) => (),
+            Action::Group(kind, _) => roots.extend(kind.keys()),
+            Action::Resume | Action::Forward(_) => (),
         }
     }
 }
@@ -145,14 +168,48 @@ impl PromiseState {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Resolver {
-    target: V,
-    generation: u64,
-    reject: bool,
+pub(crate) enum PromiseFn {
+    Resolver {
+        target: V,
+        generation: u64,
+        reject: bool,
+    },
+    Executor([V; 2]),
+    Finally {
+        constructor: V,
+        callback: V,
+        reject: bool,
+    },
+    Restore(Outcome),
+    Element {
+        group: V,
+        kind: Group,
+        index: usize,
+        reject: bool,
+        finish: [V; 2],
+    },
 }
-impl Resolver {
+impl PromiseFn {
     pub(super) fn trace(&self, roots: &mut Vec<V>) {
-        roots.push(self.target)
+        match *self {
+            Self::Resolver { target, .. } => roots.push(target),
+            Self::Executor(pair) => roots.extend(pair),
+            Self::Finally {
+                constructor,
+                callback,
+                ..
+            } => roots.extend([constructor, callback]),
+            Self::Restore(result) => roots.push(value(result)),
+            Self::Element {
+                group,
+                kind,
+                finish,
+                ..
+            } => {
+                roots.extend([group, finish[0], finish[1]]);
+                roots.extend(kind.keys());
+            }
+        }
     }
 }
 
@@ -232,7 +289,19 @@ impl Vm {
             return self.finish_promise(target, Err(why));
         }
         let then = match self.cell(src) {
-            Some(Cell::Promise(_)) => U,
+            Some(Cell::Promise(_)) if !self.native_cells.wrappers.contains_key(&src) => U,
+            Some(Cell::Promise(_)) => match crate::aot::entry::wrapper_method(self, src, "then") {
+                Ok(then) if self.callable(then) => then,
+                Ok(_) => return self.finish_promise(target, outcome),
+                Err(e) => {
+                    let error = if self.failed() {
+                        self.take_exception()
+                    } else {
+                        self.promise_error("TypeError", &e)
+                    };
+                    return self.finish_promise(target, Err(error));
+                }
+            },
             Some(Cell::Aot(
                 NativeCell::String(_) | NativeCell::BigInt(_) | NativeCell::Symbol(_),
             )) => {
@@ -299,22 +368,94 @@ impl Vm {
         );
     }
 
-    pub(super) fn resolvers(&mut self, target: V, generation: u64) -> [V; 2] {
+    pub(crate) fn promise_chain(&mut self, promise: V, yes: V, no: V, [resolve, reject]: [V; 2]) {
+        self.attach_reaction(
+            promise,
+            Reaction {
+                next: resolve,
+                action: Action::Chain { yes, no, reject },
+            },
+        );
+    }
+
+    pub(crate) fn promise_function(&mut self, f: PromiseFn) -> V {
+        self.alloc(Cell::PromiseFn(f))
+    }
+
+    pub(crate) fn promise_function_arity(&self, handle: V) -> Option<i32> {
+        let Cell::PromiseFn(f) = self.cell(handle)? else {
+            return None;
+        };
+        Some(match f {
+            PromiseFn::Executor(_) => 2,
+            PromiseFn::Restore(_) => 0,
+            _ => 1,
+        })
+    }
+
+    pub(crate) fn capability_pair(&self, executor: V) -> Option<[V; 2]> {
+        match self.cell(executor)? {
+            Cell::PromiseFn(PromiseFn::Executor(pair)) => Some(*pair),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolvers(&mut self, target: V, generation: u64) -> [V; 2] {
         [false, true].map(|reject| {
-            self.alloc(Cell::Resolver(Resolver {
+            self.promise_function(PromiseFn::Resolver {
                 target,
                 generation,
                 reject,
-            }))
+            })
         })
     }
-    pub(super) fn resolve_call(&mut self, r: Resolver, args: &[V]) -> V {
+    pub(super) fn promise_fn_call(&mut self, fun: V, f: PromiseFn, args: &[V]) -> V {
         let input = args.first().copied().unwrap_or(U);
-        self.resolve_at(
-            r.target,
-            r.generation,
-            if r.reject { Err(input) } else { Ok(input) },
-        );
+        let outcome = |reject| if reject { Err(input) } else { Ok(input) };
+        match f {
+            PromiseFn::Resolver {
+                target,
+                generation,
+                reject,
+            } => {
+                self.resolve_at(target, generation, outcome(reject));
+            }
+            PromiseFn::Executor([U, U]) => {
+                if let Some(Cell::PromiseFn(PromiseFn::Executor(pair))) = self.cell_mut(fun) {
+                    *pair = [input, args.get(1).copied().unwrap_or(U)];
+                }
+            }
+            PromiseFn::Executor(_) => {
+                let error = self.promise_error("TypeError", "Promise executor was already called.");
+                return self.raise(error);
+            }
+            PromiseFn::Finally {
+                constructor,
+                callback,
+                reject,
+            } => {
+                return crate::aot::entry::promise_finally(
+                    self,
+                    constructor,
+                    callback,
+                    outcome(reject),
+                )
+                .unwrap_or_else(|e| self.fail(e));
+            }
+            PromiseFn::Restore(Ok(v)) => return v,
+            PromiseFn::Restore(Err(e)) => return self.raise(e),
+            PromiseFn::Element {
+                group,
+                kind,
+                index,
+                reject,
+                finish,
+            } => {
+                if let Some(result) = self.group_item(group, kind, index, outcome(reject)) {
+                    self.call(finish[usize::from(result.is_err())], U, &[value(result)]);
+                }
+            }
+        }
         U
     }
 
@@ -329,6 +470,10 @@ impl Vm {
             Ok(result)
         }
     }
+    pub(crate) fn execute_promise(&mut self, promise: V, executor: V) {
+        self.executor(promise, 0, executor, U, false);
+    }
+
     fn executor(&mut self, promise: V, generation: u64, f: V, receiver: V, managed: bool) {
         let pair = self.resolvers(promise, generation);
         let result = self.scoped_roots(&[promise, f, receiver, pair[0], pair[1]], |m| {
@@ -348,7 +493,7 @@ impl Vm {
                 }
                 return;
             }
-            Action::Then(yes, no) => {
+            Action::Then(yes, no) | Action::Chain { yes, no, .. } => {
                 let callback = if input.is_ok() { yes } else { no };
                 if self.callable(callback) {
                     self.outcome(callback, U, &[value(input)], managed)
@@ -379,7 +524,12 @@ impl Vm {
             }
             Action::Restore(prior) => input.and(prior),
             Action::Forward(generation) => return self.resolve_at(next, generation, input),
-            Action::Group(kind, index) => return self.group_item(next, kind, index, input),
+            Action::Group(kind, index) => {
+                if let Some(result) = self.group_item(next, kind, index, input) {
+                    self.resolve_at(next, 0, result);
+                }
+                return;
+            }
             Action::ArrayItem(state) => {
                 if let Err(e) = state.resume(self, next, input) {
                     let reason = self.promise_error("TypeError", &e);
@@ -388,7 +538,12 @@ impl Vm {
                 return;
             }
         };
-        self.resolve_at(next, 0, result);
+        if let Action::Chain { reject, .. } = action {
+            let callback = if result.is_ok() { next } else { reject };
+            self.dispatch_inner(callback, U, &[value(result)], U, managed);
+        } else {
+            self.resolve_at(next, 0, result);
+        }
     }
 
     pub(super) fn drain_jobs(&mut self) {
@@ -485,51 +640,102 @@ impl Vm {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn aggregate(&mut self, name: &str, list: V) -> V {
         self.promise_call(name, U, &[list], false)
     }
 
-    fn group_done(&mut self, target: V, kind: Group, items: V) {
+    pub(crate) fn start_group(&mut self) -> V {
+        let items = self.array(Vec::new());
+        // Keep one count for the iterator while a user-provided then can run synchronously.
+        self.alloc(Cell::Promise(PromiseState {
+            status: Status::Group {
+                items,
+                remaining: 1,
+            },
+            ..Default::default()
+        }))
+    }
+
+    pub(crate) fn add_group_item(&mut self, group: V) {
+        let Some(Cell::Promise(PromiseState {
+            status: Status::Group { items, remaining },
+            ..
+        })) = self.cell_mut(group)
+        else {
+            return;
+        };
+        *remaining += 1;
+        let items = *items;
+        self.mutate_items(items, |list| list.push(ABS));
+    }
+
+    pub(crate) fn finish_group(&mut self, group: V, kind: Group) -> Option<Outcome> {
+        let Cell::Promise(PromiseState {
+            status: Status::Group { items, remaining },
+            ..
+        }) = self.cell_mut(group)?
+        else {
+            return None;
+        };
+        *remaining -= 1;
+        let (items, last) = (*items, *remaining == 0);
+        last.then(|| self.group_done(kind, items))
+    }
+
+    fn group_done(&mut self, kind: Group, items: V) -> Outcome {
+        if let Some(keys) = kind.keys() {
+            return crate::aot::entry::keyed_result(self, keys, items)
+                .map_err(|e| self.promise_error("TypeError", &e));
+        }
         let items = if self.native_cells.owner.is_null() && self.native_cells.active.is_null() {
             items
         } else {
             match crate::aot::entry::array_result(self, items) {
                 Ok(v) => v,
                 Err(e) => {
-                    let error = self.promise_error("TypeError", &e);
-                    return self.promise_settle(target, true, error);
+                    return Err(self.promise_error("TypeError", &e));
                 }
             }
         };
         if matches!(kind, Group::Any) {
             let reason = self.promise_error("AggregateError", "All promises were rejected");
             self.define_data(reason, "errors", items, 2);
-            self.promise_settle(target, true, reason);
+            Err(reason)
         } else {
-            self.promise_settle(target, false, items);
+            Ok(items)
         }
     }
 
-    fn group_item(&mut self, target: V, kind: Group, index: usize, outcome: Outcome) {
-        if matches!(kind, Group::Race)
-            || matches!(kind, Group::Any) && outcome.is_ok()
-            || matches!(kind, Group::All) && outcome.is_err()
-        {
-            return self.resolve_at(target, 0, outcome);
+    fn group_item(
+        &mut self,
+        target: V,
+        kind: Group,
+        index: usize,
+        outcome: Outcome,
+    ) -> Option<Outcome> {
+        if !kind.collects(outcome.is_err()) {
+            return Some(outcome);
         }
-        let Some(Cell::Promise(p)) = self.cell_mut(target) else {
-            return;
-        };
-        let Status::Group {
-            items: list,
-            remaining,
-        } = &mut p.status
+        let Cell::Promise(PromiseState {
+            status: Status::Group { items: list, .. },
+            ..
+        }) = *self.cell(target)?
         else {
-            return;
+            return None;
         };
-        *remaining -= 1;
-        let (list, last) = (*list, *remaining == 0);
-        let item = if matches!(kind, Group::Settled) {
+        // allSettled shares this once-only guard between both callbacks.
+        if self.items(list)?.get(index) != Some(&ABS) {
+            return None;
+        }
+        let item = if !matches!(kind, Group::Settled | Group::SettledKeyed(_)) {
+            value(outcome)
+        } else if !self.native_cells.owner.is_null() || !self.native_cells.active.is_null() {
+            match crate::aot::entry::settlement(self, value(outcome), outcome.is_err()) {
+                Ok(item) => item,
+                Err(e) => return Some(Err(self.promise_error("TypeError", &e))),
+            }
+        } else {
             let pair = self.object(None);
             let (kind, key) = if outcome.is_ok() {
                 ("fulfilled", "value")
@@ -540,15 +746,9 @@ impl Vm {
             self.set(pair, "status", tag);
             self.set(pair, key, value(outcome));
             pair
-        } else {
-            value(outcome)
         };
-        if let Some(values) = self.items_mut(list) {
-            values[index] = item;
-        }
-        if last {
-            self.group_done(target, kind, list)
-        }
+        self.items_mut(list)?[index] = item;
+        self.finish_group(target, kind)
     }
 
     fn promise_group(&mut self, kind: Group, source: V) -> V {
@@ -572,9 +772,10 @@ impl Vm {
             }
         };
         if !matches!(kind, Group::Race) {
-            let list = self.array(vec![U; items.len()]);
+            let list = self.array(vec![ABS; items.len()]);
             if items.is_empty() {
-                self.group_done(target, kind, list);
+                let result = self.group_done(kind, list);
+                self.resolve_at(target, 0, result);
                 return target;
             }
             if let Some(Cell::Promise(state)) = self.cell_mut(target) {

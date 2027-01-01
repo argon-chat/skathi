@@ -49,10 +49,10 @@ export function buildMiniProbe(release: boolean, features: "mini" | "gc-profile"
   throw Error("Cargo did not report the mini-probe executable");
 }
 
-type Trial = { id: string; source: string; count?: number };
+type Trial = Extract<Variant, { source: string }> & { count?: number };
 type Output = { value: string } | { error: string };
 
-async function run(cwd: string, cmd: string[], timeout: number): Promise<Output> {
+async function run(cwd: string, cmd: string[], timeout: number, checkRejections = false): Promise<Output> {
   const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   let expired = false;
   const timer = setTimeout(() => {
@@ -70,6 +70,9 @@ async function run(cwd: string, cmd: string[], timeout: number): Promise<Output>
       const code = child.signalCode ?? "0x" + (exit >>> 0).toString(16);
       return { error: String(code) + " " + (stderr || stdout).trim().slice(-3000) };
     }
+    // sk-aot reports unhandled rejections on stderr even when the entry succeeds.
+    if (checkRejections && /^\[js:unhandled-rejection\]/m.test(stderr))
+      return { error: "Test262: unhandled promise rejection\n" + stderr.trim().slice(-3000) };
     return { value: stdout.trimEnd() };
   } finally {
     clearTimeout(timer);
@@ -81,7 +84,10 @@ function probe(output: Output, jsc: boolean, count?: number): string[] | { error
   const prefix = jsc ? "aot_active=true probe=" : "";
   if (!output.value.startsWith(prefix)) return { error: "Missing active JSC AOT probe" };
   const text = output.value.slice(prefix.length);
-  if (count === undefined) return text === "pass" ? [] : { error: "Missing Test262 completion marker" };
+  if (count === undefined) {
+    if (text === "pass") return [];
+    return { error: text.startsWith("Test262:") ? text : "Missing Test262 completion marker" };
+  }
   try {
     const trace: unknown = JSON.parse(text);
     if (Array.isArray(trace) && trace.length === count && trace.every((v: unknown) => typeof v === "string"))
@@ -112,7 +118,7 @@ export function compare(jsc: Output, mini: Output, count?: number, bun?: Output)
   return differences.length ? { status: "mismatch", differences } : { status: "pass" };
 }
 
-async function execute(dir: string, trial: Trial, mini: string, timeout: number) {
+export async function execute(dir: string, trial: Trial, mini: string, timeout: number) {
   const entry = trial.count === undefined ? "entry.cjs" : "entry.js";
   writeFileSync(join(dir, entry), trial.source);
   const built = await run(dir, [compiler, "compile", entry, "entry.ir", "entry.image"], timeout);
@@ -127,8 +133,8 @@ async function execute(dir: string, trial: Trial, mini: string, timeout: number)
     if ("error" in reference) return { status: "jsc", jsc: reference.error };
   }
   const [reference, candidate, control] = await Promise.all([
-    run(dir, [compiler, "run", referenceOption ? "reference.image" : "entry.image"], timeout),
-    run(dir, [mini], timeout),
+    run(dir, [compiler, "run", referenceOption ? "reference.image" : "entry.image"], timeout, trial.async),
+    run(dir, trial.async ? [mini, "--test262-async"] : [mini], timeout),
     trial.count === undefined
       ? undefined
       : run(
@@ -164,6 +170,7 @@ async function main() {
       cases: { type: "string", default: "1024" },
       jobs: { type: "string", default: "4" },
       timeout: { type: "string", default: "30000" },
+      async: { type: "boolean" },
       release: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -171,14 +178,15 @@ async function main() {
   if (values.help) {
     console.log(
       [
-        "bun run test:mini [--suite all|generated|test262|expanded] [--seed 1] [--cases 1024] [--jobs 4] [--timeout 30000] [--release]",
+        "bun run test:mini [--suite all|generated|test262|expanded] [--async] [--seed 1] [--cases 1024] [--jobs 4] [--timeout 30000] [--release]",
         "  Windows x64, Linux x64 or macOS arm64. Set SK_AOT_COMPILER to the SDK's sk-aot or build it in tools/sk-aot. Timeout is per process in ms.",
         "  Each batch of up to 256 generated cases uses the next unsigned 32-bit seed.",
         "  Compares Mini and JSC on the same source, plus uncompiled Bun for generated cases.",
         "  The first Test262 run fetches a pinned checkout. Set TEST262_DIR to reuse a trusted local copy.",
         "  Pass globs relative to test/built-ins instead of the smoke set, e.g. --suite test262 'Array/prototype/at/*.js'.",
         "  --suite expanded runs the smoke set and 210 additional Test262 files, including language tests.",
-        "  Checks synchronous built-ins as AOT CommonJS entries. Global Script bindings differ. Skips are reported.",
+        "  --async requires $DONE and no unhandled rejections by the end of the microtask checkpoint. Timers are unavailable.",
+        "  Checks Test262 as AOT CommonJS entries. Global Script bindings differ. Skips are reported.",
       ].join("\n"),
     );
     return;
@@ -205,7 +213,7 @@ async function main() {
 
   function* trials(): Generator<Variant | Trial> {
     if (values.suite === "generated" || values.suite === "all") yield* generated(seed, count);
-    if (corpus) yield* test262(corpus, positionals, values.suite === "expanded");
+    if (corpus) yield* test262(corpus, positionals, values.suite === "expanded", values.async);
   }
 
   const queue = trials();

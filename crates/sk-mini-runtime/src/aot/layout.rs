@@ -70,6 +70,7 @@ const PREFIX: usize = 1024 * 1024;
 const SITE_DISTANCE: usize = 0x94000 / 8;
 const EMPTY_SITE_INDICES: u64 = 0x0002_0002_0002_0002;
 const RELEASED_FRAMES: std::ops::Range<usize> = 0x2648 / 8..0x2688 / 8;
+const FUNCTIONS_AS_BUILT: std::ops::Range<usize> = 0x2a88 / 8..0x3288 / 8;
 // ARM64 places StubWords::boxedCalls (128 entries of 64 bytes) in the prefix.
 const EXTERNAL_BOXED_CALLS: usize = if cfg!(target_arch = "aarch64") {
     128 * 64
@@ -237,6 +238,11 @@ impl Layout {
         words[base + 0x2260 / 8] = EMPTY_SPACE.as_ptr() as u64;
         words[base + 0x2270 / 8] = EMPTY_SPACE.as_ptr() as u64;
         words[base + 0x2298 / 8] = EMPTY_SPACE.as_ptr() as u64;
+        // A zero function makes the boxed-call stub retry forever. Builtins are mutable
+        // in Mini, so use FunctionOfBuiltinAsBuilt::never and the checked call path.
+        for pair in words[base..][FUNCTIONS_AS_BUILT].chunks_exact_mut(2) {
+            pair[1] = 1;
+        }
         words[base + 0x3290 / 8] = WRITTEN_MEMBERS.as_ptr() as u64;
         words[base + 0x60 / 8] = TAG_NUMBER;
         words[base + 0x68 / 8] = TAG_NUMBER | 2;
@@ -1045,6 +1051,24 @@ mod tests {
             bytes.extend(data);
         }
         bytes
+    }
+
+    #[test]
+    fn boxed_builtin_guards_fall_back_without_retrying_after_collection() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        layout.prepare(&image, std::ptr::null_mut(), std::ptr::null(), &[]);
+        for _ in 0..2 {
+            for form in 0..super::super::abi::BOXED_METHODS.len() {
+                let slot = layout.base + 0x2a88 / 8 + 2 * form;
+                assert_eq!(&layout.words[slot..slot + 2], &[0, 1]);
+            }
+            layout.visit_roots(|_| {});
+        }
     }
 
     #[test]

@@ -69,7 +69,7 @@ pub(super) struct Property {
 }
 
 impl Property {
-    fn id(&self, c: &mut Calls<'_>) -> Result<u32, String> {
+    pub(super) fn id(&self, c: &mut Calls<'_>) -> Result<u32, String> {
         match self.key {
             Some(id) => Ok(id),
             None => c.layout.intern(&c.image, &self.name),
@@ -335,7 +335,11 @@ pub(super) fn descriptors(c: &mut Calls<'_>, base: u64) -> Result<u64, String> {
     Ok(target)
 }
 
-fn copy_keys(c: &mut Calls<'_>, base: u64, symbols: bool) -> Result<Vec<Property>, String> {
+pub(super) fn copy_keys(
+    c: &mut Calls<'_>,
+    base: u64,
+    symbols: bool,
+) -> Result<Vec<Property>, String> {
     let all = !matches!(c.vm.native_cell(base), Some(NativeCell::Host(..)));
     properties(c, base, all, symbols)
 }

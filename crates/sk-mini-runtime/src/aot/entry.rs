@@ -19,7 +19,7 @@ pub(crate) mod builtin;
 mod callbacks;
 mod concat;
 mod promises;
-pub(crate) use promises::{array_result, AsyncArray};
+pub(crate) use promises::{array_result, keyed_result, promise_finally, settlement, AsyncArray};
 pub(super) mod suspend;
 pub(crate) use suspend::resume;
 mod date;

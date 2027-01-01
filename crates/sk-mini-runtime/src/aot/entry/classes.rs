@@ -137,7 +137,11 @@ fn prototype(c: &mut Calls<'_>, constructor: u64) -> Result<u64, String> {
         .ok_or_else(|| "The AOT constructor prototype must be an object or null.".into())
 }
 
-fn allocation_parent(c: &mut Calls<'_>, target: u64, fallback: u64) -> Result<u64, String> {
+pub(super) fn allocation_parent(
+    c: &mut Calls<'_>,
+    target: u64,
+    fallback: u64,
+) -> Result<u64, String> {
     let key = c.layout.intern(&c.image, "prototype")?;
     Ok(objects::get(c, target, key)?
         .filter(|&value| super::numbers::is_object(c, value))
@@ -525,7 +529,7 @@ pub(super) fn construct(
     if !super::proxy::constructible(c, callee) {
         return Err("The native AOT function is not a constructor.".into());
     }
-    if target == callee {
+    if target == callee || callee == c.bindings.intrinsics[&builtin::Promise.id].bits {
         return c.host_construct(callee, target, args);
     }
     let map = callee == c.bindings.intrinsics[&builtin::Map.id].bits;

@@ -4,7 +4,7 @@ use super::{
     side, Calls, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
 };
 use crate::aot::{
-    abi::{builtin, op},
+    abi::{builtin, js, op},
     cell::NativeCell,
 };
 #[cfg(test)]
@@ -18,6 +18,14 @@ fn eval_error(c: &mut Calls<'_>) -> u64 {
         Ok(v) => errors::throw(c, v),
         Err(e) => c.fail(e),
     }
+}
+
+pub(super) fn indirect_eval(c: &mut Calls<'_>, value: u64) -> Result<u64, String> {
+    if matches!(c.vm.native_cell(value), Some(NativeCell::String(_))) {
+        eval_error(c);
+        return Err(EVAL_DISABLED.into());
+    }
+    Ok(value)
 }
 
 #[skathi_macros::aot_fn]
@@ -59,6 +67,22 @@ unsafe fn reserved<const SLOT: usize>() {
 }
 
 impl super::Instance<'_> {
+    pub(super) fn bind_eval(&mut self) -> Result<(), String> {
+        let value = self.native_function(false, crate::engine::U)?;
+        let key = self.layout.intern(&self.image, "eval")?;
+        self.globals.set(&mut self.vm, key, value.bits)?;
+        self.bindings.intrinsics.insert(js::EVAL, value);
+        let name = self.string("eval")?;
+        for (property, value) in [
+            ("length", redjs::webapi::util::enc_i32(1)),
+            ("name", name.bits),
+        ] {
+            let key = self.layout.intern(&self.image, property)?;
+            self.intrinsic_property(js::EVAL, key, value, super::descriptors::CONFIGURABLE);
+        }
+        Ok(())
+    }
+
     pub(crate) fn enable_worker_termination(&mut self) -> Result<(), String> {
         // Align the storage before prepare publishes any pointers into it.
         const PAGE: usize = if cfg!(target_arch = "aarch64") {

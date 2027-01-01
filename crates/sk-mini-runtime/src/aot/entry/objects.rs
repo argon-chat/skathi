@@ -576,6 +576,7 @@ pub(super) fn set(
         return Ok(true);
     }
     if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+        && !c.vm.is_promise_handle(handle)
         && own(c, base, key)?.is_none()
         && let Some(name) = c.layout.name(&c.image, key)
     {
