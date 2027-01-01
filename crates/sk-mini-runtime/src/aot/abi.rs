@@ -41,6 +41,7 @@ pub(crate) mod js {
     pub const DECODE_URI_COMPONENT: u32 = 926;
     pub const ENCODE_URI: u32 = 928;
     pub const ENCODE_URI_COMPONENT: u32 = 929;
+    pub const EVAL: u32 = 931;
     pub const IS_FINITE: u32 = 935;
     pub const IS_NA_N: u32 = 936;
     pub const PARSE_FLOAT: u32 = 940;

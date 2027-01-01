@@ -14,6 +14,12 @@ fn eval_handles_values_and_rejects_source_in_the_callers_realm() {
             catch (e) { return e instanceof EvalError; }
         }
         Object.assign(globalThis,{unmodified:probe(42),disabled:probe("1+1")});
+        const indirect = eval;
+        globalThis.identity = indirect(42 as unknown as string);
+        try { indirect("globalThis.ran = true"); }
+        catch (e) { globalThis.blocked = e instanceof EvalError; }
+        try { Promise.resolve.call(indirect, 1); }
+        catch (e) { globalThis.nonConstructor = e instanceof TypeError; }
         globalThis.probe = probe;
     "#,
     );
@@ -24,6 +30,10 @@ fn eval_handles_values_and_rejects_source_in_the_callers_realm() {
     unsafe { m.evaluate(1) }.unwrap();
     assert_eq!(m.global("unmodified").unwrap().as_number(), Some(42.));
     assert_eq!(m.global("disabled").unwrap().as_bool(), Some(true));
+    assert_eq!(m.global("identity").unwrap().as_number(), Some(42.));
+    assert_eq!(m.global("blocked").unwrap().as_bool(), Some(true));
+    assert_eq!(m.global("nonConstructor").unwrap().as_bool(), Some(true));
+    assert!(m.global("ran").is_none());
     let f = m.global("probe").unwrap();
     // SAFETY: the generic call entry accepts a single ordinary argument.
     assert_eq!(

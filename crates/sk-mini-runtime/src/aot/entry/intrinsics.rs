@@ -60,6 +60,7 @@ impl Instance<'_> {
 
         self.bind_math()?;
         self.bind_uri()?;
+        self.bind_eval()?;
         for (&id, value) in &self.bindings.intrinsics {
             self.bindings.dispatch.entry(value.bits).or_insert(id);
         }
@@ -176,6 +177,7 @@ impl Calls<'_> {
             | js::DECODE_URI_COMPONENT
             | js::ENCODE_URI
             | js::ENCODE_URI_COMPONENT => super::uri::intrinsic(self, id, first),
+            js::EVAL => super::control::indirect_eval(self, first),
             _ => Err(format!("Unknown AOT builtin {id}.")),
         }
     }
