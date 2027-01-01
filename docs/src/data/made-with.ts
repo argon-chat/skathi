@@ -41,6 +41,14 @@ export const madeWith: readonly MadeWith[] = [
     image: framePlayer,
     alt: "Frame Player 2 playing a film about the night sky: a black hole fills the window, with a floating glass control bar and a preview of a chapter above the timeline",
   },
+  {
+    name: "Duta Mode POS",
+    url: "",
+    text: "A native point-of-sale app for a retail company's stores, built with Rust, Skathi and Vue. Scan items, apply discounts and take cash, QRIS or card payments. The sibling of our inventory app.",
+    platforms: ["Windows"],
+    image: "https://raw.githubusercontent.com/amrikasir/amrikasir.github.io/refs/heads/master/03-keranjang.png",
+    alt: "Duta Mode POS checkout screen with three grocery items in the order list, a quantity and discount panel for the last scanned item, and a total of Rp 28.000 with cash, QRIS and card options",
+  },
 ];
 
 /** A link of the list, marked so that the app's own analytics can tell where a visit came from. */
