@@ -1,0 +1,219 @@
+import { afterAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { loadAppConfig } from "../cli/config";
+import { encodePng } from "../cli/icon";
+import { packageApp } from "../cli/package/command";
+import { parsePackageConfig } from "../cli/package/config";
+import { copyPe, powershell, signatureThumbprints, signingFixture } from "./authenticode-fixture";
+
+const dirs: string[] = [];
+afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const tmp = () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sk-nsis-")));
+  dirs.push(dir);
+  return dir;
+};
+
+test("a setup is written only when the formats name it", () => {
+  const root = tmp();
+  writeFileSync(join(root, "main.ts"), "");
+  const formats = (windows: object) => {
+    writeFileSync(join(root, "sk.config.json"), JSON.stringify({ id: "com.example.notes", package: { windows } }));
+    return parsePackageConfig(loadAppConfig(root)).config.windows.formats;
+  };
+  expect(formats({ nsis: { oneClick: false } })).toEqual(["msix"]);
+  expect(formats({ formats: ["nsis"] })).toEqual(["nsis"]);
+});
+
+type Hive = "HKCU" | "HKLM";
+
+/** What Windows knows of an app; null for what it does not have. */
+function installed(hive: Hive, id: string, scheme: string): Record<string, string | null> {
+  const json = powershell(
+    String.raw`
+function Value($key, $name) {
+  $k = Get-Item -LiteralPath "$($env:SK_TEST_HIVE):\Software\$key" -ErrorAction Ignore
+  if ($k) { $k.GetValue($name) }
+}
+$entry = "Microsoft\Windows\CurrentVersion\Uninstall\$env:SK_TEST_ID"
+$type = "Classes\$env:SK_TEST_ID.$env:SK_TEST_SCHEME"
+$menu = [Environment]::GetFolderPath(($env:SK_TEST_HIVE -eq 'HKLM' ? 'CommonPrograms' : 'Programs'))
+$folder = (New-Object -ComObject Shell.Application).NameSpace($menu)
+$link = Get-ChildItem -LiteralPath $menu -Filter "O'Brien*.lnk" | ForEach-Object { $folder.ParseName($_.Name) } |
+  Where-Object { $_.ExtendedProperty('System.AppUserModel.ID') -eq $env:SK_TEST_ID }
+[ordered]@{
+  name = Value $entry 'DisplayName'
+  version = Value $entry 'DisplayVersion'
+  publisher = Value $entry 'Publisher'
+  folder = Value $entry 'InstallLocation'
+  schemeOwner = Value "Classes\$env:SK_TEST_SCHEME" 'VnOwner'
+  schemeCommand = Value "Classes\$env:SK_TEST_SCHEME\shell\open\command" ''
+  extension = Value "Classes\.$env:SK_TEST_SCHEME" ''
+  fileType = Value $type ''
+  fileIcon = Value "$type\DefaultIcon" ''
+  fileCommand = Value "$type\shell\open\command" ''
+  shortcut = $link ? $link.GetLink.Target.Path : $null
+} | ConvertTo-Json -EscapeHandling EscapeNonAscii`,
+    { SK_TEST_HIVE: hive, SK_TEST_ID: id, SK_TEST_SCHEME: scheme },
+  );
+  return JSON.parse(json) as Record<string, string | null>;
+}
+
+/** `/D=` takes the rest of the line as it is, without quotes. */
+const run = (exe: string, args: string): Promise<number> =>
+  Bun.spawn([exe, args], { windowsHide: true, windowsVerbatimArguments: true }).exited;
+
+const filesIn = (dir: string): string[] =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => relative(dir, join(e.parentPath, e.name)))
+    .sort();
+
+/** Keeps a file open, so that it cannot be replaced, until the returned function is called. */
+async function hold(path: string): Promise<() => Promise<void>> {
+  const script = "$f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'None'); 'open'; [Console]::In.ReadLine()";
+  const child = Bun.spawn(["pwsh", "-NoProfile", "-Command", script], {
+    env: { ...process.env, SK_TEST_FILE: path },
+    stdin: "pipe",
+    stdout: "pipe",
+    windowsHide: true,
+  });
+  await child.stdout.getReader().read();
+  return async () => {
+    await child.stdin.end();
+    await child.exited;
+  };
+}
+
+async function installUpgradeUninstall(hive: Hive): Promise<void> {
+  const scheme = `sk${randomUUID().slice(0, 8)}`;
+  const id = `com.example.${scheme}`;
+  // Between them they hold every character that means something to NSIS.
+  const displayName = 'O\'Brien & "Söhne" $5 {x} `日本`';
+  const odd = join("sub $dir", "`100%` it's 日本.txt");
+  const dir = join(tmp(), "It's $5 installed");
+  const exe = join(dir, "Notes.exe");
+  const uninstaller = join(dir, "uninstall.exe");
+
+  const keys = tmp();
+  const fixture = signingFixture(keys);
+  const password = randomUUID();
+  process.env.SK_TEST_NSIS_PFX = password;
+  fixture.writePfx(join(keys, "signer.pfx"), password);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: fixture.timestamp });
+
+  const apps = tmp();
+  const pack = async (version: string, only: string): Promise<string> => {
+    const app = join(apps, version);
+    const build = join(app, "build");
+    for (const path of ["assets.skpk", only, odd]) {
+      mkdirSync(dirname(join(build, path)), { recursive: true });
+      writeFileSync(join(build, path), version);
+    }
+    copyPe("ping.exe", join(build, "Notes.exe"));
+    writeFileSync(join(app, "main.ts"), "");
+    const data = new Uint8Array(64 * 64 * 4).fill(200);
+    writeFileSync(join(app, "icon.png"), encodePng({ width: 64, height: 64, data }));
+    const config = {
+      name: "notes",
+      id,
+      version,
+      protocols: [scheme],
+      windows: {
+        sign: {
+          provider: "pfx",
+          file: join(keys, "signer.pfx"),
+          passwordEnv: "SK_TEST_NSIS_PFX",
+          timestampUrl: server.url.href,
+        },
+      },
+      package: {
+        displayName,
+        publisher: "Ca$h & Söhne",
+        icon: "icon.png",
+        fileAssociations: [{ extensions: [scheme], name: 'A "Ca$h" document', icon: "icon.png" }],
+        windows: { formats: ["nsis"], nsis: { perMachine: hive === "HKLM", createDesktopShortcut: false } },
+      },
+    };
+    writeFileSync(join(app, "sk.config.json"), JSON.stringify(config));
+    const { artifacts } = await packageApp({ target: app, from: build, exe: "Notes.exe" });
+    return artifacts[0]!.path;
+  };
+
+  const expectInstalled = (version: string, only: string) => {
+    const icon = join("file-types", `${scheme}.ico`);
+    expect(filesIn(dir)).toEqual(["Notes.exe", "assets.skpk", icon, only, odd, "uninstall.exe"].sort());
+    for (const path of ["assets.skpk", only, odd]) expect(readFileSync(join(dir, path), "utf8")).toBe(version);
+    expect(installed(hive, id, scheme)).toEqual({
+      name: displayName,
+      version,
+      publisher: "Ca$h & Söhne",
+      folder: dir,
+      schemeOwner: id,
+      schemeCommand: `"${exe}" --sk-protocol-launch -- "%1"`,
+      extension: `${id}.${scheme}`,
+      fileType: 'A "Ca$h" document',
+      fileIcon: `"${join(dir, icon)}",0`,
+      fileCommand: `"${exe}" "%1"`,
+      shortcut: exe,
+    });
+  };
+
+  try {
+    const first = await pack("1.0.0", "first.txt");
+    const second = await pack("1.1.0", "second.txt");
+    expect(await run(first, `/S /D=${dir}`)).toBe(0);
+    expectInstalled("1.0.0", "first.txt");
+    for (const path of [first, exe, uninstaller]) expect(signatureThumbprints(path)).toEqual(fixture.thumbprints);
+
+    const release = await hold(join(dir, "assets.skpk"));
+    const blocked = await run(second, "/S");
+    await release();
+    expect(blocked).toBe(2);
+    expectInstalled("1.0.0", "first.txt");
+
+    // In a hidden console of its own: a program without any window is stopped only after 30 seconds.
+    const app = powershell(
+      "(Start-Process -FilePath $env:SK_TEST_APP -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru).Id",
+      { SK_TEST_APP: exe },
+    );
+    expect(await run(second, "/S")).toBe(0);
+    expect(() => process.kill(Number(app), 0)).toThrow();
+    expectInstalled("1.1.0", "second.txt");
+  } finally {
+    await server.stop(true);
+    if (existsSync(uninstaller)) await run(uninstaller, "/S");
+    // The uninstaller goes on in a copy of itself, which can delete the folder.
+    for (let i = 0; i < 100 && existsSync(dir); i++) await Bun.sleep(100);
+  }
+  expect(existsSync(dir)).toBe(false);
+  expect(Object.values(installed(hive, id, scheme)).filter((v) => v !== null)).toEqual([]);
+}
+
+// Opt in on an account where the test may install an app and remove it again.
+const installs = process.platform === "win32" && process.env.SK_TEST_WINDOWS_INSTALL === "1";
+const elevated =
+  installs &&
+  powershell(
+    "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')",
+    {},
+  ) === "True";
+
+test.skipIf(!installs)(
+  "a signed setup installs for the user, upgrades the running app, undoes a failed upgrade and uninstalls",
+  () => installUpgradeUninstall("HKCU"),
+  120_000,
+);
+test.skipIf(!elevated)("a signed setup does the same for every user", () => installUpgradeUninstall("HKLM"), 120_000);

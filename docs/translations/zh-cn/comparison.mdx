@@ -211,15 +211,15 @@ Electron 会把 Chromium 和 Node.js 打包进每个应用。Tauri 用操作系�
 
 <div class="wide leaders">
 
-|                | Skathi                                                  | Electron                                                                  | Tauri 2                                                |
-| -------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 依赖库         | 部分支持<sup>1</sup>                                    | **✓ npm、Web 和 Node.js 生态**                                            | 各 WebView 支持范围内的 npm 和 Web 库，以及 Rust crate |
-| 热重载         | ✓ 更新 Vue 模板时保留状态，Svelte 组件支持热更新        | ✓ 渲染进程支持热重载，主进程代码改动后需重启应用                          | ✓ 前端支持热重载，Rust 代码改动后需重新构建并重启应用  |
-| 开发者工具     | [检查器](/devtools/overview/)<sup>2</sup>               | **✓ Chrome DevTools**                                                     | 各操作系统自带的 WebView 检查器                        |
-| 构建依赖       | **Bun**<sup>3</sup>                                     | **Node.js**                                                               | Rust、Node.js，Windows 还需 MSVC                       |
-| 安装程序与更新 | 自行负责。`sk publish` 生成 exe，在 macOS 上生成 `.app` | ✓ Electron Forge 或 electron-builder，macOS 和 Windows 支持 `autoUpdater` | ✓ MSI、NSIS、DMG、AppImage、deb 和 rpm，另有更新插件   |
-| 许可证         | MIT 或 Apache-2.0                                       | MIT                                                                       | MIT 或 Apache-2.0                                      |
-| 版本发布       | 0.x，各次版本之间 API 仍可能变化                        | 每 8 周发布一个大版本，支持最近三个大版本                                 | 2024 年 10 月起进入 2.x                                |
+|                | Skathi                                                                              | Electron                                                                  | Tauri 2                                                |
+| -------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 依赖库         | 部分支持<sup>1</sup>                                                                | **✓ npm、Web 和 Node.js 生态**                                            | 各 WebView 支持范围内的 npm 和 Web 库，以及 Rust crate |
+| 热重载         | ✓ 更新 Vue 模板时保留状态，Svelte 组件支持热更新                                    | ✓ 渲染进程支持热重载，主进程代码改动后需重启应用                          | ✓ 前端支持热重载，Rust 代码改动后需重新构建并重启应用  |
+| 开发者工具     | [检查器](/devtools/overview/)<sup>2</sup>                                           | **✓ Chrome DevTools**                                                     | 各操作系统自带的 WebView 检查器                        |
+| 构建依赖       | **Bun**<sup>3</sup>                                                                 | **Node.js**                                                               | Rust、Node.js，Windows 还需 MSVC                       |
+| 安装程序与更新 | ✓ [`sk package`](/guides/packaging/) 生成 MSIX、NSIS、DMG 和 AppImage，更新自行负责 | ✓ Electron Forge 或 electron-builder，macOS 和 Windows 支持 `autoUpdater` | ✓ MSI、NSIS、DMG、AppImage、deb 和 rpm，另有更新插件   |
+| 许可证         | MIT 或 Apache-2.0                                                                   | MIT                                                                       | MIT 或 Apache-2.0                                      |
+| 版本发布       | 0.x，各次版本之间 API 仍可能变化                                                    | 每 8 周发布一个大版本，支持最近三个大版本                                 | 2024 年 10 月起进入 2.x                                |
 
 </div>
 

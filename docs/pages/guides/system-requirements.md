@@ -20,7 +20,7 @@ Skathi inside an executable of your own has the same systems and GPUs, and partl
 
 ## Windows
 
-Windows 10 version 1809 includes Windows 10 LTSC 2019 and Windows Server 2019. Older versions are not supported: where Windows lacks a function the app links, it reports a missing entry point or DLL and starts none of the app. An [MSIX](/guides/packaging/) says so earlier, as its installer refuses a Windows older than `minVersion`, which is 1809 by default.
+Windows 10 version 1809 includes Windows 10 LTSC 2019 and Windows Server 2019. Older versions are not supported: where Windows lacks a function the app links, it reports a missing entry point or DLL and starts none of the app. An installer says so earlier: an [MSIX](/guides/packaging/#windows-msix) refuses a Windows older than `minVersion`, which is 1809 by default, and an [NSIS setup](/guides/packaging/#windows-nsis) one older than 1809.
 
 A few features need more than 1809. The app starts without them, and each one answers for itself:
 

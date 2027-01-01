@@ -10,7 +10,8 @@ import { encodePng } from "../cli/icon";
 import { BLOCK, contentTypesXml, encodeFile, writeAppx, zipName } from "../cli/package/appx";
 import { packageApp } from "../cli/package/command";
 import { packageProblems, parsePackageConfig } from "../cli/package/config";
-import { appInstallerXml, appxManifest, msixAssets, parsePublisher, payloadFiles } from "../cli/package/msix";
+import { appInstallerXml, appxManifest, msixAssets, parsePublisher } from "../cli/package/msix";
+import { payloadFiles } from "../cli/package/payload";
 import { resourcesPri } from "../cli/package/pri";
 
 // Made up, in the shape Windows prints a real code-signing subject: E= first, quoted values with commas.

@@ -251,6 +251,29 @@ export function parseIco(bytes: Uint8Array, label = "ico"): IconImage[] {
   return images;
 }
 
+/** The `.ico` file of `images`, as `parseIco` reads it. */
+export function icoFile(images: readonly IconImage[]): Uint8Array {
+  const head = 6 + images.length * 16;
+  const out = new Uint8Array(head + images.reduce((n, img) => n + img.data.length, 0));
+  const dv = new DataView(out.buffer);
+  dv.setUint16(2, 1, true);
+  dv.setUint16(4, images.length, true);
+  let at = head;
+  images.forEach((img, i) => {
+    const e = 6 + i * 16;
+    out[e] = img.width >= 256 ? 0 : img.width;
+    out[e + 1] = img.height >= 256 ? 0 : img.height;
+    out[e + 2] = img.colorCount;
+    dv.setUint16(e + 4, img.planes || 1, true);
+    dv.setUint16(e + 6, img.bitCount || 32, true);
+    dv.setUint32(e + 8, img.data.length, true);
+    dv.setUint32(e + 12, at, true);
+    out.set(img.data, at);
+    at += img.data.length;
+  });
+  return out;
+}
+
 export function iconImagesFrom(path: string): IconImage[] {
   const bytes = new Uint8Array(readFileSync(path));
   const ext = extname(path).toLowerCase();

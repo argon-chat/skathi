@@ -1,6 +1,6 @@
 ---
 name: skathi-ship
-description: Build, publish, package and sign a Skathi app — sk build, sk publish and sk package, the "package" section of sk.config.json, MSIX, DMG and AppImage, code signing, asset packs and single-file builds, devtools in a shipped build, AOT. Use when asked to make a release build or an installer, set up a release pipeline, fix a packaging or signing error, or decide what goes into the shipped app.
+description: Build, publish, package and sign a Skathi app — sk build, sk publish and sk package, the "package" section of sk.config.json, MSIX, NSIS, DMG and AppImage, code signing, asset packs and single-file builds, devtools in a shipped build, AOT. Use when asked to make a release build or an installer, set up a release pipeline, fix a packaging or signing error, or decide what goes into the shipped app.
 ---
 
 # Build and ship
@@ -58,9 +58,11 @@ description: Build, publish, package and sign a Skathi app — sk build, sk publ
 
 - Most keys default from the rest of the config. The icon is a square PNG of 512 px or more.
 - `sk package` validates the whole section first and stops with every mistake, each with its key.
-- A format is written on its own system: a DMG on a Mac, an AppImage on Linux. An MSIX can be
-  written anywhere. Asked for a format this machine cannot write, say where it must run instead of
-  working around it.
+- `"nsis"` in the Windows `formats` writes a `setup.exe`, one-click unless `nsis.oneClick` is false. It
+  is not a default: add it only when asked for a classic installer.
+- A format is written on its own system: a DMG on a Mac, an AppImage on Linux, an NSIS setup on Windows.
+  An MSIX can be written anywhere. Asked for a format this machine cannot write, say where it must
+  run instead of working around it.
 - Installers compare versions as numbers, so `1.4.0-beta.1` is packaged as `1.4.0`, with a warning.
 - File types go in `fileAssociations`; an opened file arrives in `appLaunch.paths`. URL schemes go
   in `protocols`, at the top level and in the package both.
@@ -73,9 +75,9 @@ description: Build, publish, package and sign a Skathi app — sk build, sk publ
   certificate's subject character for character, attribute order and quotes included. Copy it from
   the certificate: `(Get-PfxCertificate .\certificate.pfx).Subject`. A mismatch is `signtool` error
   `0x8007000B`.
-- `sk build` and `sk publish` sign the Windows executables, `sk package` then signs the MSIX, and
-  `sk sign` signs existing files. Providers: a PFX file, the Windows certificate store, Azure Key Vault.
-  `--no-sign` skips configured signing for one run.
+- `sk build` and `sk publish` sign the Windows executables, `sk package` then signs the MSIX or the
+  setup, and `sk sign` signs existing files. Providers: a PFX file, the Windows certificate store,
+  Azure Key Vault. `--no-sign` skips configured signing for one run.
 - **Never write a password, key or token into `sk.config.json` or a script.** A PFX password comes
   from the environment: `SK_SIGN_PFX_PASSWORD`, or the variable named by `passwordEnv`. If signing
   needs a secret that is not in the environment, stop and ask the owner for it.

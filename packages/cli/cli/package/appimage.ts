@@ -14,21 +14,18 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
   renameSync,
-  rmSync,
   statSync,
-  writeFileSync,
   writeSync,
 } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
-import { cacheRoot } from "../host";
+import { basename, join, resolve, sep } from "node:path";
 import { sha256 } from "../host-fetch";
 import { desktopEntry, MAIN_CATEGORIES, metainfo, mimeTypeOf, shareFiles } from "./freedesktop";
+import { pinnedFile } from "./pinned";
 import { dir, put, writeSquashfs, type SquashDir } from "./squashfs";
 import type {
   AppImageOptions,
@@ -277,30 +274,18 @@ async function runtimeBytes(o: Resolved, arch: string, log: PackageContext["log"
   if (o.runtime) return new Uint8Array(readFileSync(o.runtime));
   const pin = RUNTIMES[arch];
   if (!pin) throw new Error(`no pinned AppImage runtime for ${arch}; set package.linux.appimage.runtime to one`);
-  const cached = join(dirname(cacheRoot()), "appimage-runtime", RUNTIME_RELEASE, `runtime-${pin.machine}`);
-  if (existsSync(cached)) {
-    const bytes = new Uint8Array(readFileSync(cached));
-    if (sha256(bytes) === pin.sha256) return bytes;
-  }
-  if (process.env.SK_HOST_OFFLINE === "1") {
-    throw new Error(
-      `SK_HOST_OFFLINE=1 and no cached AppImage runtime: set package.linux.appimage.runtime to runtime-${pin.machine} ` +
-        `from github.com/AppImage/type2-runtime release ${RUNTIME_RELEASE}`,
-    );
-  }
-  const url = `${RUNTIME_URL}/${RUNTIME_RELEASE}/runtime-${pin.machine}`;
-  log.info(`downloading the AppImage runtime ${RUNTIME_RELEASE} (${pin.machine})`);
-  const res = await fetch(url, { headers: { "User-Agent": "skathi-cli" } });
-  if (!res.ok) throw new Error(`downloading ${url}: HTTP ${res.status}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length !== pin.size || sha256(bytes) !== pin.sha256) {
-    throw new Error(`${url} does not match its pinned sha256; nothing was cached`);
-  }
-  mkdirSync(dirname(cached), { recursive: true });
-  writeFileSync(`${cached}.partial`, bytes);
-  rmSync(cached, { force: true });
-  renameSync(`${cached}.partial`, cached);
-  return bytes;
+  const file = `runtime-${pin.machine}`;
+  return pinnedFile(
+    {
+      what: `the AppImage runtime ${RUNTIME_RELEASE} (${pin.machine})`,
+      url: `${RUNTIME_URL}/${RUNTIME_RELEASE}/${file}`,
+      sha256: pin.sha256,
+      size: pin.size,
+      cache: ["appimage-runtime", RUNTIME_RELEASE, file],
+      offline: `package.linux.appimage.runtime to ${file} from github.com/AppImage/type2-runtime release ${RUNTIME_RELEASE}`,
+    },
+    log,
+  );
 }
 
 const isExecutable = (head: Uint8Array) =>

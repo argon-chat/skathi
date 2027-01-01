@@ -687,9 +687,9 @@
           "type": "object",
           "properties": {
             "formats": {
-              "description": "What sk package writes on Windows. Default: [\"msix\"].",
+              "description": "What sk package writes on Windows: \"msix\", \"nsis\" (a setup.exe) or both. Default: [\"msix\"].",
               "type": "array",
-              "items": { "enum": ["msix"] }
+              "items": { "enum": ["msix", "nsis"] }
             },
             "msix": {
               "description": "The MSIX package. Unknown keys are errors.",
@@ -790,6 +790,64 @@
                   "required": ["url"],
                   "patternProperties": { "^\\$": {} },
                   "additionalProperties": false
+                }
+              },
+              "patternProperties": { "^\\$": {} },
+              "additionalProperties": false
+            },
+            "nsis": {
+              "description": "The setup.exe, built with NSIS when formats lists \"nsis\". Unknown keys are errors.",
+              "type": "object",
+              "properties": {
+                "oneClick": {
+                  "description": "Install as soon as the setup starts, without questions. False: a wizard with pages.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "perMachine": {
+                  "description": "Install for every user of the computer, which needs an administrator. False: for the current user; a wizard asks which of the two.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "allowToChangeInstallationDirectory": {
+                  "description": "The wizard asks for the folder. Needs \"oneClick\": false.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "createDesktopShortcut": {
+                  "description": "Put a shortcut on the desktop.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "createStartMenuShortcut": {
+                  "description": "Put a shortcut in the Start menu. Windows takes the app's name and icon on notifications from it.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "runAfterFinish": {
+                  "description": "Start the app when a one-click setup is done, or offer it on the wizard's last page.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "deleteAppDataOnUninstall": {
+                  "description": "The uninstaller also removes the app's data folder, %LOCALAPPDATA%\\<name>.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "license": {
+                  "description": "A .txt or .rtf file, relative to the app root, that the wizard asks to accept. Needs \"oneClick\": false.",
+                  "type": "string",
+                  "pattern": "\\.([tT][xX][tT]|[rR][tT][fF])\\s*$"
+                },
+                "fileName": {
+                  "description": "The setup's file name; {arch} is replaced by x64 or arm64. Default: \"<displayName>-<version>-{arch}-setup.exe\".",
+                  "type": "string",
+                  "pattern": "^[^<>:\"/\\\\|?*]+\\.[eE][xX][eE]\\s*$"
+                },
+                "makensis": {
+                  "description": "The makensis.exe of an installed NSIS 3.13, relative to the app root, instead of the copy sk downloads.",
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "patternProperties": { "^\\$": {} },

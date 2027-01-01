@@ -299,7 +299,7 @@ function packageConfig(outDir: string, appimage: PackageConfig["linux"]["appimag
     fileAssociations: [],
     protocols: [{ scheme: "notes", name: "Notes link" }],
     outDir,
-    windows: { formats: [], msix: {} as PackageConfig["windows"]["msix"] },
+    windows: { formats: [] } as unknown as PackageConfig["windows"],
     macos: { formats: [], dmg: {} },
     linux: { formats: ["appimage"], appimage },
   };

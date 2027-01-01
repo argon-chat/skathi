@@ -281,7 +281,7 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   raiseOnSecondInstance: { example: false },
   protocols: {
     platforms:
-      "Windows: the packaged exe registers each scheme for the current user at start (an MSIX-packaged app declares them in its AppxManifest instead). macOS: written into the bundle's `CFBundleURLTypes`, the development one's included; `appLaunch.registerProtocol()` makes the app the default for a scheme that other apps declare too. Linux: not registered yet. On Windows a dev host never registers them.",
+      "Windows: the packaged exe registers each scheme for the current user at start (an MSIX-packaged app declares them in its AppxManifest instead, and an NSIS setup registers them already). macOS: written into the bundle's `CFBundleURLTypes`, the development one's included; `appLaunch.registerProtocol()` makes the app the default for a scheme that other apps declare too. Linux: not registered yet. On Windows a dev host never registers them.",
     notes: ["Schemes are lowercased, and a trailing `:` or `://` is dropped."],
     example: ["notes"],
   },
@@ -470,6 +470,19 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   "package.protocols": { example: [{ scheme: "notes", name: "Notes link" }] },
   "package.fileAssociations[].extensions": { example: ["note", "notes"] },
   "package.fileAssociations[].name": { example: "Notes document" },
+  "package.windows.formats": { example: ["msix", "nsis"] },
+  "package.windows.nsis": {
+    platforms: "Windows: NSIS runs on Windows only.",
+    example: { oneClick: false, license: "LICENSE.txt" },
+  },
+  "package.windows.nsis.perMachine": {
+    notes: [
+      "Keep it the same in every release: a setup for the current user does not replace a copy installed for everyone, nor the other way round.",
+    ],
+  },
+  "package.windows.nsis.license": { example: "LICENSE.txt" },
+  "package.windows.nsis.fileName": { example: "Notes-Setup-{arch}.exe" },
+  "package.windows.nsis.makensis": { example: "C:/Program Files (x86)/NSIS/makensis.exe" },
   "package.windows.msix.appInstaller.url": { example: "https://downloads.example.com/notes" },
   "package.windows.msix.publisher": {
     notes: [
