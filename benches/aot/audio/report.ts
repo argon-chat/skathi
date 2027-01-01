@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 export type Trace = {
   startEpochMs: number;
   elapsedMs: number;
+  framesIdle: number;
   dropped: number;
   frames: { t: number; pump: number; dom?: { total: number } }[];
 };
@@ -96,8 +97,13 @@ export function report(prefix: string, trace: Trace, mini: boolean) {
     lateStarts,
     emptyQueue: measured.filter((c) => c.frames === buffer).length,
     uiFrames: trace.frames.length,
+    uiIdleFramesOmitted: trace.framesIdle,
     domOps: trace.frames.reduce((n, f) => n + (f.dom?.total ?? 0), 0),
     pauses: mini ? gc.filter((p) => inside(p.end)).length : null,
+    pumpOverlapNote:
+      "duringPump and tail.duringPump estimate overlap with stored active frames only. " +
+      "The trace omits idle frames even when the pump ran. It rounds frame starts to 0.1 ms " +
+      "and pump durations to 0.01 ms after subtracting replay time.",
     duringPump: duringPump.total,
     duringPause: mini ? duringPause.total : null,
     tail: {
