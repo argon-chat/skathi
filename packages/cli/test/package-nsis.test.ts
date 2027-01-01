@@ -181,7 +181,7 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
         displayName,
         publisher: "Ca$h & Söhne",
         icon: "icon.png",
-        fileAssociations: [{ extensions: [scheme], name: 'A "Ca$h" document', icon: "icon.png" }],
+        fileAssociations: [{ extensions: [scheme], name: 'A\n"Ca$h" document', icon: "icon.png" }],
         windows: { formats: ["nsis"], nsis: { perMachine: hive === "HKLM", createDesktopShortcut: false } },
       },
     };

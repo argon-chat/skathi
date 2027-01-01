@@ -312,7 +312,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
     }
     return {
       progId: `${identity.id}.${extension}`,
-      name: f.name.replace(/`/g, "'"),
+      name: line(f.name).replace(/`/g, "'"),
       extensions: f.extensions,
       icon: path,
       claim: f.role !== "none",

@@ -423,9 +423,22 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+; Makes the folder $0, and the missing ones above it, with the SECURITY_ATTRIBUTES $3. $4 is 0 when that did not work.
+Function MakeFolders
+  ${GetParent} $0 $5
+  ${If} $5 != ""
+  ${AndIfNot} ${FileExists} "$5\*.*"
+    Push $0
+    StrCpy $0 $5
+    Call MakeFolders
+    Pop $0
+  ${EndIf}
+  System::Call 'kernel32::CreateDirectory(wr0, pr3)i.r4'
+FunctionEnd
+
 ; Other users must not be able to change what everyone runs, so outside Program Files the app's folder is made with the
-; permissions of that one. An empty one is replaced, because whoever made it could still change it. $Failed is 1 when it
-; cannot be.
+; permissions of that one, and so are missing ones above it, which could otherwise be renamed. An empty folder is replaced,
+; because whoever made it could still change it. $Failed is 1 when it cannot be.
 Function ProtectFolder
   Call IsExposed
   ${If} $0 = 0
@@ -440,15 +453,13 @@ Function ProtectFolder
   !insertmacro Remove "$INSTDIR\${WORK}"
   StrCpy $0 $INSTDIR
   Call RemoveFolder
-  ${GetParent} $INSTDIR $0
-  CreateDirectory $0
   StrCpy $0 $PROGRAMFILES64
   StrCpy $4 0
   System::Call 'advapi32::GetNamedSecurityInfo(wr0, i1, i4, p0, p0, p0, p0, *p.r1)i.r2' ; SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
   ${If} $2 = 0
     StrCpy $0 $INSTDIR
     System::Call '*(i12, pr1, i0)p.r3' ; SECURITY_ATTRIBUTES
-    System::Call 'kernel32::CreateDirectory(wr0, pr3)i.r4'
+    Call MakeFolders
     System::Free $3
     System::Call 'kernel32::LocalFree(pr1)'
   ${EndIf}
