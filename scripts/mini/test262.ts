@@ -70,14 +70,29 @@ function strings(value: unknown): string[] {
 
 export type Variant = { id: string; source: string } | { id: string; skip: string };
 
-export function* variants(id: string, text: string, harness: (name: string) => string): Generator<Variant> {
+const asyncProbe = `globalThis.__sk_aot_probe = "pending";
+function print(message) {
+    const complete = message === "Test262:AsyncTestComplete";
+    if (!complete && !String(message).startsWith("Test262:AsyncTestFailure:")) return;
+    if (globalThis.__sk_aot_probe !== "pending") globalThis.__sk_aot_probe = "Test262: duplicate $DONE";
+    else globalThis.__sk_aot_probe = complete ? "pass" : message;
+}`;
+
+export function* variants(
+  id: string,
+  text: string,
+  harness: (name: string) => string,
+  includeAsync = false,
+): Generator<Variant> {
   const header = text.match(/\/\*---([\s\S]*?)---\*\//)?.[1];
   if (!header) throw Error("Missing Test262 metadata in " + id);
   const meta: unknown = Bun.YAML.parse(header);
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw Error("Invalid Test262 metadata in " + id);
   const flags = strings("flags" in meta ? meta.flags : undefined);
   if (flags.includes("noStrict") && flags.includes("onlyStrict")) throw Error("Conflicting Test262 modes in " + id);
-  const unsupported = flags.find((flag) => !["onlyStrict", "noStrict", "generated"].includes(flag));
+  const supported = ["onlyStrict", "noStrict", "generated"];
+  if (includeAsync) supported.push("async");
+  const unsupported = flags.find((flag) => !supported.includes(flag));
   if ("negative" in meta || unsupported) {
     yield { id, skip: unsupported ?? "negative" };
     return;
@@ -86,22 +101,31 @@ export function* variants(id: string, text: string, harness: (name: string) => s
   for (const name of includes) {
     if (!/^[\w.-]+\.js$/.test(name)) throw Error("Invalid Test262 harness name in " + id);
   }
-  const script = [...["assert.js", "sta.js", ...includes].map(harness), text].join("\n");
+  const asynchronous = flags.includes("async");
+  const parts = ["assert.js", "sta.js"].map(harness);
+  if (asynchronous) parts.push(asyncProbe, harness("doneprintHandle.js"));
+  const script = [...parts, ...includes.map(harness), text].join("\n");
   if (/\$262\b/.test(script)) {
     yield { id, skip: "$262" };
     return;
   }
+  const completion = asynchronous ? "" : '\n;globalThis.__sk_aot_probe = "pass";\n';
   // The AOT frontend enforces strict mode in ESM. A .cjs entry preserves the directive.
   for (const strict of [false, true]) {
     if (flags.includes(strict ? "noStrict" : "onlyStrict")) continue;
     yield {
       id: id + (strict ? " strict" : " sloppy"),
-      source: (strict ? '"use strict";\n' : "") + script + '\n;globalThis.__sk_aot_probe = "pass";\n',
+      source: (strict ? '"use strict";\n' : "") + script + completion,
     };
   }
 }
 
-export function* test262(root: string, patterns: string[], includeExpanded = false): Generator<Variant> {
+export function* test262(
+  root: string,
+  patterns: string[],
+  includeExpanded = false,
+  includeAsync = false,
+): Generator<Variant> {
   const cwd = join(root, "test", "built-ins");
   const files = new Set<string>();
   for (const pattern of patterns.length ? patterns : smoke) {
@@ -118,8 +142,10 @@ export function* test262(root: string, patterns: string[], includeExpanded = fal
     cache.set(name, source);
     return source;
   }
-  for (const name of [...files].sort()) yield* variants(name, readFileSync(join(cwd, name), "utf8"), harness);
+  for (const name of [...files].sort()) {
+    yield* variants(name, readFileSync(join(cwd, name), "utf8"), harness, includeAsync);
+  }
   if (includeExpanded) {
-    for (const id of expanded) yield* variants(id, readFileSync(join(root, "test", id), "utf8"), harness);
+    for (const id of expanded) yield* variants(id, readFileSync(join(root, "test", id), "utf8"), harness, includeAsync);
   }
 }
