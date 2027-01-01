@@ -1145,7 +1145,7 @@ fn standard_methods_visible_through_computed_keys() {
         ("Proxy", "revocable"),
         (
             "Promise",
-            "all allSettled any race resolve reject withResolvers try",
+            "all allSettled allKeyed allSettledKeyed any race resolve reject withResolvers try",
         ),
         ("Promise.prototype", "then catch finally"),
         ("RegExp", "escape"),

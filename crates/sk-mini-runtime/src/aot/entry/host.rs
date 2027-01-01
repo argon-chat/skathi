@@ -30,6 +30,8 @@ struct HostTemplates {
     function: Words,
     object: Words,
     constructor: Words,
+    length: u32,
+    name: u32,
 }
 
 impl Vm {
@@ -95,6 +97,8 @@ impl Bindings {
             function,
             object,
             constructor,
+            length,
+            name,
         } = self
             .adapter
             .as_ref()
@@ -124,6 +128,19 @@ impl Bindings {
                 bits,
                 self.intrinsics[&super::intrinsics::PROMISE_PROTOTYPE].bits,
             );
+        } else if let Some(arity) = vm.promise_function_arity(handle) {
+            let empty = vm.alloc_native(NativeCell::string(""))?.bits;
+            for (key, value) in [
+                (*length, redjs::webapi::util::enc_i32(arity)),
+                (*name, empty),
+            ] {
+                vm.native_cells.builtin_property(
+                    bits,
+                    key,
+                    value,
+                    super::descriptors::CONFIGURABLE,
+                );
+            }
         } else if let Some(class) = binding {
             vm.native_cells
                 .prototypes
@@ -181,6 +198,8 @@ impl Instance<'_> {
             function: self.function_template(false),
             object,
             constructor: self.function_template(true),
+            length: self.layout.intern(&self.image, "length")?,
+            name: self.layout.intern(&self.image, "name")?,
         });
         self.bind_intrinsics()?;
         self.bindings.cells.resize(keys.len() / 4, 0);

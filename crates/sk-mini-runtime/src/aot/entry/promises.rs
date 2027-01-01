@@ -1,47 +1,144 @@
 use super::{
-    operations::calls, Calls, NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
+    arrays, classes, descriptors, keyed, numbers, objects, operations::calls, proxy, Calls,
+    NativeCell, OperationResult, RuntimeTable, ENTRY_COUNT, UNDEF,
 };
-use crate::aot::abi::js;
-use crate::aot::abi::op;
-use crate::engine::{U, V};
+use crate::aot::abi::{builtin, js, op};
+use crate::engine::{Group, PromiseFn, U, V};
 use redjs::webapi::util::{enc_i32, NULL};
 
 struct Promise;
 
+impl super::Instance<'_> {
+    pub(super) fn bind_promise_methods(&mut self) -> Result<(), String> {
+        let length = self.layout.intern(&self.image, "length")?;
+        let name = self.layout.intern(&self.image, "name")?;
+        for method in builtin::Promise.methods {
+            let (label, arity) = match method.name {
+                "constructor" => ("Promise", 1),
+                "species" => ("get [Symbol.species]", 0),
+                "then" => ("then", 2),
+                "withResolvers" => ("withResolvers", 0),
+                name => (name, 1),
+            };
+            let label = self.string(label)?;
+            for (key, value) in [(length, enc_i32(arity)), (name, label.bits)] {
+                self.intrinsic_property(method.id, key, value, descriptors::CONFIGURABLE);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[skathi_macros::aot_class(Promise)]
 impl Promise {
     #[constructor]
-    fn construct(c: &mut Calls<'_>, args: &[u64]) -> Result<u64, String> {
-        let promise = c.vm.native_promise("Promise", crate::engine::U, args)?;
-        c.bindings.wrap(c.vm, promise)
+    fn construct(c: &mut Calls<'_>, _: u32, target: u64, args: &[u64]) -> Result<u64, String> {
+        let executor = args.first().copied().unwrap_or(UNDEF);
+        if !c.callable(executor) {
+            return Err("Promise requires a callable executor.".into());
+        }
+        let promise = pending_for_target(c, target)?;
+        let value = handle(c, promise)?;
+        let executor = c.vm.host_value(executor)?;
+        c.vm.execute_promise(value, executor);
+        Ok(promise)
     }
 
-    #[static_method(all, allSettled, any, race)]
-    fn combine(c: &mut Calls<'_>, id: u32, _: u64, args: &[u64]) -> Result<u64, String> {
-        let name = crate::aot::abi::builtin::Promise.method_name(id)?;
-        let promise = aggregate(
+    #[static_method(all, allSettled, allKeyed, allSettledKeyed, any, race)]
+    fn combine(c: &mut Calls<'_>, id: u32, ctor: u64, args: &[u64]) -> Result<u64, String> {
+        let kind = match builtin::Promise.method_name(id)? {
+            "all" => Group::All,
+            "allKeyed" => Group::AllKeyed(c.vm.array(Vec::new())),
+            "allSettled" => Group::Settled,
+            "allSettledKeyed" => Group::SettledKeyed(c.vm.array(Vec::new())),
+            "any" => Group::Any,
+            "race" => Group::Race,
+            _ => unreachable!(),
+        };
+        let source = args.first().copied().unwrap_or(UNDEF);
+        aggregate(c, ctor, kind, Items::Source(source))
+    }
+
+    #[static_method(resolve)]
+    fn resolve(c: &mut Calls<'_>, _: u32, ctor: u64, args: &[u64]) -> Result<u64, String> {
+        resolve(c, ctor, args.first().copied().unwrap_or(UNDEF))
+    }
+
+    #[static_method(reject)]
+    fn reject(c: &mut Calls<'_>, _: u32, ctor: u64, args: &[u64]) -> Result<u64, String> {
+        let cap = Capability::new(c, ctor)?;
+        cap.settle(c, true, args.first().copied().unwrap_or(UNDEF))
+    }
+
+    #[static_method(try)]
+    fn attempt(c: &mut Calls<'_>, _: u32, ctor: u64, args: &[u64]) -> Result<u64, String> {
+        if !numbers::is_object(c, ctor) {
+            return Err("Promise.try requires an object receiver.".into());
+        }
+        let callback = args.first().copied().unwrap_or(UNDEF);
+        match c.host_call(callback, UNDEF, args.get(1..).unwrap_or_default()) {
+            Ok(value) => resolve(c, ctor, value),
+            Err(error) => {
+                let reason = rejection(c, &error)?;
+                let cap = Capability::new(c, ctor)?;
+                let reason = c.bindings.wrap(c.vm, reason)?;
+                cap.settle(c, true, reason)
+            }
+        }
+    }
+
+    #[static_method(withResolvers)]
+    fn with_resolvers(c: &mut Calls<'_>, _: u32, ctor: u64, _: &[u64]) -> Result<u64, String> {
+        let cap = Capability::new(c, ctor)?;
+        let result = c.new_object(c.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits)?;
+        for (name, value) in [
+            ("promise", cap.promise),
+            ("resolve", c.bindings.wrap(c.vm, cap.pair[0])?),
+            ("reject", c.bindings.wrap(c.vm, cap.pair[1])?),
+        ] {
+            let key = c.layout.intern(&c.image, name)?;
+            descriptors::define_field(c, result, key, value)?;
+        }
+        Ok(result)
+    }
+
+    #[method(then)]
+    fn then(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {
+        let yes = c.vm.host_value(args.first().copied().unwrap_or(UNDEF))?;
+        let no = c.vm.host_value(args.get(1).copied().unwrap_or(UNDEF))?;
+        chain_result(c, receiver, yes, no)
+    }
+
+    #[method(catch)]
+    fn catch(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {
+        invoke_then(
             c,
-            &format!("Promise.{name}"),
-            args.first().copied().unwrap_or(UNDEF),
-        )?;
-        c.bindings.wrap(c.vm, promise)
+            receiver,
+            &[UNDEF, args.first().copied().unwrap_or(UNDEF)],
+        )
     }
 
-    #[static_method(reject, resolve, try, withResolvers)]
-    fn create(c: &mut Calls<'_>, id: u32, _: u64, args: &[u64]) -> Result<u64, String> {
-        let name = crate::aot::abi::builtin::Promise.method_name(id)?;
-        let promise =
-            c.vm.native_promise(&format!("Promise.{name}"), crate::engine::U, args)?;
-        c.bindings.wrap(c.vm, promise)
-    }
-
-    #[method(catch, finally, then)]
-    fn chain(c: &mut Calls<'_>, id: u32, receiver: u64, args: &[u64]) -> Result<u64, String> {
-        let name = crate::aot::abi::builtin::Promise.method_name(id)?;
-        let target = handle(c, receiver)?;
-        let promise =
-            c.vm.native_promise(&format!("Promise.prototype.{name}"), target, args)?;
-        c.bindings.wrap(c.vm, promise)
+    #[method(finally)]
+    fn finally(c: &mut Calls<'_>, receiver: u64, args: &[u64]) -> Result<u64, String> {
+        if !numbers::is_object(c, receiver) {
+            return Err("Promise.prototype.finally requires an object receiver.".into());
+        }
+        let ctor = species(c, receiver)?;
+        let f = args.first().copied().unwrap_or(UNDEF);
+        let mut handlers = [f; 2];
+        if c.callable(f) {
+            let callback = c.vm.host_value(f)?;
+            let constructor = c.vm.host_value(ctor)?;
+            for (i, handler) in handlers.iter_mut().enumerate() {
+                let v = c.vm.promise_function(PromiseFn::Finally {
+                    constructor,
+                    callback,
+                    reject: i == 1,
+                });
+                *handler = c.bindings.wrap(c.vm, v)?;
+            }
+        }
+        invoke_then(c, receiver, &handlers)
     }
 }
 
@@ -54,25 +151,212 @@ pub(super) fn input(c: &mut Calls<'_>, bits: u64) -> Result<V, String> {
     c.vm.host_value(bits)
 }
 
-fn values(c: &mut Calls<'_>, items: &[u64]) -> Result<V, String> {
-    let items = items
-        .iter()
-        .map(|&item| input(c, item))
-        .collect::<Result<_, _>>()?;
-    Ok(c.vm.array(items))
+fn property(c: &mut Calls<'_>, object: u64, name: &str) -> Result<u64, String> {
+    let key = c.layout.intern(&c.image, name)?;
+    Ok(objects::get(c, object, key)?.unwrap_or(UNDEF))
 }
 
-pub(super) fn aggregate(c: &mut Calls<'_>, name: &str, source: u64) -> Result<V, String> {
-    let list = match super::arrays::iterable(c, source).and_then(|items| values(c, &items)) {
-        Ok(list) => list,
-        Err(e) => {
-            let p = c.vm.promise_new();
-            let error = rejection(c, &e)?;
-            c.vm.promise_settle(p, true, error);
-            return Ok(p);
+fn invoke_then(c: &mut Calls<'_>, object: u64, args: &[u64]) -> Result<u64, String> {
+    let method = property(c, object, "then")?;
+    c.host_call(method, object, args)
+}
+
+fn chain_result(c: &mut Calls<'_>, receiver: u64, yes: V, no: V) -> Result<u64, String> {
+    let source = handle(c, receiver)?;
+    let ctor = species(c, receiver)?;
+    if ctor == c.bindings.intrinsics[&js::PROMISE].bits {
+        let next = c.vm.promise_new();
+        c.vm.promise_then_into(source, yes, no, next);
+        return c.bindings.wrap(c.vm, next);
+    }
+    let cap = Capability::new(c, ctor)?;
+    c.vm.promise_chain(source, yes, no, cap.pair);
+    Ok(cap.promise)
+}
+
+fn species(c: &mut Calls<'_>, receiver: u64) -> Result<u64, String> {
+    let default = c.bindings.intrinsics[&js::PROMISE].bits;
+    let ctor = property(c, receiver, "constructor")?;
+    if ctor == UNDEF {
+        return Ok(default);
+    }
+    if !numbers::is_object(c, ctor) {
+        return Err("The promise constructor must be an object.".into());
+    }
+    let symbol = c.bindings.intrinsics[&js::SYMBOL_SPECIES].bits;
+    match keyed::read(c, ctor, symbol)? {
+        NULL | UNDEF => Ok(default),
+        value if proxy::constructible(c, value) => Ok(value),
+        _ => Err("Promise species must be a constructor.".into()),
+    }
+}
+
+struct Capability {
+    promise: u64,
+    pair: [V; 2],
+}
+
+impl Capability {
+    fn new(c: &mut Calls<'_>, ctor: u64) -> Result<Self, String> {
+        if ctor == c.bindings.intrinsics[&js::PROMISE].bits {
+            let target = c.vm.promise_new();
+            return Ok(Self {
+                promise: c.bindings.wrap(c.vm, target)?,
+                pair: c.vm.resolvers(target, 0),
+            });
         }
-    };
-    Ok(c.vm.aggregate(name, list))
+        if !proxy::constructible(c, ctor) {
+            return Err("Expected a promise constructor.".into());
+        }
+        let executor = c.vm.promise_function(PromiseFn::Executor([U; 2]));
+        let bits = c.bindings.wrap(c.vm, executor)?;
+        let promise = classes::construct(c, ctor, ctor, &[bits])?;
+        let pair =
+            c.vm.capability_pair(executor)
+                .filter(|pair| pair.iter().all(|&f| c.vm.callable(f)))
+                .ok_or("Promise constructor must supply callable resolve and reject functions.")?;
+        Ok(Self { promise, pair })
+    }
+
+    fn settle(&self, c: &mut Calls<'_>, rejected: bool, value: u64) -> Result<u64, String> {
+        let f = c.bindings.wrap(c.vm, self.pair[usize::from(rejected)])?;
+        c.host_call(f, UNDEF, &[value])?;
+        Ok(self.promise)
+    }
+}
+
+fn resolve(c: &mut Calls<'_>, ctor: u64, value: u64) -> Result<u64, String> {
+    if !numbers::is_object(c, ctor) {
+        return Err("Promise.resolve requires an object receiver.".into());
+    }
+    let v = input(c, value)?;
+    if c.vm.is_promise_handle(v) && property(c, value, "constructor")? == ctor {
+        return Ok(value);
+    }
+    if ctor == c.bindings.intrinsics[&js::PROMISE].bits {
+        let target = c.vm.promise_new();
+        c.vm.promise_settle(target, false, v);
+        return c.bindings.wrap(c.vm, target);
+    }
+    Capability::new(c, ctor)?.settle(c, false, value)
+}
+
+pub(crate) fn promise_finally(
+    vm: &mut crate::Vm,
+    ctor: V,
+    callback: V,
+    prior: Result<V, V>,
+) -> Result<V, String> {
+    super::callbacks::with_host_frame(vm, |c| {
+        let callback = c.bindings.wrap(c.vm, callback)?;
+        let ctor = c.bindings.wrap(c.vm, ctor)?;
+        let value = c.host_call(callback, UNDEF, &[])?;
+        let promise = resolve(c, ctor, value)?;
+        let restore = c.vm.promise_function(PromiseFn::Restore(prior));
+        let handler = c.bindings.wrap(c.vm, restore)?;
+        let result = invoke_then(c, promise, &[handler])?;
+        input(c, result)
+    })
+}
+
+enum Items<'a> {
+    Source(u64),
+    Arguments(&'a [u64]),
+}
+
+impl Items<'_> {
+    fn consume(
+        self,
+        c: &mut Calls<'_>,
+        kind: Group,
+        mut visit: impl FnMut(&mut Calls<'_>, u64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let source = match self {
+            Self::Arguments(values) => return values.iter().try_for_each(|&item| visit(c, item)),
+            Self::Source(source) => source,
+        };
+        let Some(keys) = kind.keys() else {
+            return arrays::consume(c, source, visit);
+        };
+        if !numbers::is_object(c, source) {
+            return Err("Keyed promise aggregation requires an object.".into());
+        }
+        for property in super::enumeration::copy_keys(c, source, true)? {
+            if let Some(item) = property.read(c, source)? {
+                let id = property.id(c)?;
+                let key = match c.vm.native_cells.symbols.get(&id) {
+                    Some(&symbol) => symbol,
+                    None => c.property_name(id)?,
+                };
+                let key = c.vm.host_value(key)?;
+                c.vm.mutate_items(keys, |keys| keys.push(key));
+                visit(c, item)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn aggregate(c: &mut Calls<'_>, ctor: u64, kind: Group, items: Items<'_>) -> Result<u64, String> {
+    let cap = Capability::new(c, ctor)?;
+    let result = (|| -> Result<(), String> {
+        let resolve = property(c, ctor, "resolve")?;
+        if !c.callable(resolve) {
+            return Err("The promise constructor needs a callable resolve method.".into());
+        }
+        let group = if matches!(kind, Group::Race) {
+            U
+        } else {
+            c.vm.start_group()
+        };
+        let mut index = 0;
+        items.consume(c, kind, |c, item| {
+            if index >= 1_000_000 {
+                return Err("Iterable exceeds the mini array budget.".into());
+            }
+            let promise = c.host_call(resolve, ctor, &[item])?;
+            let mut pair = cap.pair;
+            if group != U {
+                c.vm.add_group_item(group);
+                for (i, handler) in pair.iter_mut().enumerate() {
+                    let reject = i == 1;
+                    if kind.collects(reject) {
+                        *handler = c.vm.promise_function(PromiseFn::Element {
+                            group,
+                            kind,
+                            index,
+                            reject,
+                            finish: cap.pair,
+                        });
+                    }
+                }
+            }
+            let then = property(c, promise, "then")?;
+            const THEN: u32 = builtin::Promise.member("then", true, false);
+            if then == c.bindings.intrinsics[&THEN].bits {
+                chain_result(c, promise, pair[0], pair[1])?;
+            } else {
+                let yes = c.bindings.wrap(c.vm, pair[0])?;
+                let no = c.bindings.wrap(c.vm, pair[1])?;
+                c.host_call(then, promise, &[yes, no])?;
+            }
+            index += 1;
+            Ok(())
+        })?;
+        if group != U
+            && let Some(result) = c.vm.finish_group(group, kind)
+        {
+            let value = c.bindings.wrap(c.vm, result.unwrap_or_else(|e| e))?;
+            cap.settle(c, result.is_err(), value)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let reason = rejection(c, &error)?;
+        let reason = c.bindings.wrap(c.vm, reason)?;
+        return cap.settle(c, true, reason);
+    }
+    Ok(cap.promise)
 }
 
 fn rejection(c: &mut Calls<'_>, error: &str) -> Result<V, String> {
@@ -336,6 +620,24 @@ pub(crate) fn array_result(vm: &mut crate::Vm, list: V) -> Result<V, String> {
     super::callbacks::with_frame(vm, |c| wrap_list(c, list))
 }
 
+pub(crate) fn keyed_result(vm: &mut crate::Vm, keys: V, list: V) -> Result<V, String> {
+    super::callbacks::with_frame(vm, |c| {
+        let result = c.new_object(NULL)?;
+        let keys =
+            c.vm.items(keys)
+                .ok_or("Missing promise result keys.")?
+                .clone();
+        let values = c.vm.items(list).ok_or("Missing promise results.")?.clone();
+        for (key, value) in keys.into_iter().zip(values) {
+            let key = c.bindings.wrap(c.vm, key)?;
+            let id = descriptors::property_key(c, key)?;
+            let value = c.bindings.wrap(c.vm, value)?;
+            descriptors::define_field(c, result, id, value)?;
+        }
+        c.vm.host_value(result)
+    })
+}
+
 fn wrap_list(c: &mut Calls<'_>, list: V) -> Result<V, String> {
     let values = c.vm.items(list).ok_or("Missing promise results.")?.clone();
     let bits = values
@@ -351,9 +653,8 @@ unsafe fn all(p: InstancePtr, count: u32, ptr: *const u64, _direct: u32) -> Oper
     // SAFETY: the PromiseAll stub spills count consecutive boxed arguments in the current frame.
     let c = unsafe { calls(p) };
     let result = unsafe { super::arrays::arguments(count, ptr) }.and_then(|items| {
-        let list = values(c, items)?;
-        let promise = c.vm.aggregate("Promise.all", list);
-        c.bindings.wrap(c.vm, promise)
+        let ctor = c.bindings.intrinsics[&js::PROMISE].bits;
+        aggregate(c, ctor, Group::All, Items::Arguments(items))
     });
     OperationResult {
         value: result.unwrap_or_else(|e| c.fail(e)),
@@ -364,6 +665,17 @@ unsafe fn all(p: InstancePtr, count: u32, ptr: *const u64, _direct: u32) -> Oper
 pub(super) fn pending(c: &mut Calls<'_>) -> Result<u64, String> {
     let v = c.vm.promise_new();
     c.bindings.wrap(c.vm, v)
+}
+
+fn pending_for_target(c: &mut Calls<'_>, target: u64) -> Result<u64, String> {
+    if target == c.bindings.intrinsics[&js::PROMISE].bits {
+        return pending(c);
+    }
+    let fallback = c.bindings.intrinsics[&js::PROMISE_PROTOTYPE].bits;
+    let parent = classes::allocation_parent(c, target, fallback)?;
+    let value = pending(c)?;
+    classes::set_parent(c, value, parent)?;
+    Ok(value)
 }
 
 pub(super) fn handle(c: &mut Calls<'_>, value: u64) -> Result<V, String> {
@@ -395,23 +707,31 @@ unsafe fn new(instance: InstancePtr) -> u64 {
 unsafe fn create(instance: InstancePtr, constructor: u64) -> OperationResult {
     // SAFETY: this constructor belongs to the active realm.
     let c = unsafe { calls(instance) };
-    let value = if constructor == c.bindings.intrinsics[&js::PROMISE].bits {
-        pending(c).unwrap_or_else(|e| c.fail(e))
-    } else {
-        c.fail("Derived AOT promises are unsupported.".into())
-    };
-    OperationResult {
-        value,
-        exception: 0,
-    }
+    let result = pending_for_target(c, constructor);
+    operation_result(c, result)
 }
 
+fn operation_result(c: &mut Calls<'_>, result: Result<u64, String>) -> OperationResult {
+    match result {
+        Ok(value) => OperationResult {
+            value,
+            exception: 0,
+        },
+        Err(error) => {
+            super::errors::host_exception(c, &error);
+            OperationResult {
+                value: UNDEF,
+                exception: 1,
+            }
+        }
+    }
+}
 #[skathi_macros::aot_fn]
 unsafe fn settle<const REJECT: bool>(instance: InstancePtr, promise: u64, bits: u64) -> u64 {
     // SAFETY: the image holds the target and resolution through this operation.
     let c = unsafe { calls(instance) };
     let result = handle(c, promise).and_then(|v| {
-        let result = c.vm.host_value(bits)?;
+        let result = input(c, bits)?;
         c.vm.promise_settle(v, REJECT, result);
         Ok(())
     });
@@ -441,12 +761,7 @@ unsafe fn returned(
         }
         let output = if promise == 0 { pending(c)? } else { promise };
         let target = handle(c, output)?;
-        let resolution = if matches!(c.vm.native_cell(value),Some(NativeCell::Host(_,v)) if c.vm.is_promise_handle(*v))
-        {
-            handle(c, value)?
-        } else {
-            c.vm.host_value(value)?
-        };
+        let resolution = input(c, value)?;
         c.vm.promise_settle(target, false, resolution);
         Ok(output)
     })();
@@ -466,20 +781,18 @@ unsafe fn then(
 ) -> OperationResult {
     // SAFETY: all arguments belong to the current image. The queue retains the reaction.
     let c = unsafe { calls(instance) };
-    let value = handle(c, promise)
-        .and_then(|v| {
-            let derived = if derived == 0 { pending(c)? } else { derived };
+    let result = if derived == 0 {
+        Promise::then(c, promise, &[success, failure])
+    } else {
+        handle(c, promise).and_then(|v| {
             let next = handle(c, derived)?;
             let yes = c.vm.host_value(success)?;
             let no = c.vm.host_value(failure)?;
             c.vm.promise_then_into(v, yes, no, next);
             Ok(derived)
         })
-        .unwrap_or_else(|e| c.fail(e));
-    OperationResult {
-        value,
-        exception: 0,
-    }
+    };
+    operation_result(c, result)
 }
 
 #[skathi_macros::aot_fn]
@@ -554,21 +867,33 @@ unsafe fn reject_thrown(p: InstancePtr, _frame: u64) -> OperationResult {
 unsafe fn settled_result(p: InstancePtr, value: u64, status: u32) -> u64 {
     // SAFETY: the allSettled stub retains the settlement value until this returns.
     let c = unsafe { calls(p) };
-    let result = (|| -> Result<u64, String> {
-        let (status, property) = match status {
-            1 => ("fulfilled", "value"),
-            2 => ("rejected", "reason"),
-            _ => return Err("Expected a settled promise.".into()),
-        };
-        let status = c.vm.alloc_native(NativeCell::string(status))?.bits;
-        let object = c.new_object(c.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits)?;
-        for (name, bits) in [("status", status), (property, value)] {
-            let key = c.layout.intern(&c.image, name)?;
-            super::objects::store(c, object, key, bits)?;
-        }
-        Ok(object)
-    })();
-    result.unwrap_or_else(|e| c.fail(e))
+    if !matches!(status, 1 | 2) {
+        return c.fail("Expected a settled promise.".into());
+    }
+    settlement_object(c, value, status == 2).unwrap_or_else(|e| c.fail(e))
+}
+
+fn settlement_object(c: &mut Calls<'_>, value: u64, rejected: bool) -> Result<u64, String> {
+    let (status, property) = if rejected {
+        ("rejected", "reason")
+    } else {
+        ("fulfilled", "value")
+    };
+    let status = c.vm.alloc_native(NativeCell::string(status))?.bits;
+    let object = c.new_object(c.bindings.intrinsics[&js::OBJECT_PROTOTYPE].bits)?;
+    for (name, bits) in [("status", status), (property, value)] {
+        let key = c.layout.intern(&c.image, name)?;
+        descriptors::define_field(c, object, key, bits)?;
+    }
+    Ok(object)
+}
+
+pub(crate) fn settlement(vm: &mut crate::Vm, value: V, rejected: bool) -> Result<V, String> {
+    super::callbacks::with_frame(vm, |c| {
+        let value = c.bindings.wrap(c.vm, value)?;
+        let object = settlement_object(c, value, rejected)?;
+        c.vm.host_value(object)
+    })
 }
 
 const FUNCTION_BITS: u32 = 22;
@@ -655,6 +980,8 @@ unsafe fn start<const VALUE: bool>(p: InstancePtr, value: u64, chain: u64) {
 
 #[cfg(test)]
 mod tests {
+    mod subclass;
+
     use super::*;
     use crate::aot::{
         entry::{

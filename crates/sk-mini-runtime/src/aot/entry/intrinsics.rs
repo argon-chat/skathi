@@ -29,21 +29,9 @@ impl Instance<'_> {
 
     pub(super) fn intrinsic_property(&mut self, holder: u32, key: u32, value: u64, attributes: u8) {
         let base = self.bindings.intrinsics[&holder].bits;
-        let registry = &mut self.vm.native_cells;
-        if registry
-            .members
-            .entry(base)
-            .or_default()
-            .insert(key, value)
-            .is_none()
-        {
-            registry.added_keys.entry(base).or_default().push(key);
-        }
-        registry
-            .descriptors
-            .entry(base)
-            .or_default()
-            .insert(key, attributes);
+        self.vm
+            .native_cells
+            .builtin_property(base, key, value, attributes);
     }
 
     pub(super) fn bind_intrinsics(&mut self) -> Result<(), String> {
@@ -64,6 +52,7 @@ impl Instance<'_> {
         self.bind_string_iterators()?;
         self.bind_collection_iterators()?;
         self.bind_collection_methods()?;
+        self.bind_promise_methods()?;
         self.bind_collection_tags()?;
         self.bind_generators()?;
         self.bind_typed()?;
@@ -88,6 +77,7 @@ impl Instance<'_> {
         for (prototype, tag) in [
             (js::MAP_PROTOTYPE, "Map"),
             (js::SET_PROTOTYPE, "Set"),
+            (PROMISE_PROTOTYPE, "Promise"),
             (WEAK_MAP_PROTOTYPE, "WeakMap"),
             (WEAK_SET_PROTOTYPE, "WeakSet"),
         ] {
@@ -107,6 +97,24 @@ impl Instance<'_> {
                 .insert(key, super::descriptors::CONFIGURABLE);
         }
         Ok(())
+    }
+}
+
+impl crate::aot::cell::Registry {
+    pub(super) fn builtin_property(&mut self, base: u64, key: u32, value: u64, attributes: u8) {
+        if self
+            .members
+            .entry(base)
+            .or_default()
+            .insert(key, value)
+            .is_none()
+        {
+            self.added_keys.entry(base).or_default().push(key);
+        }
+        self.descriptors
+            .entry(base)
+            .or_default()
+            .insert(key, attributes);
     }
 }
 
@@ -214,10 +222,7 @@ impl Calls<'_> {
     }
 
     pub(super) fn callable(&self, bits: u64) -> bool {
-        matches!(
-            self.vm.native_cell(bits),
-            Some(NativeCell::Method(..) | NativeCell::Closure(_) | NativeCell::Bound(_))
-        ) || super::proxy::of(self, bits).is_some_and(|p| p.callable(self))
+        self.vm.native_cell(bits).is_some_and(NativeCell::callable)
     }
 
     pub(super) fn truthy(&self, value: u64) -> bool {

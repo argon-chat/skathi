@@ -150,20 +150,6 @@ impl Vm {
         matches!(self.cell(handle), Some(Cell::Promise(_)))
     }
 
-    pub(crate) fn native_promise(
-        &mut self,
-        method: &str,
-        receiver: V,
-        args: &[u64],
-    ) -> Result<V, String> {
-        let args = args
-            .iter()
-            .map(|&v| self.host_value(v))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = self.promise_call(method, receiver, &args, false);
-        self.host_result(result)
-    }
-
     pub(crate) fn host_primitive(&mut self, value: V) -> Result<Option<u64>, String> {
         if let Some(text) = self.str_ref(value) {
             if let Some(&bits) = self.native_cells.host_strings.get(&value) {

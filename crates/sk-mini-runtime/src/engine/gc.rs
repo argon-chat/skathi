@@ -543,7 +543,7 @@ impl Vm {
             Cell::Proxy(target, handler) => todo.extend([*target, *handler]),
             Cell::List(xs) | Cell::Func(_, xs, _) => todo.extend(xs),
             Cell::Promise(p) => p.trace(todo),
-            Cell::Resolver(r) => r.trace(todo),
+            Cell::PromiseFn(f) => f.trace(todo),
             Cell::Continue(c, _) => {
                 todo.push(c.p);
                 todo.extend(c.saved.iter().copied());

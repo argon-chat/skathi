@@ -2,7 +2,7 @@ use super::{Calls, Instance, NativeCell, Vm};
 use crate::aot::abi::js;
 use crate::engine::V;
 
-fn with_host_frame<T>(
+pub(super) fn with_host_frame<T>(
     vm: &mut Vm,
     f: impl FnOnce(&mut Calls<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
