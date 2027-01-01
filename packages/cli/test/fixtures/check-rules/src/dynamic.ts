@@ -18,3 +18,5 @@ export const fallback = () => ((() => {}).constructor || Function)("return 4");
 export const bundledWorklet = (context: AudioContext) => context.audioWorklet.addModule(new URL("./clean.ts", import.meta.url));
 export const runtimeWorker = (url: string) => new Worker(url);
 export const bundledWorker = () => new Worker(new URL("./clean.ts", import.meta.url).href, { type: "module" });
+export const dynamicAsync = () => new AsyncFunction("return 1");
+export const remote = () => import("https://example.com/plugin.js");

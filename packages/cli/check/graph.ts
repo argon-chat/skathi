@@ -106,6 +106,7 @@ export async function buildGraph(options: {
   /** The `skathi:*` modules the target host serves; unknown without a host. */
   stdModules?: readonly string[] | undefined;
   shaderCompiler?: string | undefined;
+  sourceArgs?: readonly string[] | undefined;
 }): Promise<ModuleGraph> {
   const work = mkdtempSync(join(tmpdir(), "sk-check-"));
   try {
@@ -119,6 +120,7 @@ export async function buildGraph(options: {
         `--app-root=${options.appRoot}`,
         ...(options.configPath ? [`--config=${options.configPath}`] : []),
         ...(options.stdModules ? [`--std-modules=${options.stdModules.join(",")}`] : []),
+        ...(options.sourceArgs ?? []),
         `--graph=${out}`,
       ],
       {

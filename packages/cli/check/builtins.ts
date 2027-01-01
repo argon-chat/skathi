@@ -9,6 +9,7 @@ interface Table {
   locked: string[];
   replaceable: string[];
   lockedObjects: string[];
+  nonThenablePrototypes: string[];
   objects: string[];
 }
 const data = JSON.parse(readFileSync(join(import.meta.dir, "builtins.json"), "utf8")) as Table;
@@ -19,11 +20,13 @@ export const LOCKED: ReadonlySet<string> = new Set(data.locked);
 export const REPLACEABLE: ReadonlySet<string> = new Set(data.replaceable);
 /** Objects that take no new members (`Object.prototype`). */
 export const LOCKED_OBJECTS: ReadonlySet<string> = new Set(data.lockedObjects);
+export const NON_THENABLE_PROTOTYPES: ReadonlySet<string> = new Set(data.nonThenablePrototypes);
 /** Prototypes, constructors and namespaces. */
 export const OBJECTS: ReadonlySet<string> = new Set(data.objects);
 export const TABLE_ID: string = data.table;
 
 const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self", "global"]);
+const PROTOTYPE_OF = new Set(["Object.getPrototypeOf", "Reflect.getPrototypeOf"]);
 const WELL_KNOWN_SYMBOL = /^Symbol\.[A-Za-z]+$/;
 
 /** `holder.member` in the table's notation. */
@@ -41,6 +44,15 @@ export class Builtins {
   private globalDeclaration(declaration: ts.Declaration): boolean {
     const file = declaration.getSourceFile();
     if (this.program.isSourceFileDefaultLibrary(file)) return true;
+    // In .js TypeScript can add the receiver of Promise.resolve = fn as a declaration of Promise.
+    const t = this.typescript;
+    const parent = declaration.parent;
+    if (
+      t.isIdentifier(declaration) &&
+      (t.isPropertyAccessExpression(parent) || t.isElementAccessExpression(parent)) &&
+      parent.expression === declaration
+    )
+      return true;
     if (!file.isDeclarationFile) return false;
     if (!this.typescript.isExternalModule(file)) return true;
     for (let node: ts.Node | undefined = declaration; node; node = node.parent) {
@@ -78,21 +90,100 @@ export class Builtins {
   path(node: ts.Expression, depth = 0): string | null {
     const t = this.typescript;
     if (depth > 8) return null;
-    if (t.isParenthesizedExpression(node) || t.isNonNullExpression(node) || t.isAsExpression(node))
-      return this.path(node.expression, depth + 1);
+    node = this.unwrap(node);
+    if (t.isBinaryExpression(node)) {
+      if (node.operatorToken.kind === t.SyntaxKind.CommaToken) return this.path(node.right, depth + 1);
+      if (
+        node.operatorToken.kind === t.SyntaxKind.BarBarToken ||
+        node.operatorToken.kind === t.SyntaxKind.QuestionQuestionToken
+      ) {
+        const left = this.path(node.left, depth + 1);
+        if (left === "Function" || left === "eval") return left;
+      }
+    }
     if (t.isIdentifier(node)) {
       if (this.isGlobal(node)) return GLOBAL_OBJECTS.has(node.text) ? "globalThis" : node.text;
       return this.alias(node, depth);
     }
     if (t.isPropertyAccessExpression(node) || t.isElementAccessExpression(node)) {
-      const name = this.memberName(t.isPropertyAccessExpression(node) ? node.name : node.argumentExpression);
-      if (name === null) return null;
-      const holder = this.path(node.expression, depth + 1);
-      if (holder === null) return null;
-      if (holder === "globalThis" && GLOBAL_OBJECTS.has(name)) return "globalThis";
-      return memberPath(holder, name);
+      const name = t.isPropertyAccessExpression(node) ? this.memberName(node.name) : this.key(node.argumentExpression);
+      return this.member(node.expression, name, depth);
+    }
+    if (t.isCallExpression(node)) {
+      const callee = this.path(node.expression, depth + 1);
+      const [target, key] = node.arguments;
+      if (callee === "Reflect.get" && target && key) return this.member(target, this.key(key), depth);
+      if (callee === "Function.bind" || callee === "Function.prototype.constructor.bind") return "Function";
+      if (callee === "eval.bind") return "eval";
     }
     return null;
+  }
+
+  unwrap(node: ts.Expression): ts.Expression {
+    const t = this.typescript;
+    while (
+      t.isParenthesizedExpression(node) ||
+      t.isNonNullExpression(node) ||
+      t.isAsExpression(node) ||
+      t.isSatisfiesExpression(node) ||
+      t.isTypeAssertionExpression(node)
+    )
+      node = node.expression;
+    return node;
+  }
+
+  key(node: ts.Expression): string | null {
+    const t = this.typescript;
+    const value = this.value(node);
+    return t.isIdentifier(value) ? null : this.memberName(value);
+  }
+
+  value(node: ts.Expression): ts.Expression {
+    let value = this.unwrap(node);
+    for (let depth = 0; depth < 8 && this.typescript.isIdentifier(value); depth++) {
+      const init = this.initializer(value);
+      if (!init) break;
+      value = this.unwrap(init);
+    }
+    return value;
+  }
+
+  private member(node: ts.Expression, name: string | null, depth: number): string | null {
+    if (name === null) return null;
+    const t = this.typescript;
+    if (name === "constructor") {
+      const target = this.unwrap(node);
+      if (this.functionValue(target)) return "Function";
+      if (
+        t.isCallExpression(target) &&
+        target.arguments[0] &&
+        this.functionValue(target.arguments[0]) &&
+        PROTOTYPE_OF.has(this.path(target.expression, depth + 1) ?? "")
+      )
+        return "Function";
+    }
+    const holder = this.path(node, depth + 1);
+    if (holder === null) return null;
+    if (holder === "globalThis" && GLOBAL_OBJECTS.has(name)) return "globalThis";
+    return memberPath(holder, name);
+  }
+
+  private functionValue(node: ts.Expression): boolean {
+    const t = this.typescript;
+    const value = this.value(node);
+    if (t.isIdentifier(value)) {
+      const declaration = this.checker.getSymbolAtLocation(value)?.valueDeclaration;
+      return !!declaration && t.isFunctionDeclaration(declaration);
+    }
+    return t.isArrowFunction(value) || t.isFunctionExpression(value);
+  }
+
+  initializer(id: ts.Identifier): ts.Expression | undefined {
+    const t = this.typescript;
+    const d = this.checker.getSymbolAtLocation(id)?.valueDeclaration;
+    return d && t.isVariableDeclaration(d) && t.isIdentifier(d.name) && t.getCombinedNodeFlags(d) & t.NodeFlags.Const
+      ? d.initializer
+      : undefined;
   }
 
   /** `const AP = Array.prototype`, `const { prototype } = Array`: the built-in a constant names. */
@@ -100,15 +191,8 @@ export class Builtins {
     const t = this.typescript;
     const declaration = this.checker.getSymbolAtLocation(id)?.valueDeclaration;
     if (declaration && t.isBindingElement(declaration)) return this.destructured(declaration, depth);
-    if (
-      !declaration ||
-      !t.isVariableDeclaration(declaration) ||
-      !declaration.initializer ||
-      !t.isIdentifier(declaration.name) ||
-      !(t.getCombinedNodeFlags(declaration) & t.NodeFlags.Const)
-    )
-      return null;
-    return this.path(declaration.initializer, depth + 1);
+    const init = this.initializer(id);
+    return init ? this.path(init, depth + 1) : null;
   }
 
   private destructured(element: ts.BindingElement, depth: number): string | null {
@@ -118,9 +202,11 @@ export class Builtins {
     while (t.isBindingElement(node)) {
       if (node.dotDotDotToken || !t.isObjectBindingPattern(node.parent)) return null;
       const key = node.propertyName ?? node.name;
-      if (t.isComputedPropertyName(key) && t.isIdentifier(key.expression)) return null;
-      const name =
-        t.isIdentifier(key) || t.isComputedPropertyName(key) || t.isStringLiteral(key) ? this.memberName(key) : null;
+      const name = t.isComputedPropertyName(key)
+        ? this.key(key.expression)
+        : t.isIdentifier(key) || t.isStringLiteral(key)
+          ? this.memberName(key)
+          : null;
       if (name === null) return null;
       names.unshift(name);
       node = node.parent.parent;

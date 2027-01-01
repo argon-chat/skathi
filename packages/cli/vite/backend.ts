@@ -373,6 +373,7 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
   const chunk = chunks[0];
   // Rolldown can list inlined dynamic imports of the entry itself in its chunk metadata.
   const external = chunk && [...chunk.imports, ...chunk.dynamicImports].some((name) => name !== chunk.fileName);
+  let externalError: string | undefined;
   if (chunks.length !== 1 || !chunk?.isEntry || external) {
     const details = chunks
       .map((output) => {
@@ -380,9 +381,10 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
         return imports.length ? `${output.fileName} imports ${imports.join(", ")}` : output.fileName;
       })
       .join("; ");
-    throw new Error(
-      `Vite must emit one self-contained entry script for Skathi (emitted: ${details}). Check the app's output plugins and external imports.`,
-    );
+    const message = `Vite must emit one self-contained entry script for Skathi (emitted: ${details}). Check the app's output plugins and external imports.`;
+    if (!options.graphOut || chunks.length !== 1 || !chunk?.isEntry) throw new Error(message);
+    // Keep the source map so sk check can locate external imports before rejecting this entry.
+    externalError = message;
   }
   const assets = outputs.filter((output) => output.type === "asset");
   // Vite emits its aggregate stylesheet with a synthetic original filename. A .css?url
@@ -401,7 +403,8 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
     const file = sourceFile(id);
     if (!file) continue;
     if (STYLE.test(file) || COMPONENT.test(file)) styles.add(file);
-    if (info.renderedLength && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id)) app.add(file);
+    if ((info.renderedLength || externalError) && FRAMEWORK_FILE.test(file) && !/[?&](?:raw|url)(?:&|$)/.test(id))
+      app.add(file);
   }
   // Workers and worklet modules are bundled apart from the app, and checked as its code.
   const modules = new Set(app);
@@ -437,7 +440,7 @@ async function buildStaged(options: NativeViteBuildOptions, staging: string): Pr
             }));
         }),
       ],
-      errors: [],
+      errors: externalError ? [{ message: externalError, file: null, line: null, column: null, specifier: null }] : [],
       bundle: bundle(),
     };
     atomicWrite(options.graphOut, JSON.stringify(graph) + "\n");

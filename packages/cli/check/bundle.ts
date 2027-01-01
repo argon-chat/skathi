@@ -91,6 +91,10 @@ export class BundleLiveness {
     const key = this.key(path);
     return this.copies.get(key)?.some((scope) => scope.live(key, range, kind)) ?? true;
   }
+
+  hasImport(path: string, specifier: string): boolean {
+    return this.copies.get(this.key(path))?.some((scope) => scope.hasImport(specifier)) ?? true;
+  }
 }
 
 class BundleScope {
@@ -105,6 +109,19 @@ class BundleScope {
     private readonly bundle: Bundle,
     private readonly key: (path: string) => string,
   ) {}
+
+  /** Rolldown can omit the mappings for static imports, including external ones. */
+  hasImport(specifier: string): boolean {
+    this.parse();
+    const t = this.t;
+    return this.file!.statements.some(
+      (s) =>
+        (t.isImportDeclaration(s) || t.isExportDeclaration(s)) &&
+        s.moduleSpecifier &&
+        t.isStringLiteralLike(s.moduleSpecifier) &&
+        s.moduleSpecifier.text === specifier,
+    );
+  }
 
   /** A complete expression can disappear while another export of the same module survives. */
   live(key: string, range: Range, kind: MappingKind): boolean {

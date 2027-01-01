@@ -1,7 +1,17 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type ts from "typescript";
-import { Builtins, LOCKED, LOCKED_OBJECTS, OBJECTS, REPLACEABLE, memberPath } from "./builtins";
+import type { BundleLiveness } from "./bundle";
+import { rewriteWorkerUrls, rewriteWorkletUrls } from "../vitecompat";
+import {
+  Builtins,
+  LOCKED,
+  LOCKED_OBJECTS,
+  NON_THENABLE_PROTOTYPES,
+  OBJECTS,
+  REPLACEABLE,
+  memberPath,
+} from "./builtins";
 import { nodeRange, rangeOf, type Finding } from "./finding";
 import type { TypeScript, Unit } from "./program";
 
@@ -24,7 +34,20 @@ const WEBASSEMBLY = new Set([
   "WebAssembly.instantiate",
   "WebAssembly.instantiateStreaming",
   "WebAssembly.Module",
+  "WebAssembly.Module.customSections",
+  "WebAssembly.Module.exports",
+  "WebAssembly.Module.imports",
+  "WebAssembly.Instance",
+  "WebAssembly.Memory",
+  "WebAssembly.Table",
+  "WebAssembly.Global",
+  "WebAssembly.Tag",
+  "WebAssembly.Exception",
+  "WebAssembly.validate",
+  "WebAssembly.Suspending",
+  "WebAssembly.promising",
 ]);
+const FUNCTION_CONSTRUCTORS = new Set(["Function", "Function.constructor", "Function.prototype.constructor"]);
 const RELOADS = new Set(["location.reload", "document.location.reload"]);
 const ARRAY_CALLBACKS = new Set([
   "forEach",
@@ -42,13 +65,13 @@ const ARRAY_CALLBACKS = new Set([
 ]);
 const ARRAYS = new Set(["Array", "ReadonlyArray"]);
 const COLLECTIONS = new Set(["Map", "ReadonlyMap", "Set", "ReadonlySet"]);
-const PROTOTYPE_OF = new Set(["Object.getPrototypeOf", "Reflect.getPrototypeOf"]);
 
 /** What changing `path` on its holder does under AOT: null when it is allowed. */
-function change(holder: string, path: string): "locked" | "locked-object" | null {
+function change(holder: string, path: string): "locked" | "addition" | null {
   // The engine's table leaves the host's `console` methods open; a Skathi image does not.
   if (LOCKED.has(path) || holder === "console") return "locked";
-  if (LOCKED_OBJECTS.has(holder) && !REPLACEABLE.has(path)) return "locked-object";
+  if (LOCKED_OBJECTS.has(holder) && !REPLACEABLE.has(path)) return "addition";
+  if (path === holder + ".then" && NON_THENABLE_PROTOTYPES.has(holder)) return "addition";
   return null;
 }
 
@@ -61,11 +84,14 @@ export class Rules {
     private readonly curveCrypto = false,
   ) {}
 
-  run(unit: Unit, file: ts.SourceFile, out: Finding[]): void {
+  run(unit: Unit, file: ts.SourceFile, out: Finding[], liveness?: BundleLiveness | null): void {
     const t = this.typescript;
     const report = (code: string, message: string, start: number, end: number, expression?: ts.Expression) => {
       const finding: Finding = { code, message, file: unit.path, range: rangeOf(file, start, end), related: [] };
-      if (expression) finding.expression = nodeRange(file, expression);
+      if (expression) {
+        const write = t.isBinaryExpression(expression) || t.isDeleteExpression(expression);
+        finding.expression = { range: nodeRange(file, expression), kind: write ? "write" : "call" };
+      }
       out.push(finding);
     };
     const at = (node: ts.Node) => [node.getStart(file), node.getEnd()] as const;
@@ -76,22 +102,27 @@ export class Rules {
         this.assignment(node, (code, message) => report(code, message, ...at(node.left), node));
       } else if (t.isDeleteExpression(node)) {
         this.deletion(node, (code, message) => report(code, message, ...at(node.expression), node));
+      } else if (t.isImportDeclaration(node) || t.isExportDeclaration(node)) {
+        const spec = node.moduleSpecifier;
+        const typeOnly = t.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly;
+        if (
+          !typeOnly &&
+          spec &&
+          t.isStringLiteralLike(spec) &&
+          this.externalModule(spec) &&
+          (!liveness || liveness.hasImport(unit.path, spec.text))
+        )
+          report("SK2012", "Mini AOT cannot load a module from an external URL", ...at(spec));
       } else if (t.isCallExpression(node) || t.isNewExpression(node)) {
-        this.call(node, file, report);
+        this.call(node, file, (code, message, start, end) => {
+          // Script URL rewrites can leave a live Worker without a mapping inside its original call.
+          const mappedCall = code.startsWith("SK2") && code !== "SK2011";
+          report(code, message, start, end, mappedCall ? node : undefined);
+        });
         if (unit.typed && t.isCallExpression(node)) this.callback(node, file, report);
-      } else if (t.isIdentifier(node) && node.text === "eval") {
-        this.evalReference(node, (message) => report("SK2001", message, ...at(node)));
-      } else if (t.isPropertyAccessExpression(node) && node.name.text === "eval") {
-        if (!t.isTypeOfExpression(node.parent) && this.builtins.path(node.expression) === "globalThis")
-          report("SK2001", "`eval` (through the global object) is unavailable in Mini AOT", ...at(node));
-        return visit(node.expression);
+      } else if (t.isTaggedTemplateExpression(node) && FUNCTION_CONSTRUCTORS.has(this.builtins.path(node.tag) ?? "")) {
+        report("SK2002", "Mini AOT cannot compile a function from a template string", ...at(node.tag), node);
       }
-      if (t.isPropertyAccessExpression(node) && node.name.text === "constructor" && this.functionConstructor(node))
-        report(
-          "SK2002",
-          "the `Function` constructor and its async and generator forms cannot compile code in Mini AOT",
-          ...at(node),
-        );
       t.forEachChild(node, visit);
     };
     visit(file);
@@ -213,7 +244,7 @@ export class Rules {
     if (!t.isPropertyAccessExpression(callee) || !fn || !(t.isArrowFunction(fn) || t.isFunctionExpression(fn))) return;
     const method = callee.name.text;
     if (!this.collectionMethod(callee) || !this.tight(fn.body)) return;
-    if (t.isArrayLiteralExpression(this.unwrap(callee.expression)) || !this.repeated(node)) return;
+    if (t.isArrayLiteralExpression(this.builtins.unwrap(callee.expression)) || !this.repeated(node)) return;
     report(
       "SK2007",
       `\`${method}\` invokes a callback for each element inside a loop. Consider a direct loop on a hot path`,
@@ -354,8 +385,7 @@ export class Rules {
       return;
     if (target.holder === "globalThis")
       report("SK1004", `\`globalThis.${target.name}\` is replaced; AOT code cannot replace the language's globals`);
-    else if (kind === "locked-object")
-      report("SK1001", `\`${target.path}\` is added; ${target.holder} takes no new members under AOT`);
+    else if (kind === "addition") report("SK1001", `AOT code cannot add \`${target.path}\` to this built-in`);
     else report("SK1001", `\`${target.path}\` is replaced; AOT code cannot change built-in methods`);
   }
 
@@ -368,12 +398,42 @@ export class Rules {
     }
   }
 
-  /** `expr` names a script the build bundles and compiles: `new URL("./w.ts", import.meta.url)` or a `?worklet` / `?worker&url` import. */
-  private bundledScript(expr: ts.Expression): boolean {
+  private scriptMember(expr: ts.Expression, name: string): ts.Expression | null {
     const t = this.typescript;
-    let e = expr;
-    while (t.isParenthesizedExpression(e) || t.isAsExpression(e) || t.isNonNullExpression(e)) e = e.expression;
-    if (t.isPropertyAccessExpression(e) && e.name.text === "href") e = e.expression;
+    const e = this.builtins.unwrap(expr);
+    if (t.isPropertyAccessExpression(e) && e.name.text === name) return e.expression;
+    if (t.isElementAccessExpression(e) && this.builtins.key(e.argumentExpression) === name) return e.expression;
+    return null;
+  }
+
+  private audioWorklet(expr: ts.Expression, depth = 0): boolean {
+    if (depth > 8) return false;
+    const t = this.typescript;
+    const e = this.builtins.unwrap(expr);
+    if (this.scriptMember(e, "audioWorklet")) return true;
+    if (t.isIdentifier(e)) {
+      const init = this.builtins.initializer(e);
+      if (init && this.audioWorklet(init, depth + 1)) return true;
+      const d = this.checker.getSymbolAtLocation(e)?.valueDeclaration;
+      if (d && t.isBindingElement(d) && t.isObjectBindingPattern(d.parent)) {
+        const key = d.propertyName ?? d.name;
+        if (t.isIdentifier(key) && key.text === "audioWorklet") return true;
+      }
+    }
+    const type = this.checker.getTypeAtLocation(e).getNonNullableType().getSymbol();
+    return type?.name === "AudioWorklet" && !!type.declarations?.some((d) => d.getSourceFile().isDeclarationFile);
+  }
+
+  private bundledScript(
+    node: ts.NewExpression | ts.CallExpression,
+    expr: ts.Expression,
+    kind: "worker" | "worklet",
+    depth = 0,
+  ): boolean {
+    if (depth > 8) return false;
+    const t = this.typescript;
+    let e = this.builtins.unwrap(expr);
+    if (t.isPropertyAccessExpression(e) && e.name.text === "href" && t.isNewExpression(e.expression)) e = e.expression;
     else if (
       t.isCallExpression(e) &&
       !e.arguments.length &&
@@ -381,24 +441,41 @@ export class Rules {
       e.expression.name.text === "toString"
     )
       e = e.expression.expression;
-    if (t.isNewExpression(e) && t.isIdentifier(e.expression) && e.expression.text === "URL") {
-      const [spec, base] = e.arguments ?? [];
-      return (
-        !!spec &&
-        (t.isStringLiteral(spec) || t.isNoSubstitutionTemplateLiteral(spec)) &&
-        /\.[cm]?[jt]sx?$/.test(spec.text) &&
-        !!base &&
-        t.isPropertyAccessExpression(base) &&
-        base.name.text === "url" &&
-        t.isMetaProperty(base.expression)
-      );
+    if (!depth && t.isNewExpression(e) && t.isIdentifier(e.expression) && e.expression.text === "URL") {
+      // Only a URL at the call site is rewritten, and only for the spelling the bundler recognizes.
+      const file = node.getSourceFile();
+      const code = file.text.slice(node.getStart(file), expr.end) + ")";
+      let path: string | undefined;
+      const record = (spec: string) => (path = spec);
+      if (kind === "worker") rewriteWorkerUrls(code, file.fileName, record);
+      else rewriteWorkletUrls(code, record);
+      return path !== undefined && t.sys.fileExists(resolve(dirname(file.fileName), path));
     }
     if (!t.isIdentifier(e)) return false;
-    const declaration = this.checker.getSymbolAtLocation(e)?.declarations?.[0];
+    const init = this.builtins.initializer(e);
+    if (init) return this.bundledScript(node, init, kind, depth + 1);
+    let declaration = this.checker.getSymbolAtLocation(e)?.declarations?.[0];
+    if (declaration && t.isImportSpecifier(declaration) && declaration.propertyName?.text === "default")
+      declaration = declaration.parent.parent;
     if (!declaration || !t.isImportClause(declaration) || !t.isStringLiteral(declaration.parent.moduleSpecifier))
       return false;
     const query = new URLSearchParams(declaration.parent.moduleSpecifier.text.split("?")[1] ?? "");
-    return query.has("worklet") || (query.has("worker") && query.has("url"));
+    if (query.has("sharedworker")) return false;
+    return query.has("worker") ? kind === "worker" && query.has("url") : kind === "worklet" && query.has("worklet");
+  }
+
+  private externalModule(spec: ts.Expression, depth = 0): boolean {
+    const t = this.typescript;
+    if (depth > 8) return false;
+    const node = this.builtins.unwrap(spec);
+    if (t.isStringLiteralLike(node) || t.isTemplateExpression(node))
+      return /^(?:(?:https?:)?\/\/|blob:)/i.test(t.isTemplateExpression(node) ? node.head.text : node.text);
+    if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken)
+      return this.externalModule(node.left, depth + 1);
+    if (t.isConditionalExpression(node))
+      return this.externalModule(node.whenTrue, depth + 1) && this.externalModule(node.whenFalse, depth + 1);
+    const init = t.isIdentifier(node) && this.builtins.initializer(node);
+    return !!init && this.externalModule(init, depth + 1);
   }
 
   private call(
@@ -408,12 +485,16 @@ export class Rules {
   ): void {
     const t = this.typescript;
     const args: readonly ts.Expression[] = node.arguments ?? [];
-    if (t.isCallExpression(node) && node.expression.kind === t.SyntaxKind.ImportKeyword) {
+    const imported = node.expression.kind === t.SyntaxKind.ImportKeyword;
+    const callee = this.builtins.path(node.expression);
+    if (t.isCallExpression(node) && (imported || callee === "require")) {
       const spec = args[0];
-      if (spec && !t.isStringLiteral(spec) && !t.isNoSubstitutionTemplateLiteral(spec))
+      if (spec && this.externalModule(spec))
+        report("SK2012", "Mini AOT cannot load a module from an external URL", spec.getStart(file), spec.getEnd());
+      else if (spec && !t.isStringLiteralLike(this.builtins.unwrap(spec)))
         report(
           "SK2004",
-          "`import()` with a computed specifier; AOT loads only the modules the build could find",
+          `\`${imported ? "import" : "require"}()\` uses a computed specifier. AOT loads only bundled modules`,
           spec.getStart(file),
           spec.getEnd(),
         );
@@ -421,21 +502,16 @@ export class Rules {
     }
     const span = (n: ts.Node) => [n.getStart(file), n.getEnd()] as const;
     const method = t.isPropertyAccessExpression(node.expression) ? node.expression : null;
-    if (
-      t.isCallExpression(node) &&
-      method?.name.text === "addModule" &&
-      t.isPropertyAccessExpression(method.expression) &&
-      method.expression.name.text === "audioWorklet"
-    ) {
-      if (args[0] && !this.bundledScript(args[0]))
+    const worklet = t.isCallExpression(node) && this.scriptMember(node.expression, "addModule");
+    if (worklet && this.audioWorklet(worklet)) {
+      if (args[0] && !this.bundledScript(node, args[0], "worklet"))
         report(
           "SK2011",
-          "Mini AOT requires a bundled script image. Use a static new URL with import.meta.url or a ?worker or ?worklet import.",
+          "Mini AOT requires a bundled script image. Import the URL with `?worklet` or pass `new URL(…, import.meta.url)` directly to `addModule`.",
           ...span(args[0]),
         );
       return;
     }
-    const callee = this.builtins.path(node.expression);
     if (callee === null) return;
     if (t.isCallExpression(node) && method && /^(?:crypto\.)?subtle\.[^.]+$/.test(callee)) {
       const name = method.name.text;
@@ -497,24 +573,52 @@ export class Rules {
       if (name === "decapsulateKey") check("importKey", args[3]);
       return;
     }
-    if (callee === "Worker" && t.isNewExpression(node)) {
-      if (args[0] && !this.bundledScript(args[0]))
-        report(
-          "SK2011",
-          "Mini AOT requires a bundled script image. Use a static new URL with import.meta.url or a ?worker or ?worklet import.",
-          ...span(args[0]),
-        );
-      return;
-    }
-    if (WEBASSEMBLY.has(callee)) {
+    const { target, params } = this.invocation(callee, args);
+    if (target === "importScripts" && t.isCallExpression(node) && params?.length !== 0) {
       report(
-        "SK2009",
-        `\`${callee}\` requires WebAssembly, which is unavailable in Mini AOT`,
+        "SK2011",
+        "Mini AOT cannot load source with `importScripts`. Use a static import in a module worker.",
         ...span(node.expression),
       );
       return;
     }
-    if (RELOADS.has(callee) && t.isCallExpression(node)) {
+    if (target === "Worker" && (t.isNewExpression(node) || callee === "Reflect.construct")) {
+      const url = params?.[0];
+      if (!params || (url && !this.bundledScript(node, url, "worker")))
+        report(
+          "SK2011",
+          "Mini AOT requires a bundled script image. Import the URL with `?worker&url` or use `new Worker(new URL(…, import.meta.url))`.",
+          ...span(url ?? args[1] ?? node),
+        );
+      return;
+    }
+    if (target === "eval") {
+      const fn = this.builtins.value(node.expression);
+      const bound =
+        t.isCallExpression(fn) && this.builtins.path(fn.expression) === "eval.bind" ? fn.arguments[1] : undefined;
+      const code = bound ?? params?.[0];
+      if (params && (!code || this.nonString(code))) return;
+      report("SK2001", "`eval` cannot run JavaScript source in Mini AOT", ...span(node.expression));
+      return;
+    }
+    if (target && FUNCTION_CONSTRUCTORS.has(target)) {
+      report(
+        "SK2002",
+        "the `Function` constructor and its async and generator forms cannot compile code in Mini AOT",
+        node.getStart(file),
+        node.expression.getEnd(),
+      );
+      return;
+    }
+    if (target && WEBASSEMBLY.has(target)) {
+      report(
+        "SK2009",
+        `\`${target}\` requires WebAssembly, which is unavailable in Mini AOT`,
+        ...span(node.expression),
+      );
+      return;
+    }
+    if (target && RELOADS.has(target) && t.isCallExpression(node)) {
       report(
         "SK2010",
         "`location.reload()` cannot reload a Mini AOT image. Reset the app state or restart the app",
@@ -522,34 +626,12 @@ export class Rules {
       );
       return;
     }
-    if (
-      (callee === "Reflect.construct" || callee === "Reflect.apply") &&
-      args[0] &&
-      this.builtins.path(args[0]) === "Function"
-    ) {
-      report(
-        "SK2002",
-        `\`${callee}(Function, …)\` requires runtime compilation, which is unavailable in Mini AOT`,
-        ...span(node),
-      );
-      return;
-    }
-    if (callee === "Function") {
-      const what = t.isNewExpression(node) ? "`new Function(…)`" : "`Function(…)`";
-      report(
-        "SK2002",
-        `${what} requires runtime compilation, which is unavailable in Mini AOT`,
-        node.getStart(file),
-        node.expression.getEnd(),
-      );
-      return;
-    }
-    if (TIMERS.has(callee)) {
-      const code = args[0];
+    if (target && TIMERS.has(target)) {
+      const code = params?.[0];
       if (code && this.isString(code))
         report(
           "SK2003",
-          `\`${callee}\` is given a string of code; Skathi timers take functions only, so it never runs`,
+          `\`${target}\` is given a string of code; Skathi timers take functions only, so it never runs`,
           ...span(code),
         );
       return;
@@ -574,8 +656,8 @@ export class Rules {
         const shown = holder === "globalThis" ? `globalThis.${name}` : path;
         report(
           "SK1002",
-          kind === "locked-object"
-            ? `\`${method.name.text}\` adds \`${shown}\`; ${holder} takes no new members under AOT`
+          kind === "addition"
+            ? `\`${method.name.text}\` cannot add \`${shown}\` under AOT`
             : `\`${method.name.text}\` redefines \`${shown}\`; built-ins are read-only under AOT`,
           ...span(args[0]),
         );
@@ -604,61 +686,42 @@ export class Rules {
       const shown = holder === "globalThis" ? `globalThis.${member.name}` : path;
       const message = callee.startsWith("Reflect.")
         ? `\`${callee}\` cannot change \`${shown}\` under AOT: it returns false and leaves the built-in as it was`
-        : kind === "locked-object"
-          ? `\`${callee}\` adds \`${shown}\`; ${holder} takes no new members under AOT`
+        : kind === "addition"
+          ? `\`${callee}\` cannot add \`${shown}\` under AOT`
           : `\`${callee}\` redefines \`${shown}\`; built-ins are read-only under AOT`;
       report("SK1002", message, ...span(member.node));
     }
   }
 
-  /** `(() => {}).constructor`, `Object.getPrototypeOf(async function () {}).constructor`, `Function.prototype.constructor`. */
-  private functionConstructor(node: ts.PropertyAccessExpression): boolean {
-    const t = this.typescript;
-    if (t.isTypeOfExpression(node.parent)) return false;
-    if (
-      t.isBinaryExpression(node.parent) &&
-      node.parent.left === node &&
-      this.isAssignment(node.parent.operatorToken.kind)
-    )
-      return false;
-    const literal = (n: ts.Expression) => {
-      const inner = this.unwrap(n);
-      return t.isArrowFunction(inner) || t.isFunctionExpression(inner);
+  private invocation(callee: string, args: readonly ts.Expression[]) {
+    const array = (arg?: ts.Expression) => {
+      const value = arg && this.builtins.unwrap(arg);
+      return value && this.typescript.isArrayLiteralExpression(value) ? value.elements : undefined;
     };
-    const target = this.unwrap(node.expression);
-    if (literal(target)) return true;
-    if (
-      t.isCallExpression(target) &&
-      PROTOTYPE_OF.has(this.builtins.path(target.expression) ?? "") &&
-      target.arguments[0] &&
-      literal(target.arguments[0])
-    )
-      return true;
-    return this.builtins.path(node) === "Function.prototype.constructor";
+    if (callee === "Reflect.apply" || callee === "Reflect.construct") {
+      const target = args[0] ? this.builtins.path(args[0]) : null;
+      return { target, params: array(args[callee === "Reflect.apply" ? 2 : 1]) };
+    }
+    if (callee.endsWith(".call")) return { target: callee.slice(0, -5), params: args.slice(1) };
+    if (callee.endsWith(".apply")) return { target: callee.slice(0, -6), params: array(args[1]) };
+    return { target: callee, params: args };
   }
 
-  private unwrap(node: ts.Expression): ts.Expression {
-    let n = node;
-    while (this.typescript.isParenthesizedExpression(n)) n = n.expression;
-    return n;
-  }
-
-  private evalReference(node: ts.Identifier, report: (message: string) => void): void {
+  private nonString(value: ts.Expression): boolean {
     const t = this.typescript;
-    const parent = node.parent;
-    if (t.isTypeOfExpression(parent)) return;
-    if (t.isPropertyAccessExpression(parent) && parent.name === node) return;
-    if (t.isQualifiedName(parent) && parent.right === node) return;
-    if (t.isPropertyAssignment(parent) && parent.name === node) return;
-    if (t.isMethodDeclaration(parent) || t.isPropertyDeclaration(parent) || t.isPropertySignature(parent)) return;
-    if (t.isBindingElement(parent) || t.isVariableDeclaration(parent) || t.isParameter(parent)) return;
-    if (t.isImportSpecifier(parent) || t.isExportSpecifier(parent)) return;
-    if (!this.builtins.isGlobal(node)) return;
-    const direct = t.isCallExpression(parent) && parent.expression === node;
-    report(
-      direct
-        ? "`eval` is unavailable in Mini AOT"
-        : "a reference to `eval` (an indirect eval) is unavailable in Mini AOT",
+    const node = this.builtins.value(value);
+    return (
+      t.isNumericLiteral(node) ||
+      t.isBigIntLiteral(node) ||
+      t.isObjectLiteralExpression(node) ||
+      t.isArrayLiteralExpression(node) ||
+      t.isArrowFunction(node) ||
+      t.isFunctionExpression(node) ||
+      node.kind === t.SyntaxKind.NullKeyword ||
+      node.kind === t.SyntaxKind.TrueKeyword ||
+      node.kind === t.SyntaxKind.FalseKeyword ||
+      t.isVoidExpression(node) ||
+      this.builtins.path(node) === "undefined"
     );
   }
 

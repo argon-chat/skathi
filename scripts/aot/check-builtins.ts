@@ -17,6 +17,7 @@ interface Entry {
   origin: string;
   mutability: string;
   flags: string[];
+  instanceClass: string | null;
 }
 
 function tableDir(): string {
@@ -35,9 +36,14 @@ function tableDir(): string {
 }
 
 const file = join(tableDir(), "aot_builtin_table.json");
-const table = JSON.parse(readFileSync(file, "utf8")) as { entries: Entry[] };
+const table = JSON.parse(readFileSync(file, "utf8")) as {
+  entries: Entry[];
+  classes: { token: string; isPrimitiveWrapper: boolean }[];
+};
 const engine = table.entries.filter((e) => e.origin === "Engine" && !e.path.includes("%"));
 const paths = (pick: (e: Entry) => boolean) => [...new Set(engine.filter(pick).map((e) => e.path))].sort();
+const wrappers = new Set(table.classes.filter((c) => c.isPrimitiveWrapper).map((c) => c.token));
+const members = new Set(engine.map((e) => e.path));
 
 const data = {
   table: PIN.table.id,
@@ -45,6 +51,14 @@ const data = {
   locked: paths((e) => e.mutability === "AlwaysLocked"),
   replaceable: paths((e) => e.mutability !== "AlwaysLocked"),
   lockedObjects: paths((e) => e.flags.includes("IsLockedObject")),
+  // The compiler also relies on the absence of `then` when resolving promises with these objects.
+  nonThenablePrototypes: paths(
+    (e) =>
+      e.kind === "Prototype" &&
+      e.flags.includes("HasLockedMembers") &&
+      !wrappers.has(e.instanceClass ?? "") &&
+      !members.has(e.path + ".then"),
+  ),
   objects: paths((e) => e.kind === "Prototype" || e.kind === "Constructor" || e.kind === "Namespace"),
 };
 writeFileSync(OUT, JSON.stringify(data, null, 2) + "\n");

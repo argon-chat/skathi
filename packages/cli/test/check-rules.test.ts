@@ -87,6 +87,17 @@ describe("SK1xxx: what breaks under AOT", () => {
     const d = only(report(), "SK1001").find((x) => x.file === "node_modules/patchy/index.js")!;
     expect(d.package).toEqual({ name: "patchy", version: "1.2.3" });
   });
+
+  test("assignments in JavaScript do not declare globals or make built-in instances thenable", () => {
+    const file = "promise-builtins.js";
+    expect(lines(analyzeUnit([file]), file).filter((line) => line.includes(":SK1"))).toEqual([
+      "1:SK1001",
+      "2:SK1002",
+      "3:SK1001",
+      "4:SK1001",
+      "5:SK1002",
+    ]);
+  });
 });
 
 describe("SK2xxx: what runs slower under AOT", () => {
@@ -99,7 +110,6 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "5:SK2002",
       "6:SK2003",
       "7:SK2004",
-      "8:SK2002",
       "9:SK2002",
       "10:SK2002",
       "11:SK2002",
@@ -109,6 +119,8 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "15:SK2011",
       "17:SK2002",
       "19:SK2011",
+      "21:SK2002",
+      "22:SK2012",
     ]);
   });
 
