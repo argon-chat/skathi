@@ -9,8 +9,9 @@
 //!     shell\open\command\(Default) = "\"<exe>\" [--sk-dist \"<slot>\"] --sk-protocol-launch -- \"%1\""
 //! ```
 //!
-//! HKCU only. A scheme that already exists without our marker (in HKCU or HKLM) is another app's and is
-//! never overwritten: registering it is a TypeError naming the owner. Writes are idempotent.
+//! Writes go to HKCU only; the installer of an app for every user writes the same keys to HKLM. A scheme that
+//! already exists without our marker (in HKCU or HKLM) is another app's and is never overwritten: registering it is a
+//! TypeError naming the owner. Writes are idempotent.
 
 use std::ptr::{null, null_mut};
 
@@ -34,7 +35,8 @@ pub const OWNER_VALUE: &str = "VnOwner";
 #[derive(Debug, Clone)]
 pub struct Hive {
     pub classes: String,
-    pub machine: Option<String>,
+    /// The classes every user shares, which are read and never written.
+    pub machine: Option<(HKEY, String)>,
     pub notify: bool,
 }
 
@@ -42,7 +44,7 @@ impl Hive {
     pub fn user() -> Hive {
         Hive {
             classes: r"Software\Classes".into(),
-            machine: Some(r"Software\Classes".into()),
+            machine: Some((HKEY_LOCAL_MACHINE, r"Software\Classes".into())),
             notify: true,
         }
     }
@@ -180,41 +182,37 @@ fn describe_owner(key: &Key, scheme: &str) -> String {
     }
 }
 
-pub fn status(hive: &Hive, scheme: &str, id: &str) -> Result<Status, String> {
-    let path = format!(r"{}\{scheme}", hive.classes);
-    match open(HKEY_CURRENT_USER, &path, false)
-        .map_err(|e| format!("reading HKCU\\{path}: {e:?}"))?
-    {
-        Some(key) => {
-            if read_sz(&key, OWNER_VALUE).as_deref() == Some(id) {
-                let command = open(
-                    HKEY_CURRENT_USER,
-                    &format!(r"{path}\shell\open\command"),
-                    false,
-                )
-                .ok()
-                .flatten()
-                .and_then(|k| read_sz(&k, ""))
-                .unwrap_or_default();
-                Ok(Status::Ours { command })
-            } else {
-                Ok(Status::Foreign {
-                    owner: describe_owner(&key, scheme),
-                })
-            }
-        }
-        None => {
-            if let Some(machine) = &hive.machine {
-                let mpath = format!(r"{machine}\{scheme}");
-                if let Ok(Some(_)) = open(HKEY_LOCAL_MACHINE, &mpath, false) {
-                    return Ok(Status::Foreign {
-                        owner: "a machine-wide registration (HKLM)".into(),
-                    });
-                }
-            }
-            Ok(Status::Absent)
-        }
+fn lookup(root: HKEY, classes: &str, scheme: &str, id: &str) -> Result<Status, WIN32_ERROR> {
+    let path = format!(r"{classes}\{scheme}");
+    let Some(key) = open(root, &path, false)? else {
+        return Ok(Status::Absent);
+    };
+    if read_sz(&key, OWNER_VALUE).as_deref() != Some(id) {
+        return Ok(Status::Foreign {
+            owner: describe_owner(&key, scheme),
+        });
     }
+    let command = open(root, &format!(r"{path}\shell\open\command"), false)
+        .ok()
+        .flatten()
+        .and_then(|k| read_sz(&k, ""))
+        .unwrap_or_default();
+    Ok(Status::Ours { command })
+}
+
+pub fn status(hive: &Hive, scheme: &str, id: &str) -> Result<Status, String> {
+    let user = lookup(HKEY_CURRENT_USER, &hive.classes, scheme, id)
+        .map_err(|e| format!(r"reading HKCU\{}\{scheme}: {e:?}", hive.classes))?;
+    let (Status::Absent, Some((root, classes))) = (&user, &hive.machine) else {
+        return Ok(user);
+    };
+    Ok(match lookup(*root, classes, scheme, id) {
+        Ok(Status::Foreign { .. }) => Status::Foreign {
+            owner: "a machine-wide registration (HKLM)".into(),
+        },
+        Ok(status) => status,
+        Err(_) => Status::Absent,
+    })
 }
 
 pub fn register(
@@ -224,8 +222,16 @@ pub fn register(
     exe: &str,
     dev_slot: Option<&str>,
 ) -> Result<bool, String> {
-    if let Status::Foreign { owner } = status(hive, scheme, id)? {
-        return Err(format!("the \"{scheme}\" scheme is registered to {owner}; Skathi never takes over another app's scheme"));
+    let command = command_line(exe, dev_slot);
+    match status(hive, scheme, id)? {
+        Status::Foreign { owner } => {
+            return Err(format!("the \"{scheme}\" scheme is registered to {owner}; Skathi never takes over another app's scheme"));
+        }
+        // A copy under HKCU of what an installer wrote to HKLM would outlive the app.
+        Status::Ours { command: current } if current.eq_ignore_ascii_case(&command) => {
+            return Ok(false);
+        }
+        _ => {}
     }
     let path = format!(r"{}\{scheme}", hive.classes);
     let fail = |what: &str, e: WIN32_ERROR| format!("writing HKCU\\{path}{what}: {e:?}");
@@ -239,8 +245,7 @@ pub fn register(
     wrote |= write_sz(&icon, "", &format!("\"{exe}\",0")).map_err(|e| fail(r"\DefaultIcon", e))?;
     let cmd = create(HKEY_CURRENT_USER, &format!(r"{path}\shell\open\command"))
         .map_err(|e| fail(r"\shell\open\command", e))?;
-    wrote |= write_sz(&cmd, "", &command_line(exe, dev_slot))
-        .map_err(|e| fail(r"\shell\open\command", e))?;
+    wrote |= write_sz(&cmd, "", &command).map_err(|e| fail(r"\shell\open\command", e))?;
     if wrote && hive.notify {
         notify_assoc_changed();
     }
@@ -322,7 +327,7 @@ mod tests {
             let base = format!(r"Software\skathi-test-{}-{tag}", std::process::id());
             let hive = Hive {
                 classes: format!(r"{base}\Classes"),
-                machine: None,
+                machine: Some((HKEY_CURRENT_USER, format!(r"{base}\Machine"))),
                 notify: false,
             };
             create(HKEY_CURRENT_USER, &hive.classes).expect("scratch hive");
@@ -415,6 +420,37 @@ mod tests {
         );
         register(&s.0, "theirs", "gl.argon.other", EXE, None).unwrap();
         assert!(register(&s.0, "theirs", "gl.argon.notes", EXE, None).is_err());
+    }
+
+    #[test]
+    fn what_an_installer_registered_for_every_user_is_ours() {
+        let s = Scratch::new("machine");
+        let installer = Hive {
+            classes: s.0.machine.clone().unwrap().1,
+            machine: None,
+            notify: false,
+        };
+        register(&installer, "vntest", "gl.argon.notes", EXE, None).unwrap();
+        register(&installer, "theirs", "gl.argon.other", EXE, None).unwrap();
+        assert!(is_registered(&s.0, "vntest", "gl.argon.notes", EXE));
+        assert_eq!(
+            register(&s.0, "vntest", "gl.argon.notes", EXE, None),
+            Ok(false)
+        );
+        let user = HKEY_CURRENT_USER;
+        assert!(
+            open(user, &format!(r"{}\vntest", s.0.classes), false)
+                .unwrap()
+                .is_none(),
+            "no copy for the user"
+        );
+        assert!(register(&s.0, "theirs", "gl.argon.notes", EXE, None).is_err());
+        let portable = r"D:\Notes\Notes.exe";
+        assert_eq!(
+            register(&s.0, "vntest", "gl.argon.notes", portable, None),
+            Ok(true)
+        );
+        assert!(is_registered(&s.0, "vntest", "gl.argon.notes", portable));
     }
 
     #[test]
