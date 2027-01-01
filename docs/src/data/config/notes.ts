@@ -18,6 +18,8 @@ export interface ConfigNote {
   notes?: readonly string[];
   /** The key's value in its example; checked against the schema at build time. */
   example?: unknown;
+  /** Keys of the same object without which the example is an error. */
+  beside?: Readonly<Record<string, unknown>>;
   /** The release the key arrived in, for a key without a Window API entry to say so. */
   since?: string;
 }
@@ -480,7 +482,8 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
       "Keep it the same in every release: a setup for the current user does not replace a copy installed for everyone, nor the other way round.",
     ],
   },
-  "package.windows.nsis.license": { example: "LICENSE.txt" },
+  "package.windows.nsis.allowToChangeInstallationDirectory": { beside: { oneClick: false } },
+  "package.windows.nsis.license": { example: "LICENSE.txt", beside: { oneClick: false } },
   "package.windows.nsis.fileName": { example: "Notes-Setup-{arch}.exe" },
   "package.windows.nsis.makensis": { example: "C:/Program Files (x86)/NSIS/makensis.exe" },
   "package.windows.msix.appInstaller.url": { example: "https://downloads.example.com/notes" },

@@ -27,11 +27,13 @@ export interface Payload {
 
 /** The files of the build without the signing keys; throws when the program is not one of them. */
 export function buildPayload(ctx: PackageContext): Payload {
-  const exe = relative(ctx.buildDir, ctx.exe).split(sep).join("/");
-  if (exe.startsWith("..")) throw new Error(`${ctx.exe} is not inside ${ctx.buildDir}`);
+  const program = relative(ctx.buildDir, ctx.exe).split(sep).join("/");
+  if (program.startsWith("..")) throw new Error(`${ctx.exe} is not inside ${ctx.buildDir}`);
   const files = payloadFiles(ctx.buildDir).filter((file) => ctx.includePayloadFile?.(join(ctx.buildDir, file)) ?? true);
   if (ctx.includePayloadFile?.(ctx.exe) === false)
     throw new Error(`The selected executable is a signing key: ${ctx.exe}`);
+  const exe = files.find((file) => file.toLowerCase() === program.toLowerCase());
+  if (!exe) throw new Error(`${ctx.exe} is not packaged, because a name in its path starts with ".": rename it`);
   return { exe, files };
 }
 

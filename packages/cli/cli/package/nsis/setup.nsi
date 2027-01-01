@@ -356,8 +356,8 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; Other users must not be able to change what everyone runs, so a new folder outside Program Files gets the permissions
-; of that one.
+; Other users must not be able to change what everyone runs, so a new or empty folder outside Program Files gets the
+; permissions of that one. Its owner could change them back, and becomes the administrators' group.
 Function ProtectFolder
   StrLen $0 "$PROGRAMFILES64\"
   StrCpy $0 $INSTDIR $0
@@ -365,18 +365,19 @@ Function ProtectFolder
   ${OrIf} $0 == "$PROGRAMFILES64\"
     Return
   ${EndIf}
-  ; Whoever made an empty folder owns it and could change the permissions back.
-  RMDir $INSTDIR
-  ${If} ${FileExists} "$INSTDIR\*.*"
+  Call HoldsFiles
+  ${If} $0 = 1
     Return
   ${EndIf}
   CreateDirectory $INSTDIR
   StrCpy $0 $PROGRAMFILES64
-  ; SE_FILE_OBJECT, DACL_SECURITY_INFORMATION and, for the new one, PROTECTED_DACL_SECURITY_INFORMATION.
+  ; SE_FILE_OBJECT; DACL_SECURITY_INFORMATION and below also OWNER_ and PROTECTED_DACL_SECURITY_INFORMATION.
   System::Call 'advapi32::GetNamedSecurityInfo(wr0, i1, i4, p0, p0, *p.r1, p0, *p.r2)i.r3'
   ${If} $3 = 0
+    System::Call 'advapi32::ConvertStringSidToSid(w "BA", *p.r4)'
     StrCpy $0 $INSTDIR
-    System::Call 'advapi32::SetNamedSecurityInfo(wr0, i1, i0x80000004, p0, p0, pr1, p0)'
+    System::Call 'advapi32::SetNamedSecurityInfo(wr0, i1, i0x80000005, pr4, p0, pr1, p0)'
+    System::Call 'kernel32::LocalFree(pr4)'
     System::Call 'kernel32::LocalFree(pr2)'
   ${EndIf}
 FunctionEnd
