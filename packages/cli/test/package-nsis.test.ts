@@ -83,21 +83,47 @@ const filesIn = (dir: string): string[] =>
     .map((e) => relative(dir, join(e.parentPath, e.name)))
     .sort();
 
-/** Keeps a file open, so that it cannot be replaced, until the returned function is called. */
-async function hold(path: string): Promise<() => Promise<void>> {
-  const script = "$f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine()";
+/** Runs a script beside the test, from its first output until the returned function is called. */
+async function beside(script: string, env: Record<string, string>): Promise<() => Promise<number>> {
   const child = Bun.spawn(["pwsh", "-NoProfile", "-Command", script], {
-    env: { ...process.env, SK_TEST_FILE: path },
-    stdin: "pipe",
+    env: { ...process.env, ...env },
     stdout: "pipe",
     windowsHide: true,
   });
   await child.stdout.getReader().read();
-  return async () => {
-    await child.stdin.end();
-    await child.exited;
+  return () => {
+    child.kill();
+    return child.exited;
   };
 }
+
+/** Keeps a file open, so that it cannot be replaced. */
+const hold = (path: string) =>
+  beside("$f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'Read'); 'open'; Start-Sleep 60", {
+    SK_TEST_FILE: path,
+  });
+
+/** The same for a file that a setup puts in place and takes back: from when it reads `text` until `next` exists. */
+const holdNew = (path: string, text: string, next: string) =>
+  beside(
+    String.raw`
+'ready'
+$end = [DateTime]::Now.AddMinutes(1)
+while ([DateTime]::Now -lt $end) {
+  Start-Sleep -Milliseconds 5
+  if ($f) {
+    if (Test-Path -LiteralPath $env:SK_TEST_NEXT) { $f.Close(); break }
+    continue
+  }
+  try {
+    $look = [IO.StreamReader]::new([IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'ReadWrite, Delete'))
+    $new = $look.ReadToEnd() -eq $env:SK_TEST_TEXT
+    $look.Dispose()
+    if ($new) { $f = [IO.File]::Open($env:SK_TEST_FILE, 'Open', 'Read', 'Read') }
+  } catch { }
+}`,
+    { SK_TEST_FILE: path, SK_TEST_TEXT: text, SK_TEST_NEXT: next },
+  );
 
 async function uninstall(dir: string): Promise<void> {
   await run(join(dir, "uninstall.exe"), "/S");
@@ -215,7 +241,10 @@ $owner -eq 'S-1-5-32-544' -and ($app.Access | Out-String) -eq ($programs.Access 
     const theirs = join(dir, "second.txt");
     writeFileSync(theirs, "the user's");
     await expectBlockedBy("assets.skpk");
+    // Until the other old files are back, one of the new ones cannot be taken away: that needs a second try.
+    const release = await holdNew(join(dir, "assets.skpk"), "1.1.0", join(dir, "first.txt"));
     await expectBlockedBy("second.txt");
+    await release();
     expect(readFileSync(theirs, "utf8")).toBe("the user's");
     rmSync(theirs);
     expectInstalled("1.0.0", "first.txt");
