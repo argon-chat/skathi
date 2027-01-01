@@ -78,6 +78,39 @@ fn checksum(count: u64) -> f64 {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn reflect_set_on_an_old_promise_keeps_young_properties_alive() {
+    let bytes = compile_files(
+        "entry.ts",
+        r#"
+        globalThis.promise = new Promise(() => {});
+        globalThis.write = () => {
+            const value = {};
+            if (!Reflect.set(globalThis.promise, "item", value)) throw "write failed";
+            return value;
+        };
+        globalThis.read = () => Reflect.get(globalThis.promise, "item");
+        "#,
+        &[],
+    );
+    with_instance(&bytes, |m| {
+        let write = m.global("write").unwrap();
+        let read = m.global("read").unwrap();
+        let promise = m.global("promise").unwrap();
+        m.collect(true);
+        assert!(m.vm.native_survived_collection(promise.bits));
+        for _ in 0..2 {
+            // SAFETY: both zero-argument closures belong to this pinned instance.
+            let value = unsafe { m.call(&write, &[]) }.unwrap().bits;
+            m.collect(false);
+            assert!(m.vm.native_cell(value).is_some());
+            // SAFETY: the read closure stays rooted across collections.
+            assert_eq!(unsafe { m.call(&read, &[]) }.unwrap().bits, value);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn large_array_stores_preserve_inline_writes_moves_and_restrictions() {
     let bytes = compile_files(
         "entry.ts",
