@@ -85,11 +85,16 @@ fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn check_image<'a>(bytes: &'a [u8], text: &str) -> Result<(Image<'a>, manifest::Plan), String> {
+fn check_image<'a>(
+    bytes: &'a [u8],
+    text: &str,
+    scripts: Option<&str>,
+) -> Result<(Image<'a>, manifest::Plan), String> {
     if text.len() as u64 > MAX_MANIFEST_BYTES || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err("The AOT image or manifest exceeds the size limit.".into());
     }
     let metadata = json::parse(text).ok_or("Invalid native AOT manifest JSON.")?;
+    manifest::check_scripts(&metadata, scripts)?;
     let (plan, id) = manifest::validate_image(
         &metadata,
         &manifest::preludes(),
@@ -128,7 +133,8 @@ pub(super) fn run() -> Result<(), String> {
             .image_directory()
             .ok_or("Missing native image directory.")?;
         let bytes = container::application(&dir)?;
-        let (image, plan) = check_image(bytes, text)?;
+        let scripts = loaded.payload.scripts_native_manifest();
+        let (image, plan) = check_image(bytes, text, scripts)?;
         #[cfg(target_os = "linux")]
         let mut images = {
             // SAFETY: the checked image occupies dedicated pages of the retained ELF mapping.
@@ -147,7 +153,7 @@ pub(super) fn run() -> Result<(), String> {
         SOURCE
             .set(plan.source)
             .map_err(|_| "The app image is already loaded.")?;
-        if let Some(text) = loaded.payload.scripts_native_manifest() {
+        if let Some(text) = scripts {
             scripts::prepare(
                 text,
                 &dir,
@@ -187,21 +193,24 @@ pub(super) fn run() -> Result<(), String> {
         let (Some(image), Some(manifest)) = (args.next(), args.next()) else {
             return Err("Use --sk-check-image <app.image> <app.native.json> [<scripts.native.json> <directory>].".into());
         };
-        match (args.next(), args.next(), args.next()) {
-            (None, None, None) => {}
+        let scripts = match (args.next(), args.next(), args.next()) {
+            (None, None, None) => None,
             (Some(scripts), Some(dir), None) => {
                 let bytes = read_limited(Path::new(&scripts), scripts::MAX_MANIFEST_BYTES as u64)?;
                 let text =
-                    std::str::from_utf8(&bytes).map_err(|_| "The script manifest is not UTF-8.")?;
-                scripts::verify(text, Path::new(&dir))?;
+                    String::from_utf8(bytes).map_err(|_| "The script manifest is not UTF-8.")?;
+                Some((text, dir))
             }
             _ => return Err("Supply both the script manifest and its container directory.".into()),
-        }
+        };
         let text = read_limited(Path::new(&manifest), MAX_MANIFEST_BYTES)?;
         let text =
             std::str::from_utf8(&text).map_err(|_| "The native AOT manifest is not UTF-8.")?;
         let bytes = read_limited(Path::new(&image), MAX_IMAGE_BYTES)?;
-        let (image, _) = check_image(&bytes, text)?;
+        let (image, _) = check_image(&bytes, text, scripts.as_ref().map(|(s, _)| s.as_str()))?;
+        if let Some((text, dir)) = scripts {
+            scripts::verify(&text, Path::new(&dir))?;
+        }
         let table = sk_mini_runtime::aot::RuntimeTable::default();
         let count = table.missing(&image).len();
         if count != 0 {

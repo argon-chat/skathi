@@ -139,6 +139,9 @@ test.skipIf(!miniHost)(
       const path = join(dirname(manifest), "scripts.native.json");
       const text = readFileSync(path, "utf8");
       expect(Buffer.from(payload.bytes(scripts)).toString()).toBe(text);
+      const missing = Bun.spawnSync([host, "--sk-check-image", join(dirname(manifest), "app.image"), manifest]);
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr.toString()).toContain("Missing native script manifest");
       writeFileSync(path, text.replace(/"imageSha256": "[a-f0-9]+"/, '"imageSha256": "stale"'));
       const verify = Bun.spawnSync([
         host,

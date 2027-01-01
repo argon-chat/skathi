@@ -299,8 +299,9 @@ describe("the host decides what an image is compiled against", () => {
       });
       expect(native.entry).toBe(1);
       expect(native.image.length).toBeGreaterThan(0);
+      const input = native.writeManifest(null);
       const manifest = readFileSync(native.manifestPath, "utf8");
-      expect(new TextDecoder().decode(native.inputs[0]!.data)).toBe(manifest);
+      expect(new TextDecoder().decode(input.data)).toBe(manifest);
       expect(JSON.parse(manifest)).toMatchObject({
         kernelF32Sha256: createHash("sha256").update(kernels).digest("hex"),
         imageSha256: createHash("sha256").update(native.image).digest("hex"),

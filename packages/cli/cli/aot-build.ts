@@ -195,8 +195,7 @@ export async function aotCheck(
 }
 
 export interface NativeBuild {
-  /** The manifest entry. The platform packager places the native image. */
-  inputs: SkpkInput[];
+  writeManifest(scripts: ScriptImages | null): SkpkInput;
   image: Uint8Array;
   manifestPath: string;
   imageBytes: number;
@@ -291,11 +290,17 @@ export async function buildNative(options: {
     sourceLineCount: source.split("\n").length - Number(source.endsWith("\n")),
     ...(options.kernels?.length ? { kernelF32Sha256: sha256(options.kernels) } : {}),
   };
-  const text = JSON.stringify(manifest, null, 2);
   const manifestPath = join(work, "app.native.json");
-  writeFileSync(manifestPath, text);
   return {
-    inputs: [{ name: NAMES.NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) }],
+    writeManifest(scripts) {
+      const text = JSON.stringify(
+        scripts ? { ...manifest, scriptsManifestSha256: sha256(scripts.manifest.data) } : manifest,
+        null,
+        2,
+      );
+      writeFileSync(manifestPath, text);
+      return { name: NAMES.NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) };
+    },
     image: native.image,
     manifestPath,
     imageBytes: native.image.length,
@@ -317,7 +322,7 @@ export interface ScriptSource {
 
 export interface ScriptImages {
   /** The payload entry `sk/scripts.native.json`. */
-  inputs: SkpkInput[];
+  manifest: SkpkInput;
   /** The library filename or the image's slot in the executable. */
   images: { id: string; image: Uint8Array }[];
   manifestPath: string;
@@ -386,7 +391,7 @@ export async function buildScriptImages(options: {
   const manifestPath = join(work, "scripts.native.json");
   writeFileSync(manifestPath, text);
   return {
-    inputs: [{ name: NAMES.SCRIPTS_NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) }],
+    manifest: { name: NAMES.SCRIPTS_NATIVE_MANIFEST, kind: KIND.NATIVE_MANIFEST, data: new TextEncoder().encode(text) },
     images: built
       .map((s) => ({ id: s.image, image: s.native.image }))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
