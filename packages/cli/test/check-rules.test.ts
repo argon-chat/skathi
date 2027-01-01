@@ -88,7 +88,7 @@ describe("SK1xxx: what breaks under AOT", () => {
     expect(d.package).toEqual({ name: "patchy", version: "1.2.3" });
   });
 
-  test("assignments in JavaScript do not declare globals or make built-in instances thenable", () => {
+  test("JavaScript writes cannot make built-ins thenable, but deleting an absent member is harmless", () => {
     const file = "promise-builtins.js";
     expect(lines(analyzeUnit([file]), file).filter((line) => line.includes(":SK1"))).toEqual([
       "1:SK1001",
@@ -96,12 +96,24 @@ describe("SK1xxx: what breaks under AOT", () => {
       "3:SK1001",
       "4:SK1001",
       "5:SK1002",
+      "11:SK1002",
     ]);
   });
 });
 
 describe("SK2xxx: what runs slower under AOT", () => {
-  test("eval, the Function constructor in its forms, string timers, computed import(), WebAssembly, reload and worklets", () => {
+  test("SK2002 follows a function's own constructor until it is deleted or replaced", () => {
+    const file = "function-constructor.js";
+    expect(lines(analyzeUnit([file], { aot: true }), file).filter((line) => line.endsWith("SK2002"))).toEqual([
+      "2:SK2002",
+      "5:SK2002",
+      "9:SK2002",
+      "15:SK2002",
+      "19:SK2002",
+    ]);
+  });
+
+  test("direct and bound eval, Function constructors, string timers, computed import(), WebAssembly, reload and worklets", () => {
     expect(lines(report(), "src/dynamic.ts")).toEqual([
       "1:SK2001",
       "2:SK2001",
@@ -121,6 +133,12 @@ describe("SK2xxx: what runs slower under AOT", () => {
       "19:SK2011",
       "21:SK2002",
       "22:SK2012",
+      "24:SK2001",
+      "25:SK2001",
+      "26:SK2001",
+      "27:SK2001",
+      "36:SK2001",
+      "37:SK2001",
     ]);
   });
 

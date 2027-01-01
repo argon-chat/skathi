@@ -93,7 +93,8 @@ export class BundleLiveness {
   }
 
   hasImport(path: string, specifier: string): boolean {
-    return this.copies.get(this.key(path))?.some((scope) => scope.hasImport(specifier)) ?? true;
+    const key = this.key(path);
+    return this.copies.get(key)?.some((scope) => scope.hasImport(key, specifier)) ?? true;
   }
 }
 
@@ -110,8 +111,12 @@ class BundleScope {
     private readonly key: (path: string) => string,
   ) {}
 
-  /** Rolldown can omit the mappings for static imports, including external ones. */
-  hasImport(specifier: string): boolean {
+  /** Rolldown can omit source mappings for imports and list tree-shaken URLs in chunk.imports. */
+  hasImport(key: string, specifier: string): boolean {
+    const ids = this.bundle.externalImports
+      ?.filter((entry) => entry.specifier === specifier && this.key(entry.file) === key)
+      .map((entry) => entry.resolved) ?? [specifier];
+    if (!ids.length) return false;
     this.parse();
     const t = this.t;
     return this.file!.statements.some(
@@ -119,7 +124,7 @@ class BundleScope {
         (t.isImportDeclaration(s) || t.isExportDeclaration(s)) &&
         s.moduleSpecifier &&
         t.isStringLiteralLike(s.moduleSpecifier) &&
-        s.moduleSpecifier.text === specifier,
+        ids.includes(s.moduleSpecifier.text),
     );
   }
 

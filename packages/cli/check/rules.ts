@@ -13,6 +13,7 @@ import {
   memberPath,
 } from "./builtins";
 import { nodeRange, rangeOf, type Finding } from "./finding";
+import { EXTERNAL_MODULE_URL } from "./graph";
 import type { TypeScript, Unit } from "./program";
 
 const cryptoAlgorithms = new Map<string, string[]>(
@@ -398,7 +399,7 @@ export class Rules {
     }
   }
 
-  private scriptMember(expr: ts.Expression, name: string): ts.Expression | null {
+  private receiver(expr: ts.Expression, name: string): ts.Expression | null {
     const t = this.typescript;
     const e = this.builtins.unwrap(expr);
     if (t.isPropertyAccessExpression(e) && e.name.text === name) return e.expression;
@@ -410,7 +411,7 @@ export class Rules {
     if (depth > 8) return false;
     const t = this.typescript;
     const e = this.builtins.unwrap(expr);
-    if (this.scriptMember(e, "audioWorklet")) return true;
+    if (this.receiver(e, "audioWorklet")) return true;
     if (t.isIdentifier(e)) {
       const init = this.builtins.initializer(e);
       if (init && this.audioWorklet(init, depth + 1)) return true;
@@ -469,7 +470,7 @@ export class Rules {
     if (depth > 8) return false;
     const node = this.builtins.unwrap(spec);
     if (t.isStringLiteralLike(node) || t.isTemplateExpression(node))
-      return /^(?:(?:https?:)?\/\/|blob:)/i.test(t.isTemplateExpression(node) ? node.head.text : node.text);
+      return EXTERNAL_MODULE_URL.test(t.isTemplateExpression(node) ? node.head.text : node.text);
     if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken)
       return this.externalModule(node.left, depth + 1);
     if (t.isConditionalExpression(node))
@@ -502,7 +503,7 @@ export class Rules {
     }
     const span = (n: ts.Node) => [n.getStart(file), n.getEnd()] as const;
     const method = t.isPropertyAccessExpression(node.expression) ? node.expression : null;
-    const worklet = t.isCallExpression(node) && this.scriptMember(node.expression, "addModule");
+    const worklet = t.isCallExpression(node) && this.receiver(node.expression, "addModule");
     if (worklet && this.audioWorklet(worklet)) {
       if (args[0] && !this.bundledScript(node, args[0], "worklet"))
         report(
@@ -573,7 +574,7 @@ export class Rules {
       if (name === "decapsulateKey") check("importKey", args[3]);
       return;
     }
-    const { target, params } = this.invocation(callee, args);
+    const { target, params, fn } = this.invocation(callee, node.expression, args);
     if (target === "importScripts" && t.isCallExpression(node) && params?.length !== 0) {
       report(
         "SK2011",
@@ -593,11 +594,8 @@ export class Rules {
       return;
     }
     if (target === "eval") {
-      const fn = this.builtins.value(node.expression);
-      const bound =
-        t.isCallExpression(fn) && this.builtins.path(fn.expression) === "eval.bind" ? fn.arguments[1] : undefined;
-      const code = bound ?? params?.[0];
-      if (params && (!code || this.nonString(code))) return;
+      const code = this.boundEvalArgument(fn) ?? params?.[0];
+      if (code ? this.nonString(code) : params !== undefined) return;
       report("SK2001", "`eval` cannot run JavaScript source in Mini AOT", ...span(node.expression));
       return;
     }
@@ -682,6 +680,7 @@ export class Rules {
     for (const member of members) {
       const path = memberPath(holder, member.name);
       const kind = change(holder, path);
+      if (callee === "Reflect.deleteProperty" && kind === "addition") continue;
       if (!kind || this.guarded(node, path, member.name)) continue;
       const shown = holder === "globalThis" ? `globalThis.${member.name}` : path;
       const message = callee.startsWith("Reflect.")
@@ -693,18 +692,27 @@ export class Rules {
     }
   }
 
-  private invocation(callee: string, args: readonly ts.Expression[]) {
+  private invocation(callee: string, expression: ts.Expression, args: readonly ts.Expression[]) {
     const array = (arg?: ts.Expression) => {
       const value = arg && this.builtins.unwrap(arg);
       return value && this.typescript.isArrayLiteralExpression(value) ? value.elements : undefined;
     };
     if (callee === "Reflect.apply" || callee === "Reflect.construct") {
       const target = args[0] ? this.builtins.path(args[0]) : null;
-      return { target, params: array(args[callee === "Reflect.apply" ? 2 : 1]) };
+      return { target, params: array(args[callee === "Reflect.apply" ? 2 : 1]), fn: args[0] };
     }
-    if (callee.endsWith(".call")) return { target: callee.slice(0, -5), params: args.slice(1) };
-    if (callee.endsWith(".apply")) return { target: callee.slice(0, -6), params: array(args[1]) };
-    return { target: callee, params: args };
+    if (callee.endsWith(".call"))
+      return { target: callee.slice(0, -5), params: args.slice(1), fn: this.receiver(expression, "call") };
+    if (callee.endsWith(".apply"))
+      return { target: callee.slice(0, -6), params: array(args[1]), fn: this.receiver(expression, "apply") };
+    return { target: callee, params: args, fn: expression };
+  }
+
+  private boundEvalArgument(fn: ts.Expression | null | undefined, depth = 0): ts.Expression | undefined {
+    if (!fn || depth > 8) return;
+    const value = this.builtins.value(fn);
+    if (!this.typescript.isCallExpression(value) || this.builtins.path(value.expression) !== "eval.bind") return;
+    return this.boundEvalArgument(this.receiver(value.expression, "bind"), depth + 1) ?? value.arguments[1];
   }
 
   private nonString(value: ts.Expression): boolean {

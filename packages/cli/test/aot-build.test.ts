@@ -659,20 +659,18 @@ run();`,
     const error = await aotCheck(root, undefined, quietProgress, false).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ConfigError);
     const message = (error as Error).message;
-    for (const [code, at] of [
+    const errors = [...message.matchAll(/^error\[(SK\d{4})\]: .*\n +--> (\S+)/gm)];
+    expect(errors.map((match) => match.slice(1))).toEqual([
+      ["SK2001", "node_modules/codegen/index.js:3:3"],
+      ["SK2009", "node_modules/codegen/index.js:4:7"],
+      ["SK2002", "node_modules/codegen/index.js:5:3"],
       ["SK2001", "src/main.ts:6:1"],
       ["SK2002", "src/main.ts:7:1"],
       ["SK2002", "src/main.ts:8:1"],
       ["SK2003", "src/main.ts:9:12"],
       ["SK2010", "src/main.ts:10:1"],
       ["SK2001", "src/main.ts:12:1"],
-      ["SK2001", "node_modules/codegen/index.js:3:3"],
-      ["SK2009", "node_modules/codegen/index.js:4:7"],
-      ["SK2002", "node_modules/codegen/index.js:5:3"],
-    ] as const) {
-      expect(message).toContain(`error[${code}]`);
-      expect(message).toContain(at);
-    }
+    ]);
     expect(message).toContain("9 errors");
     expect(message).toContain("JSON.parse");
     expect(message).toContain("codegen@1.2.3");

@@ -153,7 +153,11 @@ export class Builtins {
     const t = this.typescript;
     if (name === "constructor") {
       const target = this.unwrap(node);
-      if (this.functionValue(target)) return "Function";
+      const fn = this.functionValue(target);
+      if (fn) {
+        const own = t.isIdentifier(target) && this.constructorWrite(target, fn);
+        return own ? this.path(own, depth + 1) : "Function";
+      }
       if (
         t.isCallExpression(target) &&
         target.arguments[0] &&
@@ -168,14 +172,49 @@ export class Builtins {
     return memberPath(holder, name);
   }
 
-  private functionValue(node: ts.Expression): boolean {
+  private functionValue(node: ts.Expression): ts.FunctionLikeDeclaration | undefined {
     const t = this.typescript;
     const value = this.value(node);
     if (t.isIdentifier(value)) {
       const declaration = this.checker.getSymbolAtLocation(value)?.valueDeclaration;
-      return !!declaration && t.isFunctionDeclaration(declaration);
+      return declaration && t.isFunctionDeclaration(declaration) ? declaration : undefined;
     }
-    return t.isArrowFunction(value) || t.isFunctionExpression(value);
+    return t.isArrowFunction(value) || t.isFunctionExpression(value) ? value : undefined;
+  }
+
+  private constructorWrite(target: ts.Identifier, fn: ts.FunctionLikeDeclaration): ts.Expression | undefined {
+    const t = this.typescript;
+    for (let scope = target.parent; scope; scope = scope.parent) {
+      if (!t.isSourceFile(scope) && !t.isBlock(scope)) continue;
+      for (let i = scope.statements.length - 1; i >= 0; i--) {
+        const statement = scope.statements[i]!;
+        if (statement.end > target.pos || !t.isExpressionStatement(statement)) continue;
+        const expr = this.unwrap(statement.expression);
+        if (t.isCallExpression(expr) && t.isPropertyAccessExpression(expr.expression)) {
+          const [obj, key, value, receiver] = expr.arguments;
+          if (!obj || !key || this.key(key) !== "constructor" || this.functionValue(obj) !== fn) continue;
+          const holder = expr.expression.expression;
+          if (!t.isIdentifier(holder) || !this.isGlobal(holder)) continue;
+          const method = memberPath(holder.text, expr.expression.name.text);
+          if (method === "Reflect.deleteProperty") return undefined;
+          if (method === "Reflect.set" && (!receiver || this.functionValue(receiver) === fn)) return value;
+          if (value && (method === "Object.defineProperty" || method === "Reflect.defineProperty")) {
+            const descriptor = this.value(value);
+            if (!t.isObjectLiteralExpression(descriptor)) continue;
+            for (const p of descriptor.properties)
+              if (t.isPropertyAssignment(p) && this.memberName(p.name) === "value") return p.initializer;
+          }
+          continue;
+        }
+        const remove = t.isDeleteExpression(expr);
+        if (!remove && !(t.isBinaryExpression(expr) && expr.operatorToken.kind === t.SyntaxKind.EqualsToken)) continue;
+        const left = this.unwrap(remove ? expr.expression : expr.left);
+        if (!t.isPropertyAccessExpression(left) && !t.isElementAccessExpression(left)) continue;
+        const key = t.isPropertyAccessExpression(left) ? left.name.text : this.key(left.argumentExpression);
+        if (key === "constructor" && this.functionValue(left.expression) === fn) return remove ? undefined : expr.right;
+      }
+    }
+    return undefined;
   }
 
   initializer(id: ts.Identifier): ts.Expression | undefined {

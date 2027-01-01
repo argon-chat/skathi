@@ -6,6 +6,9 @@ Reflect.set(Uint8Array.prototype, "then", () => 5);
 Array.prototype.last = function () { return this[this.length - 1]; };
 Number.prototype.then = () => 6;
 delete Array.prototype.then;
+Reflect.deleteProperty(Array.prototype, "then");
+Reflect.deleteProperty(Object.prototype, "absent");
+Reflect.deleteProperty(Promise.prototype, "then");
 
 function local(Promise, Array) {
   Promise.resolve = () => 7;

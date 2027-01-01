@@ -97,3 +97,33 @@ globalThis.load2 = () => require("https://cdn.invalid/require.js");`,
     },
   );
 }, 60_000);
+
+test("Vite attributes retained URLs to their importers even when a plugin rewrites them", async () => {
+  await fixture('import "./bundled"; import "./external";', async (root) => {
+    writeFileSync(join(root, "src/bundled.ts"), 'import "https://cdn.invalid/shared.js"; console.log("bundled");');
+    writeFileSync(
+      join(root, "src/external.ts"),
+      `import "https://cdn.invalid/shared.js";
+import "https://cdn.invalid/old.js";
+import "https://cdn.invalid/unused.js";
+console.log("external");`,
+    );
+    writeFileSync(
+      join(root, "vite.config.mjs"),
+      `export default { plugins: [{
+  name: "rewrite-url", enforce: "pre",
+  resolveId(id, importer) {
+    if (id === "https://cdn.invalid/shared.js" && importer.endsWith("/bundled.ts")) return "\\0local";
+    if (id === "https://cdn.invalid/old.js") return { id: "https://cdn.invalid/new.js", external: true };
+    if (id === "https://cdn.invalid/unused.js") return { id, external: true, moduleSideEffects: false };
+  },
+  load(id) { if (id === "\\0local") return "console.log('local');"; }
+}] };`,
+    );
+    const report = await check(root);
+    expect(report.diagnostics.filter((d) => d.code === "SK2012").map((d) => [d.file, d.range.start])).toEqual([
+      ["src/external.ts", { line: 0, character: 7 }],
+      ["src/external.ts", { line: 1, character: 7 }],
+    ]);
+  });
+}, 60_000);
