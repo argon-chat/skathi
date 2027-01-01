@@ -141,6 +141,41 @@ fn native_host_deferred_registration_preserves_intrinsics_and_lazy_accessors() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn dynamic_global_names_reach_host_classes_absent_from_the_image() {
+    fixture(
+        r#"(name:string, method:string) {
+            const ctor = Reflect.get(globalThis, name);
+            const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+            return [typeof ctor, ctor === globalThis[name], desc?.value === ctor,
+                desc?.writable, desc?.enumerable, desc?.configurable,
+                typeof Object.getOwnPropertyDescriptor(ctor.prototype, method)?.value,
+                Reflect.set(globalThis, name, 42), globalThis[name],
+                Reflect.deleteProperty(globalThis, name), name in globalThis].join("|");
+        }"#,
+        |m, f| {
+            m.import_host_globals().unwrap();
+            m.collect(true);
+            for (name, method) in [
+                ("IDBDatabase", "transaction"),
+                ("OfflineAudioContext", "startRendering"),
+                ("GPUBuffer", "mapAsync"),
+                ("Response", "text"),
+            ] {
+                let args = [m.string(name).unwrap(), m.string(method).unwrap()];
+                // SAFETY: the fixture uses local, rooted keys in its own realm.
+                let result = unsafe { m.call(f, &args) }.unwrap();
+                assert_eq!(
+                    m.text(&result).unwrap(),
+                    "function|true|true|true|false|true|function|true|42|true|false",
+                    "{name}.{method}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn typed_views_keep_host_properties_and_native_indexing() {
     use redjs::webapi::util::{define, enc_i32, make_u8};
     fixture(
