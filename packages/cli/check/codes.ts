@@ -1,6 +1,6 @@
 import type { Severity } from "./schema";
 
-export const AOT_ERRORS: readonly string[] = ["SK2001", "SK2002", "SK2009", "SK2011"];
+export const AOT_ERRORS: readonly string[] = ["SK2001", "SK2002", "SK2003", "SK2009", "SK2010", "SK2011", "SK2012"];
 
 export interface CodeInfo {
   code: string;
@@ -143,9 +143,9 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2001",
     severity: "warning",
-    title: "eval is unavailable in Mini AOT",
+    title: "eval cannot run source in Mini AOT",
     explanation:
-      "Mini cannot evaluate JavaScript source at run time. This applies to direct and indirect eval, including `(0, eval)(…)` and `globalThis.eval`.",
+      "Mini rejects JavaScript source passed to direct or indirect eval, including `(0, eval)(…)` and `globalThis.eval(…)`. Inspecting eval and passing non-string values do not execute code.",
     example: 'const n = Math.random();\nconst value = eval("1 + " + n);',
     fix: "Replace eval with ordinary code (a lookup table, JSON.parse, a small parser).",
   },
@@ -170,9 +170,9 @@ const CODES: CodeInfo[] = [
   {
     code: "SK2004",
     severity: "warning",
-    title: "import() with a computed specifier",
+    title: "a computed module specifier",
     explanation:
-      "The AOT build can only compile modules it can find at build time. With a computed specifier it compiles every file the expression might name and warns; at run time a path it did not compile fails to load.",
+      "Mini can load only modules included in the image. A computed import() or require() can name a module the bundler could not find. A missing module fails to load at run time.",
     example: 'const name = "home";\nconst page = await import("./pages/" + name + ".ts");',
     fix: 'Use string literals, for example a map of `() => import("./pages/home.ts")` loaders, or import.meta.glob.',
   },
@@ -241,7 +241,16 @@ const CODES: CodeInfo[] = [
     explanation:
       "Each bundled worker or audio worklet runs from its own native image. Mini cannot load a script from source at run time.",
     example: 'const context = new AudioContext();\nawait context.audioWorklet.addModule("/crush.worklet.js");',
-    fix: 'Name the script where the build can see it: `new URL("./crush.worklet.ts", import.meta.url)`, or a `?worklet` (`?worker`) import. A processor written in Rust and created with `loadNativeAudioWorklet` runs in the audio callback.',
+    fix: 'Use `new URL("./file.ts", import.meta.url)` in the call, a `?worker` constructor, or a `?worker&url` or `?worklet` URL. Replace importScripts() with a static import in a module worker.',
+  },
+  {
+    code: "SK2012",
+    severity: "warning",
+    title: "Mini AOT cannot load an external module at run time",
+    explanation:
+      "Mini runs only modules compiled into its image. A module left at an external URL after bundling has no compiled entry.",
+    example: 'const plugin = await import("https://example.com/plugin.js");',
+    fix: 'Bundle the module with the app and use a local import such as `import("./plugin.js")`.',
   },
   {
     code: "SK3001",

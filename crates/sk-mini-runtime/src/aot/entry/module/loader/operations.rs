@@ -294,8 +294,9 @@ register! {
         objects::has(c, mock, key).map(u64::from)
     }
     leaf ARE_LOADER_FUNCTIONS_STORED => loader_stored(c) {
-        for (&(id, kind), function) in &c.globals.loader.functions {
-            if kind == js::MODULE_REQUIRE && let Some(module) = c.globals.loader.module_objects.get(&id)
+        for (&callback, function) in &c.globals.loader.functions {
+            if let Callback::Module { id, kind: js::MODULE_REQUIRE } = callback
+                && let Some(module) = c.globals.loader.module_objects.get(&id)
                 && let Some(key) = c.layout.lookup(&c.image, "require")
                 && objects::own(c, module.bits, key)? != Some(function.bits) {
                 return Ok(1);

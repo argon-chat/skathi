@@ -20,7 +20,7 @@ export interface Finding {
   file: string;
   range: Range;
   /** Full operation to locate in the bundle when the diagnostic only highlights its target. */
-  expression?: Range;
+  expression?: { range: Range; kind: "call" | "write" };
   help?: string | undefined;
   related: FindingRelated[];
 }

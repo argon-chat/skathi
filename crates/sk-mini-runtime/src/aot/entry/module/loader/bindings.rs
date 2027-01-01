@@ -1,7 +1,10 @@
 use super::*;
 
 pub(super) fn function(c: &mut Calls<'_>, id: u32, kind: u32) -> ResultOf<u64> {
-    let identity = (id, kind);
+    callback(c, Callback::Module { id, kind })
+}
+
+fn callback(c: &mut Calls<'_>, identity: Callback) -> ResultOf<u64> {
     if let Some(value) = c.globals.loader.functions.get(&identity) {
         return Ok(value.bits);
     }
@@ -9,7 +12,11 @@ pub(super) fn function(c: &mut Calls<'_>, id: u32, kind: u32) -> ResultOf<u64> {
     let bits = value.bits;
     c.globals.loader.functions.insert(identity, value);
     c.globals.loader.callbacks.insert(bits, identity);
-    if kind == js::MODULE_REQUIRE {
+    if let Callback::Module {
+        id,
+        kind: js::MODULE_REQUIRE,
+    } = identity
+    {
         let resolve = function(c, id, js::MODULE_REQUIRE_RESOLVE)?;
         put(c, bits, "resolve", resolve)?;
     }
@@ -22,17 +29,28 @@ pub(in crate::aot::entry) fn dispatch(
     args: &[u64],
     constructing: bool,
 ) -> Option<ResultOf<u64>> {
-    let &(id, kind) = c.globals.loader.callbacks.get(&callee)?;
+    let &callback = c.globals.loader.callbacks.get(&callee)?;
     Some((|| {
         if constructing {
             return Err("A module loader function is not a constructor.".into());
         }
-        let specifier = args.first().copied().unwrap_or(UNDEF);
-        let target = resolve(c, specifier, id)?;
-        if kind == js::MODULE_REQUIRE {
-            require(c, target, id, None)
-        } else {
-            resolved_path(c, target, kind == js::IMPORT_META_RESOLVE)
+        match callback {
+            Callback::Module { id, kind } => {
+                let specifier = args.first().copied().unwrap_or(UNDEF);
+                let target = resolve(c, specifier, id)?;
+                if kind == js::MODULE_REQUIRE {
+                    require(c, target, id, None)
+                } else {
+                    resolved_path(c, target, kind == js::IMPORT_META_RESOLVE)
+                }
+            }
+            Callback::SettlePromise { reject } => {
+                let &[promise, value, ..] = args else {
+                    return Err(INVALID.into());
+                };
+                promises::settle_value(c, promise, value, reject)?;
+                Ok(UNDEF)
+            }
         }
     })())
 }
@@ -188,6 +206,9 @@ pub(super) fn link_constant(c: &mut Calls<'_>, index: u32) -> ResultOf<u64> {
         "isArray" => "Array.isArray",
         "arrayFromFastWithoutMapFn" => "Array.from",
         "defaultPromiseThen" => "Promise.prototype.then",
+        // The loader settles an existing promise before an outer import promise adopts it.
+        "rejectPromise" => return callback(c, Callback::SettlePromise { reject: true }),
+        "resolvePromise" => return callback(c, Callback::SettlePromise { reject: false }),
         "newResolvedPromise" => "Promise.resolve",
         "newRejectedPromise" => "Promise.reject",
         "hasOwnPropertyFunction" => "Object.prototype.hasOwnProperty",

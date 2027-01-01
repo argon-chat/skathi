@@ -1,0 +1,21 @@
+function f() {}
+f.constructor("return 1");
+f.constructor = () => 42;
+f.constructor();
+Object.getPrototypeOf(f).constructor("return 2");
+const alias = f;
+Reflect.get(alias, "constructor")();
+delete alias.constructor;
+f.constructor("return 3");
+const g = () => 0;
+const ref = g;
+ref["constructor"] = () => 1;
+g.constructor();
+ref.constructor = Function;
+g.constructor("return 4");
+Reflect.set(f, "constructor", () => 22);
+f.constructor();
+Reflect.deleteProperty(alias, "constructor");
+f.constructor("return 5");
+Object.defineProperty(g, "constructor", { value: () => 33 });
+g.constructor();

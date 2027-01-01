@@ -193,6 +193,8 @@ Every code has a page in the [`sk check` reference](/sk-check/). `sk explain <co
 
 AOT compilation assumes built-ins keep their original definitions. `sk check` enforces this compiler restriction with the SK1 codes. It flags changes to built-in methods and prototypes and replacements of globals such as `Map` or `JSON`. Wrap the operation in your own function.
 
+Some optimizations also rely on a property being absent. For example, adding `Array.prototype.then` would change how promises resolve arrays, so the checker rejects it. A new helper such as `Array.prototype.last` is allowed.
+
 ```ts
 // SK1001
 const push = Array.prototype.push;
@@ -242,14 +244,19 @@ Allowing a finding changes the report. It cannot make an unsupported operation w
 
 ### Code made at run time
 
-Mini runs only code compiled during the build. An AOT build treats SK2001, SK2002, SK2009 and SK2011 as errors.
+Mini runs only code compiled during the build. An AOT build treats SK2001–SK2003 and SK2009–SK2012 as errors. The report points to the original source file, line and column, including calls inside bundled packages.
 
-- **SK2001 and SK2002** flag `eval` and `new Function`, including indirect calls. Use precompiled templates and validators, or choose a library mode that avoids generating JavaScript.
+- **SK2001 and SK2002** flag calls that evaluate source, including calls through constant aliases, `Reflect.apply` and the constructors of async and generator functions. Use precompiled templates and validators, or choose a library mode that avoids generating JavaScript. Reading `eval.name` or passing a number to `eval` does not run source.
 - **SK2003** flags a string passed to `setTimeout` or `setInterval`. Skathi timers require functions in every build.
-- **SK2004** flags `import()` with a computed specifier. Use string literals so the bundler can resolve every module.
+- **SK2004** warns about a computed `import()` or `require()`. The name may resolve to a module already in the image. Use literal imports or `import.meta.glob` to make the set of modules explicit.
 - **SK2009** flags WebAssembly. Build with `--no-aot` if your app depends on it.
 - **SK2010** flags `location.reload()`. Restart the app to run the image again.
-- **SK2011** flags a worker or worklet URL that the build cannot resolve. Use a static `new URL("./file.ts", import.meta.url)` in the call, or a `?worker` or `?worklet` import. An AOT build stops on this error even when `check.allow` lists it.
+- **SK2011** flags an unbundled worker or worklet and calls to `importScripts` that load source. Use a static `new URL("./file.ts", import.meta.url)` directly in the call. A `?worker` import gives you a constructor, `?worker&url` gives you a worker URL and `?worklet` gives you a worklet URL. Use static imports inside a module worker. An AOT build stops on SK2011 even when `check.allow` lists it.
+- **SK2012** flags an external module URL left in the bundle. Include the module in the application and import it locally.
+
+Iterators, generators, `yield*`, `for await`, `async` functions and `try`/`catch`/`finally` work in compiled code. An optimization warning about a loop does not prevent these constructs from running.
+
+The checker cannot predict a function or module selected by input at run time. If `globalThis[name]` selects `Function`, attempting to compile a function throws a `TypeError`. Passing source text to `eval` throws an `EvalError`. A dynamic import of a missing module rejects its promise. None of these operations starts an interpreter.
 
 ### Tight loops
 

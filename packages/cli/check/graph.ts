@@ -3,12 +3,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { decodeMappings, encodeMappings, type Mapper, type Position, type RawSourceMap } from "../sourcemap";
 
+export const EXTERNAL_MODULE_URL = /^(?:(?:https?:)?\/\/|blob:)/i;
+
 export interface BundlePart {
   code: string;
   sources: (string | null)[];
   mappings: string;
   /** Files this bundle can run but whose positions we cannot trust. */
   unmapped?: string[];
+  /** Static URL imports Vite resolved as external, before tree shaking. */
+  externalImports?: { file: string; specifier: string; resolved: string }[];
 }
 
 export function bundlePart(
@@ -106,6 +110,7 @@ export async function buildGraph(options: {
   /** The `skathi:*` modules the target host serves; unknown without a host. */
   stdModules?: readonly string[] | undefined;
   shaderCompiler?: string | undefined;
+  sourceArgs?: readonly string[] | undefined;
 }): Promise<ModuleGraph> {
   const work = mkdtempSync(join(tmpdir(), "sk-check-"));
   try {
@@ -119,6 +124,7 @@ export async function buildGraph(options: {
         `--app-root=${options.appRoot}`,
         ...(options.configPath ? [`--config=${options.configPath}`] : []),
         ...(options.stdModules ? [`--std-modules=${options.stdModules.join(",")}`] : []),
+        ...(options.sourceArgs ?? []),
         `--graph=${out}`,
       ],
       {

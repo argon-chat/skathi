@@ -792,19 +792,32 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
   rmSync(shadersJson, { force: true });
   rmSync(join(work, SHADERS_DIR), { recursive: true, force: true });
   for (const file of SYMBOL_FILES) rmSync(join(symbolsDir, file), { recursive: true, force: true });
-  const tb = performance.now();
-  const defineArgs = (options.defines ?? []).map((d) => `--define=${d}`);
   const signingFiles = signingKeyPaths(config, signingOptions);
+  const sourceArgs = [
+    ...signingFiles.map((path) => `--exclude-signing-file=${path}`),
+    ...(options.mode === "debug" ? ["--no-minify"] : []),
+    ...(miniDevtools(config, host, options.mode) ? ["--define=__VUE_PROD_DEVTOOLS__=true"] : []),
+    ...(options.defines ?? []).map((d) => `--define=${d}`),
+  ];
+  if (aot) {
+    await aotCheck(
+      options.target,
+      options.configPath,
+      progress,
+      options.color ?? false,
+      host?.info.stdModules,
+      options.shaderCompiler,
+      sourceArgs,
+    );
+  }
+  const tb = performance.now();
   const cpu = host && workloadCpu(host, platform);
   const formatKernels = kernelFormat(host?.info);
   const kernelTarget = hostNative && host && kernel32Target(platform, host.info, cpu?.arch);
   const pathArgs = [
     `--app-root=${config.appRoot}`,
-    ...signingFiles.map((path) => `--exclude-signing-file=${path}`),
     ...(config.configPath ? [`--config=${config.configPath}`] : []),
     ...(options.aotInputs ? [`--aot-inputs=${join(work, "aot-inputs")}`] : []),
-    ...(options.mode === "debug" ? ["--no-minify"] : []),
-    ...(miniDevtools(config, host, options.mode) ? ["--define=__VUE_PROD_DEVTOOLS__=true"] : []),
     `--source-map=${sourceMap}`,
     ...(host?.info.stdModules ? [`--std-modules=${host.info.stdModules.join(",")}`] : []),
     ...(cpu ? [`--host-cpu=${JSON.stringify(cpu)}`] : []),
@@ -815,7 +828,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ...(options.shaderBlobs !== undefined ? [`--shader-backends=${options.shaderBlobs}`] : []),
   ];
   progress.step("bundle");
-  const child = Bun.spawn([process.execPath, PROD_TS, config.entry, jsOut, ...pathArgs, ...defineArgs], {
+  const child = Bun.spawn([process.execPath, PROD_TS, config.entry, jsOut, ...pathArgs, ...sourceArgs], {
     windowsHide: true,
     stdin: "ignore",
     cwd: PKG_DIR,
@@ -846,10 +859,7 @@ async function build(options: BuildOptions, progress: Progress): Promise<BuildRe
     ? JSON.parse(readFileSync(stylesJson, "utf8"))
     : undefined;
   const msBundle = performance.now() - tb;
-  if (aot) {
-    const color = options.color ?? false;
-    await aotCheck(options.target, options.configPath, progress, color, host?.info.stdModules, options.shaderCompiler);
-  } else {
+  if (!aot) {
     const allow = parseCheckConfig(config.raw.check).allow;
     const framework = frameworkBuildLines({ appRoot: config.appRoot, entry: config.entry, styles, allow });
     for (const line of [...cssWarnings(config, styles), ...framework]) progress.warn(line);

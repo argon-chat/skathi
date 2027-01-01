@@ -38,6 +38,8 @@ export class CheckSetupError extends Error {}
 export interface CheckOptions {
   target: string;
   aot?: boolean;
+  /** Source exclusions, minification and defines shared with the production bundle. */
+  sourceArgs?: readonly string[];
   configPath?: string | undefined;
   /** Check node_modules too (default); false: the app's own code only. */
   deps?: boolean;
@@ -132,6 +134,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       configPath: config.configPath,
       stdModules: options.stdModules,
       shaderCompiler: options.shaderCompiler,
+      sourceArgs: options.sourceArgs,
     });
   } catch (e) {
     if (!(e instanceof GraphFailure)) throw e;
@@ -174,7 +177,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
         related: [],
       });
     }
-    return analyze({ ...base, modules: [], findings });
+    if (!graph.bundle) return analyze({ ...base, modules: [], findings });
   }
   if (
     installedV4(config.appRoot) &&
@@ -403,12 +406,11 @@ export function analyze(input: AnalyzeInput): CheckReport {
       }
       if (deps || !unit.owner) {
         const found: Finding[] = [];
-        rules.run(unit, file, found);
+        rules.run(unit, file, found, liveness);
         permissions.run(unit, file, found);
         numeric?.run(unit, file, found);
         for (const f of found) {
-          if (!liveness || liveness.live(f.file, f.expression ?? f.range, f.expression ? "write" : "location"))
-            findings.push(f);
+          if (!liveness || liveness.live(f.file, f.expression?.range ?? f.range, f.expression?.kind)) findings.push(f);
         }
       }
     }

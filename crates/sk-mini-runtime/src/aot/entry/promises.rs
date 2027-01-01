@@ -726,16 +726,24 @@ fn operation_result(c: &mut Calls<'_>, result: Result<u64, String>) -> Operation
         }
     }
 }
+
+pub(super) fn settle_value(
+    c: &mut Calls<'_>,
+    promise: u64,
+    bits: u64,
+    reject: bool,
+) -> Result<(), String> {
+    let target = handle(c, promise)?;
+    let value = input(c, bits)?;
+    c.vm.promise_settle(target, reject, value);
+    Ok(())
+}
+
 #[skathi_macros::aot_fn]
 unsafe fn settle<const REJECT: bool>(instance: InstancePtr, promise: u64, bits: u64) -> u64 {
     // SAFETY: the image holds the target and resolution through this operation.
     let c = unsafe { calls(instance) };
-    let result = handle(c, promise).and_then(|v| {
-        let result = input(c, bits)?;
-        c.vm.promise_settle(v, REJECT, result);
-        Ok(())
-    });
-    if let Err(e) = result {
+    if let Err(e) = settle_value(c, promise, bits, REJECT) {
         c.fail(e);
     }
     0

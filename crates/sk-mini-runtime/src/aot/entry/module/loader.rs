@@ -5,7 +5,7 @@ use super::{
 use crate::aot::abi::{export_kind, js, module_kind, op, require_result, slot_repr};
 use crate::aot::cell::Integrity;
 use crate::aot::entry::{
-    arrays, descriptors, enumeration, errors, numbers, objects, strings, Calls, Closure,
+    arrays, descriptors, enumeration, errors, numbers, objects, promises, strings, Calls, Closure,
     ClosureInfo,
 };
 use redjs::webapi::util::{enc_bool, NULL, TRUE};
@@ -114,6 +114,12 @@ impl Calls<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Callback {
+    Module { id: u32, kind: u32 },
+    SettlePromise { reject: bool },
+}
+
 #[derive(Default)]
 pub(super) struct Loader {
     status: Box<[u8]>,
@@ -128,8 +134,8 @@ pub(super) struct Loader {
     fields: HashMap<(u64, u32), namespace::Binding>,
     module_objects: HashMap<u32, Value>,
     metadata: HashMap<(u32, u64), Value>,
-    functions: HashMap<(u32, u32), Value>,
-    callbacks: HashMap<u64, (u32, u32)>,
+    functions: HashMap<Callback, Value>,
+    callbacks: HashMap<u64, Callback>,
     original: HashMap<u32, Vec<Value>>,
     mocks: HashMap<u32, Value>,
     host_modules: HashMap<u32, Value>,
