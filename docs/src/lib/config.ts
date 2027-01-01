@@ -281,7 +281,8 @@ function exampleDocument(path: string, value: unknown, nodes: ReadonlyMap<string
         const sibling = joinPath([...outer, key]);
         return [key, branch?.properties?.[key]?.const ?? exampleValue(sibling, nodes.get(sibling) ?? {})] as const;
       });
-    current = Object.fromEntries([...siblings, [part, current]]);
+    const beside = i === parts.length - 1 ? Object.entries(notes[path]?.beside ?? {}) : [];
+    current = Object.fromEntries([...siblings, ...beside, [part, current]]);
   }
   return current;
 }

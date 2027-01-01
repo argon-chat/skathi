@@ -74,7 +74,8 @@ report from one package is a reason to look for another package. [Web platform](
 | `fs`, `path`, `child_process`, `net`       | A native module in Rust, or [`skathi:ffi`](/std/dlopen/) for a C library. There are no Node modules                   |
 | A Node-API addon                           | A native module, or `skathi:ffi` when the addon wraps a C library                                                     |
 | `Notification`                             | None: `new Notification()` shows nothing, and no API for it is planned. A native module of yours can show one         |
-| `autoUpdater`, electron-builder            | Yours. [`sk publish`](/quick-start/) makes the exe, or a `.app` on macOS; the installer and updates are the app's     |
+| electron-builder                           | [`sk package`](/guides/packaging/): MSIX, DMG, AppImage, and NSIS with mostly the same options                        |
+| `autoUpdater`                              | Yours: [the app opens its next setup](/guides/packaging/#new-versions), or an MSIX updates from a URL                 |
 
 ### From Tauri
 
@@ -94,7 +95,7 @@ report from one package is a reason to look for another package. [Web platform](
 | The dialog and fs plugins                   | [File System Access](/web-platform/file-system-access/) pickers and handles, or a native module                        |
 | The store plugin                            | `localStorage` and IndexedDB, with [`appStorage`](/app-api/app-storage/)                                               |
 | The single-instance and deep-link plugins   | [`appLaunch`](/app-api/app-launch/)                                                                                    |
-| The updater plugin and the bundler          | Yours, as above                                                                                                        |
+| The bundler and the updater plugin          | As above: `sk package`, and updates of your own                                                                        |
 | `tauri::Builder` in `main`                  | Optional. Without Rust of your own there is no `main` to write: `sk` uses a prebuilt host                              |
 
 A Tauri app keeps its Rust. The functions behind its commands move into modules almost as they are,
@@ -201,7 +202,8 @@ implementation on each side. A `native:` import needs a stand-in in the web buil
 4. **Replace the stubs,** one feature at a time: Skathi's own API where there is one, a native
    module where there is not.
 5. **Move the other windows** into `<SkWindow>`.
-6. **Package it.** `bunx sk publish`, then the installer and updates the app already had.
+6. **Package it.** `bunx sk package` writes the [installers](/guides/packaging/). They do not remove the
+   old version: it stays installed beside the new one until the user or your app uninstalls it.
 
 [AOT](/guides/aot/) is not a step of a port: it is experimental, and a ported app runs without it.
 

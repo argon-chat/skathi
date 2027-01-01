@@ -7,7 +7,7 @@ group: Testing and shipping
 order: 8
 ---
 
-`sk build` and `sk publish` end at a folder with the program in it, or at a `.app` bundle on macOS. People install apps from a package: an MSIX on Windows, a disk image on macOS, an AppImage on Linux. `sk package` writes them from the `"package"` section of sk.config.json.
+`sk build` and `sk publish` end at a folder with the program in it, or at a `.app` bundle on macOS. People install apps from a package: an MSIX or a `setup.exe` on Windows, a disk image on macOS, an AppImage on Linux. `sk package` writes them from the `"package"` section of sk.config.json.
 
 What a machine needs to run the installed app, from the Windows version to the CPU, is in [System requirements](/guides/system-requirements/).
 
@@ -29,7 +29,7 @@ It runs `sk publish`, then writes every format listed for the system it runs on 
 | `--config <path>`                 | An sk.config.json outside the app.                                                                                                                                      |
 | `--json`                          | Print the written files as JSON.                                                                                                                                        |
 
-Before it builds anything, `sk package` reads the whole `"package"` section and stops with every mistake it finds, each with the key it is about. `sk check` reports the same mistakes as SK8001 (errors) and SK8002 (warnings), and each format's own codes, for the systems in `"platforms"`. A format that can be written only on its own system, such as a DMG, is refused on another one before anything is built, with `--platform` naming where to run it; an MSIX can be written on any system.
+Before it builds anything, `sk package` reads the whole `"package"` section and stops with every mistake it finds, each with the key it is about. `sk check` reports the same mistakes as SK8001 (errors) and SK8002 (warnings), and each format's own codes, for the systems in `"platforms"`. A format that can be written only on its own system, such as a DMG or an NSIS setup, is refused on another one before anything is built, with `--platform` naming where to run it; an MSIX can be written on any system.
 
 ## Application payloads and asset packs
 
@@ -79,7 +79,7 @@ Most keys have defaults from the rest of the config, so a short section is enoug
 - **Icon.** A square PNG of 512px or more, or an `.ico` with PNG images. Each format scales it to the sizes it needs. It defaults to `macos.icon` or `windows.icon`.
 - **File types.** Each entry of `fileAssociations` names the extensions (without the dot), what users see as the type's name, and optionally its MIME type, its own icon and a `role` (`"editor"`, `"viewer"` or `"none"`, which macOS lists in Open With without making the app the default). When the installed app is opened with a file, the file's path arrives in `appLaunch.paths` (or a `launch` event while it runs). On macOS the types go into the bundle's `CFBundleDocumentTypes`, which `sk build` writes as well; a type's own icon is used on Windows and Linux only.
 - **URL schemes.** `protocols` defaults to the top-level `"protocols"`. Keep a scheme in both: the top-level list is what a build run without installing registers at start, and the package's list is what the installed package declares.
-- **Formats.** `formats` under `windows`, `macos` and `linux` lists what `sk package` writes on that system. Left out, it is every format the system has.
+- **Formats.** `formats` under `windows`, `macos` and `linux` lists what `sk package` writes on that system. Left out, it is `msix`, `dmg` and `appimage`; an `nsis` setup is written only when the list names it.
 
 The [config reference](/sk-config/#installable-packages) lists every key with its type and default.
 
@@ -112,7 +112,7 @@ The value is written as Windows prints it: attributes joined by a comma and one 
 
 ### Signing
 
-`sk build` and `sk publish` sign Windows executables and DLLs after writing their resources. `sk package` packs the signed binaries, then signs the finished MSIX. Use `sk sign` to sign existing files in place. All three providers use SHA-256 and an RFC 3161 timestamp. To change the default DigiCert timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence. Pass `--no-sign` to skip configured signing for one build or package.
+`sk build` and `sk publish` sign Windows executables and DLLs after writing their resources. `sk package` packs the signed binaries, then signs the finished MSIX or setup. Use `sk sign` to sign existing files in place. All three providers use SHA-256 and an RFC 3161 timestamp. To change the default DigiCert timestamp service, set `--timestamp-url`, `windows.sign.timestampUrl` or `SIGN_TR`, in descending order of precedence. Pass `--no-sign` to skip configured signing for one build or package.
 
 A file that already carries a signature, such as a vendor's library among the app's `$APP` libraries, keeps it: yours is added beside it as a second signature. So `sk sign` run twice on one file leaves two of yours.
 
@@ -223,9 +223,79 @@ With `appInstaller`, `sk package` also writes `<identityName>.appinstaller`. Upl
 - **One instance.** `singleInstance` works as it does without the package: a second launch, a link or a file opened from Explorer goes to the running app. A copy installed from the package and one installed without it share the instance (same `id` and `name`, same user) but are different program files, so while one runs, starting the other ends without a window. Install one or the other.
 - **Links and file types.** The package declares the URL schemes and file types; the app does not register them itself at start, as it does without a package.
 - **Privacy settings.** Windows keeps a switch for each packaged app: in Settings › Privacy & security › Microphone (and Camera, Location, Screen capture) the app is listed by name under "Let apps access your microphone", and "Let desktop apps access your microphone" no longer applies to it. Until the user has answered Windows' own question, that switch is off and `appPermissions` and `navigator.permissions` read `prompt`. `appPermissions.request()` and `getUserMedia()` then show the question, and the app's own Allow or Block dialog stays out of it. Once the switch is set, they read `granted` or `denied` and follow it as it moves; `appPermissions.request()` on a `denied` permission opens the Settings page. Notifications follow the app's own switch in Settings › System › Notifications. List `"microphone"`, `"webcam"` or `"location"` in `capabilities` so the app is in those lists from installation and can ask before it captures; without it, Windows asks when the device first opens and lists the app after that. `sk check` warns when `macos.microphoneUsageDescription` or `macos.cameraUsageDescription` is set and the capability is missing.
-- **Same build, both ways.** The program in the package is the one `sk publish` writes, so one build can ship as an MSIX and as a plain folder or classic installer.
+- **Same build, both ways.** The program in the package is the one `sk publish` writes, so one build can ship as an MSIX, as a [setup](#windows-nsis) and as a plain folder.
 
 The program and its files are read-only once installed; write to `%LOCALAPPDATA%`, never beside the program.
+
+## Windows: NSIS
+
+A `setup.exe` is the installer people know from download pages: they run it and the app is there. Windows runs it unsigned too, with a warning. `sk package` writes one when `formats` lists `"nsis"`, or with `--format nsis`, and never unasked:
+
+```json
+"windows": {
+  "formats": ["nsis"],
+  "nsis": { "oneClick": false, "license": "LICENSE.txt" }
+}
+```
+
+Every key is optional. The names are electron-builder's, so most of its `nsis` section can be copied over.
+
+### One click or a wizard
+
+By default the setup asks nothing. It installs the app for the current user, without an administrator, shows a small window with a progress bar, and starts the app when it is done.
+
+With `"oneClick": false` it is a wizard: the `license` to accept, whether to install for the current user or for everyone, the folder when `allowToChangeInstallationDirectory` is set, and a last page that offers to start the app. In both forms `"perMachine": true` installs for every user of the computer, which needs an administrator.
+
+The setup is in the language of Windows when that is English, Chinese, French, German, Italian, Japanese, Korean, Polish, Brazilian Portuguese, Russian, Spanish or Turkish, and in English otherwise.
+
+### What it installs
+
+- **The app** goes to `%LOCALAPPDATA%\Programs\<displayName>`, or to `Program Files` for every user. When another app already has that folder, it goes to one named after `package.id`. When the wizard's user picks a folder with other things in it, the app gets a folder of its own inside. For an app that is installed for every user, `/D=` does the same outside `Program Files`, and the folders that the setup makes get the permissions of `Program Files`, so that only administrators can change the app. Folders that were there before keep theirs: do not install it inside one that other users may rename.
+- **Shortcuts** go to the Start menu and the desktop, unless `createStartMenuShortcut` or `createDesktopShortcut` is false. Keep the one in the Start menu if the app shows notifications: Windows takes their name and icon from it. Another app's shortcut with the same name stays, and this app's is then called `<displayName> (2)`.
+- **File types and URL schemes** of the `"package"` section are registered. One that another app has already stays with it; for a file type, this app is then offered under Open with.
+- **Settings › Apps** lists the app with its uninstaller, which removes all of this and leaves the app's data in `%LOCALAPPDATA%\<name>`, unless `deleteAppDataOnUninstall` is true. An app installed for every user always leaves its data.
+
+### New versions
+
+The setup of a new version replaces the installed one in its folder, and asks to close the app when it is open. It unpacks the new files beside the old ones and deletes those only when every new one is in its place, so a setup that fails leaves the installed version as it was. Files that came into the folder later stay there.
+
+It recognises the installed version by `package.id`. Keep that, and `perMachine`, the same in every release: a setup for the current user does not replace a copy installed for everyone, nor the other way round, and the app would be there twice.
+
+Skathi has no updater, but an app can download its next setup, open it and quit:
+
+```ts
+import { app, appShell } from "skathi:app";
+
+export async function installUpdate(setup: string): Promise<void> {
+  await appShell.openPath(setup, { allowExecutable: true });
+  app.quit();
+}
+```
+
+A one-click setup waits for the app to quit, installs the new version and starts it. Do not start the setup with [`skathi:process`](/std/process/), whose programs end with the app, and compare the file with a checksum from your server before you open it.
+
+### From a script
+
+| Switch                        | What it does                                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `/S`                          | No windows and no questions; an open app is closed. `uninstall.exe` takes it too.                                                |
+| `/D=<folder>`                 | Install there: an absolute path, but not the root of a drive. It comes last and takes no quotes, even around a path with spaces. |
+| `/run`                        | With `/S`: start the app afterwards.                                                                                             |
+| `/allusers` or `/currentuser` | For a wizard: whom to install for, without the page that asks.                                                                   |
+
+| Exit code | Meaning                                                        |
+| --------- | -------------------------------------------------------------- |
+| 0         | Installed.                                                     |
+| 1         | The user cancelled.                                            |
+| 2         | Not installed; the version that was there before is unchanged. |
+| 740       | Installing for every user with `/S` needs an elevated prompt.  |
+| 1618      | A setup of this app is already running.                        |
+
+### How it is built
+
+`sk package` [signs](#signing) the setup and the uninstaller inside it the way it signs an MSIX, but with any code-signing certificate: no name in the config has to match it. The file is named `<displayName>-<version>-<arch>-setup.exe` unless `fileName` says otherwise, and an x64 one also installs on Windows 11 on Arm.
+
+The setup is compiled with [NSIS](https://nsis.sourceforge.io/) 3.13, which runs on Windows only. `sk package` downloads it once from Skathi's releases, checks it against the SHA-256 it pins, and caches it beside the hosts. For a build without network access, install NSIS 3.13 and point `makensis` at its `makensis.exe`. Compressing takes most of the time, about a minute for a 130 MB app, whose setup is then under 40 MB.
 
 ## macOS: DMG
 

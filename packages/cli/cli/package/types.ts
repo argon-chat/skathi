@@ -36,6 +36,28 @@ export interface AppInstallerOptions {
   updateBlocksActivation: boolean;
 }
 
+/** A Windows setup built with NSIS (#54). */
+export interface NsisOptions {
+  /** Installs for the current user as soon as it starts, without pages; false: a wizard. */
+  oneClick: boolean;
+  /** For every user of the computer, which asks for an administrator; the wizard lets the user choose when false. */
+  perMachine: boolean;
+  /** The wizard asks for the folder. */
+  allowToChangeInstallationDirectory: boolean;
+  createDesktopShortcut: boolean;
+  createStartMenuShortcut: boolean;
+  /** One click: start the app when done; the wizard: offer it on the last page. */
+  runAfterFinish: boolean;
+  /** The uninstaller also removes the app's data folder, but not when the app was installed for every user. */
+  deleteAppDataOnUninstall: boolean;
+  /** Absolute path of a `.txt` or `.rtf` the wizard asks to accept; null: no such page. */
+  license: string | null;
+  /** Default: `<displayName>-<version>-<arch>-setup.exe`. */
+  fileName: string | null;
+  /** A local makensis.exe instead of the pinned download, for offline builds; null: download. */
+  makensis: string | null;
+}
+
 /** macOS DMG (#55). Every field optional so `{}` stays valid; `parseOptions` fills them all. */
 export interface DmgOptions {
   /** The name of the mounted volume; default: the display name. */
@@ -105,6 +127,7 @@ export interface AppImageOptions {
 /** Options per format, keyed by the name used in `formats` and as the key of the options object. */
 export interface FormatOptions {
   msix: MsixOptions;
+  nsis: NsisOptions;
   dmg: DmgOptions;
   appimage: AppImageOptions;
 }
@@ -113,7 +136,7 @@ export type FormatName = keyof FormatOptions;
 
 /** The formats a platform section may list; adding a format adds it here. */
 export const PLATFORM_FORMATS: { readonly [P in Platform]: readonly FormatName[] } = {
-  windows: ["msix"],
+  windows: ["msix", "nsis"],
   macos: ["dmg"],
   linux: ["appimage"],
 };
@@ -156,6 +179,7 @@ export interface PackageIdentity {
 export interface WindowsPackage {
   formats: FormatName[];
   msix: MsixOptions;
+  nsis: NsisOptions;
 }
 
 export interface MacPackage {
@@ -258,6 +282,8 @@ export interface Artifact {
 export interface PackageFormat<N extends FormatName = FormatName> {
   name: N;
   platform: Platform;
+  /** Written only when `formats` or `--format` names it. */
+  optIn?: boolean;
   /** The systems `sk package` can write it on; left out: `platform` only. Checked before anything is built. */
   hosts?: readonly Platform[];
   /** The keys the options object accepts; any other key is an error with this list in its message. */

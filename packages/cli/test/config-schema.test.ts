@@ -22,6 +22,7 @@ import {
 import { CONFIG_SCHEMA, create } from "../cli/create";
 import { FILE_ASSOCIATION_KEYS, PACKAGE_KEYS, platformKeys, PROTOCOL_KEYS } from "../cli/package/config";
 import { APP_INSTALLER_KEYS, MSIX_KEYS } from "../cli/package/msix";
+import { NSIS_KEYS } from "../cli/package/nsis";
 import { PLATFORMS } from "../cli/platform";
 
 interface Schema {
@@ -77,7 +78,7 @@ describe("the schema and the loader know the same keys", () => {
     }
   });
 
-  test("package and its MSIX options", () => {
+  test("package and the options of its Windows formats", () => {
     const pkg = schema.properties?.package;
     expect(props(pkg)).toEqual(sorted(PACKAGE_KEYS));
     expect(props(pkg?.properties?.fileAssociations?.items)).toEqual(sorted(FILE_ASSOCIATION_KEYS));
@@ -87,7 +88,8 @@ describe("the schema and the loader know the same keys", () => {
     expect(props(protocol)).toEqual(sorted(PROTOCOL_KEYS));
     for (const platform of PLATFORMS)
       expect(props(pkg?.properties?.[platform])).toEqual(sorted(platformKeys(platform)));
-    const msix = pkg?.properties?.windows?.properties?.msix;
+    const { msix, nsis } = pkg?.properties?.windows?.properties ?? {};
+    expect(props(nsis)).toEqual(sorted(NSIS_KEYS));
     expect(props(msix)).toEqual(sorted(MSIX_KEYS));
     expect(props(msix?.properties?.appInstaller)).toEqual(sorted(APP_INSTALLER_KEYS));
   });

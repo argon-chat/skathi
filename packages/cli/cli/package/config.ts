@@ -9,6 +9,7 @@ import { numericVersion } from "../versioninfo";
 import { iconProblem } from "./icons";
 import { FORMATS, type FormatRegistry } from "./index";
 import { format as msix } from "./msix";
+import { format as nsis } from "./nsis";
 import {
   PLATFORM_FORMATS,
   type FileAssociation,
@@ -161,6 +162,7 @@ export function parsePackageConfig(app: AppConfig, formats: FormatRegistry = FOR
     windows: {
       formats: windows.formats,
       msix: options("windows", windows.raw, "msix", (ctx, problems) => msix.parseOptions({}, ctx, problems)),
+      nsis: options("windows", windows.raw, "nsis", (ctx, problems) => nsis.parseOptions({}, ctx, problems)),
     },
     macos: { formats: macos.formats, dmg: options("macos", macos.raw, "dmg", () => ({})) },
     linux: { formats: linux.formats, appimage: options("linux", linux.raw, "appimage", () => ({})) },
@@ -372,8 +374,7 @@ function readFormats(
   c: Collector,
 ): FormatName[] {
   const allowed = PLATFORM_FORMATS[platform];
-  const available = allowed.filter((f) => registry[f]);
-  if (value === undefined) return available;
+  if (value === undefined) return allowed.filter((f) => registry[f] && !registry[f].optIn);
   const key = `${at}.formats`;
   if (!Array.isArray(value)) {
     c.error(key, `"${key}" must be a list, e.g. [${allowed.map((f) => JSON.stringify(f)).join(", ")}]`);

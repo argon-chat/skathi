@@ -54,7 +54,7 @@ replacement, what has none.
 | `fs`, `path`, `child_process`, `net`                 | `skathi:fs`, `skathi:process`, `skathi:network`; `skathi:ffi` for a C library |
 | A Node-API addon                                     | A native module, or `skathi:ffi` when the addon wraps a C library            |
 | `Notification`                                       | None. A native module of the app can show one                                |
-| `autoUpdater`, the bundler's installer               | The app's own. `sk publish` and `sk package` make the program and the package |
+| `autoUpdater`, the bundler's installer               | `sk package` writes the installers, NSIS included; updates are the app's own  |
 
 Not every handler needs Rust. Code that lived in the main process only because the page could not
 do something, and that a Skathi API now covers, moves into the app's script and the handler is
@@ -93,7 +93,8 @@ side. A `native:` import needs a stand-in in the web build.
 4. Replace the stubs one feature at a time: a Skathi API where there is one, a native module where
    there is not.
 5. Move the other windows into `SkWindow`, and delete the code that synchronized state between them.
-6. Package it: `sk publish`, then the installer and updates the app already had.
+6. Package it: `sk package` writes the installers. Updates stay the app's own, and the old version stays
+   installed until something uninstalls it.
 
 After each step the app must still start. Check it with the `skathi-verify` skill, and report what
 was ported, what was replaced by what, and what was left out and why. Do not port to AOT as part of

@@ -456,7 +456,7 @@ export function cli(run: Run): Command {
       .command("package")
       .summary("Release build, then the installable packages")
       .description(
-        'sk publish, then the packages sk.config.json "package" lists for the OS (Windows: msix; macOS: dmg; Linux: appimage), in <app>/dist/package.',
+        'sk publish, then the packages sk.config.json "package" lists for the OS (Windows: msix, nsis; macOS: dmg; Linux: appimage), in <app>/dist/package.',
       )
       .argument("[app]")
       .option("--format <list>", "Only these formats, comma-separated (default: package.<os>.formats)")

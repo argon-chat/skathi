@@ -260,9 +260,9 @@ export function setLinkHandler(on: boolean): boolean {
     returns:
       "`true` when links no longer open this app; `false` when they did not before, still do, or the scheme is invalid.",
     notes: [
-      "It never removes another app's registration.",
+      "It never removes another app's registration, nor on Windows what the app's installer registered for every user: links keep opening the app and the call returns `false`.",
       "On macOS a bundle cannot withdraw a scheme it declares, so the call makes another app that declares it the default. When no other app does, links keep opening this one and the call returns `false`; they stop when the app is deleted, or when a build without the scheme replaces it.",
-      "On Windows, running the executable with `--sk-unregister-protocols` removes every scheme registered to the app and exits, for an uninstaller.",
+      "On Windows, running the executable with `--sk-unregister-protocols` removes every scheme that is registered to the app for the current user and exits, for an uninstaller of yours; the one `sk package` writes does this itself.",
     ],
     examples: [
       {

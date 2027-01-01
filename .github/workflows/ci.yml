@@ -107,13 +107,14 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - if: runner.os == 'Windows'
-        name: Authenticode signing with Azure, a PFX and the Windows certificate store
+        name: Authenticode signing with Azure, a PFX and the Windows certificate store, and a signed setup
         env:
           SK_TEST_WINDOWS_CERT_STORE: "1"
+          SK_TEST_WINDOWS_INSTALL: "1"
         run: |
           openssl version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun test --timeout 30000 packages/cli/test/signing-certificate.test.ts packages/cli/test/azure-credentials.test.ts packages/cli/test/azure-key-vault.test.ts packages/cli/test/authenticode.test.ts packages/cli/test/local-authenticode.test.ts packages/cli/test/local-signing.test.ts
+          bun test --timeout 30000 packages/cli/test/signing-certificate.test.ts packages/cli/test/azure-credentials.test.ts packages/cli/test/azure-key-vault.test.ts packages/cli/test/authenticode.test.ts packages/cli/test/local-authenticode.test.ts packages/cli/test/local-signing.test.ts packages/cli/test/package-nsis.test.ts
       - if: runner.os == 'macOS'
         name: Sign and verify a packaged disk image
         run: bun test packages/cli/test/package-dmg.test.ts

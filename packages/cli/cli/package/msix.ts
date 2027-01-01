@@ -2,12 +2,13 @@
 // the build folder as the payload, and an optional .appinstaller feed. The package is written unsigned
 // (appx.ts); `ctx.sign` signs it.
 
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import type { Rgba } from "../icon";
 import { iconAt, iconOnCanvas, iconSources } from "./icons";
 import { reservedPath, writeAppx } from "./appx";
+import { buildPayload, signedCopies } from "./payload";
 import { resourcesPri } from "./pri";
 import type {
   AppInstallerOptions,
@@ -455,21 +456,6 @@ export function appInstallerXml(config: PackageConfig, packageFile: string, feed
   ].join("\r\n");
 }
 
-/** Every file under `dir`, `/` separated, sorted; dot-folders (`.sk`) and debug symbols stay out. */
-export function payloadFiles(dir: string): string[] {
-  const out: string[] = [];
-  const walk = (abs: string) => {
-    for (const entry of readdirSync(abs, { withFileTypes: true })) {
-      if (entry.name.startsWith(".")) continue;
-      const path = join(abs, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && !/\.pdb$/i.test(entry.name)) out.push(relative(dir, path).split(sep).join("/"));
-    }
-  };
-  walk(dir);
-  return out.sort();
-}
-
 const SCALES = [100, 125, 150, 200, 400];
 const TARGET_SIZES = [16, 24, 32, 48, 256];
 
@@ -506,13 +492,7 @@ export function msixAssets(sources: readonly Rgba[], wide: boolean): Map<string,
 async function write(ctx: PackageContext): Promise<Artifact[]> {
   const { config } = ctx;
   const o = config.windows.msix;
-  const exeRel = relative(ctx.buildDir, ctx.exe).split(sep).join("/");
-  if (exeRel.startsWith("..")) throw new Error(`${ctx.exe} is not inside ${ctx.buildDir}`);
-  const payload = payloadFiles(ctx.buildDir).filter(
-    (file) => ctx.includePayloadFile?.(join(ctx.buildDir, file)) ?? true,
-  );
-  if (ctx.includePayloadFile?.(ctx.exe) === false)
-    throw new Error(`The selected executable is a signing key: ${ctx.exe}`);
+  const { exe, files: payload } = buildPayload(ctx);
   const clash = payload.find(reservedPath);
   if (clash)
     throw new Error(
@@ -542,7 +522,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
 
   const manifest = appxManifest({
     config,
-    executable: exeRel.replace(/\//g, "\\"),
+    executable: exe.replace(/\//g, "\\"),
     assets: {
       storeLogo: "PackageAssets\\StoreLogo.png",
       square150: "PackageAssets\\Square150x150Logo.png",
@@ -557,34 +537,23 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const draft = ctx.sign ? join(ctx.workDir, fileName) : out;
   const files = [...payload, ...generated.keys()].sort();
   ctx.log.info(`Publisher: ${o.publisher}`);
-  const signedPayload = new Map<string, string>();
-  if (ctx.signPayload) {
-    for (const path of payload.filter((p) => /\.(exe|dll)$/i.test(p))) {
-      const copy = join(ctx.workDir, "payload", path);
-      mkdirSync(dirname(copy), { recursive: true });
-      copyFileSync(join(ctx.buildDir, path), copy);
-      await ctx.signPayload(copy);
-      signedPayload.set(path, copy);
-    }
-  }
+  const signed = await signedCopies(ctx, payload);
   const { bytes } = writeAppx(
     draft,
     files,
-    (p) => generated.get(p) ?? new Uint8Array(readFileSync(signedPayload.get(p) ?? join(ctx.buildDir, p))),
+    (p) => generated.get(p) ?? new Uint8Array(readFileSync(signed.get(p) ?? join(ctx.buildDir, p))),
     manifest,
   );
   writeFileSync(join(ctx.workDir, "AppxManifest.xml"), manifest);
   ctx.log.info(`${fileName}: ${files.length} files, ${(bytes / 2 ** 20).toFixed(1)} MiB`);
 
-  let signed = false;
   if (ctx.sign) {
     await ctx.sign(draft, "msix");
     renameSync(draft, out);
-    signed = true;
   } else {
     ctx.log.warn(`${fileName} is unsigned. Use sk sign with a certificate matching the Publisher above.`);
   }
-  const artifacts: Artifact[] = [{ path: out, kind: "installer", format: "msix", signed }];
+  const artifacts: Artifact[] = [{ path: out, kind: "installer", format: "msix", signed: !!ctx.sign }];
   const feedFile = `${o.identityName}.appinstaller`;
   const feed = appInstallerXml(config, fileName, feedFile);
   if (feed) {

@@ -1189,12 +1189,12 @@ export function resolveApp(target: string): { appRoot: string; entry: string } {
 }
 
 export function sanitizeExeName(name: string): string {
-  let s = name
+  return name
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
     .trim()
-    .replace(/[. ]+$/, "");
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(s)) s += "-app";
-  return s.slice(0, 120);
+    .replace(/[. ]+$/, "")
+    .replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, "$&-app")
+    .slice(0, 120);
 }
 
 function readJson(path: string): Record<string, unknown> {
