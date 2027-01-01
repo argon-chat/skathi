@@ -274,21 +274,31 @@ impl Vm {
         Ok(None)
     }
 
-    pub(crate) fn host_global_fields(&self) -> Vec<String> {
-        let mut names = self
+    pub(crate) fn host_global_attributes(&self, name: &str) -> Option<u8> {
+        let global = self.props(self.global)?;
+        let attrs = *global.attrs.get(name)?;
+        global
+            .fields
+            .contains_key(name)
+            .then_some(!(attrs as u8) & 7)
+    }
+
+    pub(crate) fn host_global_fields(&self) -> Vec<(String, V)> {
+        let mut fields = self
             .props(self.global)
             .into_iter()
-            .flat_map(|o| o.fields.keys())
-            .filter(|name| {
-                !matches!(
-                    self.bridge.script,
-                    Some(redjs::webapi::worker::ScriptKind::Worklet)
-                ) || !matches!(name.as_str(), "currentFrame" | "currentTime")
+            .flat_map(|o| &o.fields)
+            .filter(|(name, _)| {
+                !name.starts_with('\0')
+                    && (!matches!(
+                        self.bridge.script,
+                        Some(redjs::webapi::worker::ScriptKind::Worklet)
+                    ) || !matches!(name.as_str(), "currentFrame" | "currentTime"))
             })
-            .cloned()
+            .map(|(name, &value)| (name.clone(), value))
             .collect::<Vec<_>>();
-        names.sort_unstable();
-        names
+        fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        fields
     }
 
     pub(crate) fn host_globals(&self, prefix: &str) -> Vec<String> {

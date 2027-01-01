@@ -165,7 +165,20 @@ impl Instance<'_> {
             .ok_or_else(|| format!("Missing redjs global {name}."))?;
         let bits = self.bindings.wrap(&mut self.vm, handle)?;
         let key = self.layout.intern(&self.image, name)?;
-        self.globals.set(&mut self.vm, key, bits)
+        self.bind_host_global(name, key, bits)
+    }
+
+    fn bind_host_global(&mut self, name: &str, key: u32, bits: u64) -> Result<(), String> {
+        self.globals.set(&mut self.vm, key, bits)?;
+        if let Some(attrs) = self.vm.host_global_attributes(name) {
+            self.vm
+                .native_cells
+                .descriptors
+                .entry(self.globals.object.bits)
+                .or_default()
+                .insert(key, attrs);
+        }
+        Ok(())
     }
 
     /// Share registered host functions referenced by name in the image.
@@ -181,11 +194,11 @@ impl Instance<'_> {
     /// Import the host's data properties while preserving image intrinsics and lazy accessors.
     pub fn import_host_globals(&mut self) -> Result<(), String> {
         self.bind_host_cells()?;
-        for name in self.vm.host_global_fields() {
-            if let Some(key) = self.layout.lookup(&self.image, &name)
-                && self.globals.get(key).is_none()
-            {
-                self.import_global(&name)?;
+        for (name, handle) in self.vm.host_global_fields() {
+            let key = self.layout.intern(&self.image, &name)?;
+            if self.globals.get(key).is_none() {
+                let bits = self.bindings.wrap(&mut self.vm, handle)?;
+                self.bind_host_global(&name, key, bits)?;
             }
         }
         Ok(())
@@ -228,7 +241,7 @@ impl Instance<'_> {
                 && self.vm.host_class(name).is_some()
             {
                 let bits = self.bind_class(name)?.constructor.bits;
-                self.globals.set(&mut self.vm, key, bits)?;
+                self.bind_host_global(name, key, bits)?;
             }
         }
         for (i, key) in self
