@@ -49,10 +49,10 @@ export function buildMiniProbe(release: boolean, features: "mini" | "gc-profile"
   throw Error("Cargo did not report the mini-probe executable");
 }
 
-type Trial = { id: string; source: string; count?: number };
+type Trial = Extract<Variant, { source: string }> & { count?: number };
 type Output = { value: string } | { error: string };
 
-async function run(cwd: string, cmd: string[], timeout: number): Promise<Output> {
+async function run(cwd: string, cmd: string[], timeout: number, checkRejections = false): Promise<Output> {
   const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   let expired = false;
   const timer = setTimeout(() => {
@@ -70,6 +70,9 @@ async function run(cwd: string, cmd: string[], timeout: number): Promise<Output>
       const code = child.signalCode ?? "0x" + (exit >>> 0).toString(16);
       return { error: String(code) + " " + (stderr || stdout).trim().slice(-3000) };
     }
+    // sk-aot reports unhandled rejections on stderr even when the entry succeeds.
+    if (checkRejections && /^\[js:unhandled-rejection\]/m.test(stderr))
+      return { error: "Test262: unhandled promise rejection\n" + stderr.trim().slice(-3000) };
     return { value: stdout.trimEnd() };
   } finally {
     clearTimeout(timer);
@@ -115,7 +118,7 @@ export function compare(jsc: Output, mini: Output, count?: number, bun?: Output)
   return differences.length ? { status: "mismatch", differences } : { status: "pass" };
 }
 
-async function execute(dir: string, trial: Trial, mini: string, timeout: number) {
+export async function execute(dir: string, trial: Trial, mini: string, timeout: number) {
   const entry = trial.count === undefined ? "entry.cjs" : "entry.js";
   writeFileSync(join(dir, entry), trial.source);
   const built = await run(dir, [compiler, "compile", entry, "entry.ir", "entry.image"], timeout);
@@ -130,8 +133,8 @@ async function execute(dir: string, trial: Trial, mini: string, timeout: number)
     if ("error" in reference) return { status: "jsc", jsc: reference.error };
   }
   const [reference, candidate, control] = await Promise.all([
-    run(dir, [compiler, "run", referenceOption ? "reference.image" : "entry.image"], timeout),
-    run(dir, [mini], timeout),
+    run(dir, [compiler, "run", referenceOption ? "reference.image" : "entry.image"], timeout, trial.async),
+    run(dir, trial.async ? [mini, "--test262-async"] : [mini], timeout),
     trial.count === undefined
       ? undefined
       : run(
@@ -182,7 +185,7 @@ async function main() {
         "  The first Test262 run fetches a pinned checkout. Set TEST262_DIR to reuse a trusted local copy.",
         "  Pass globs relative to test/built-ins instead of the smoke set, e.g. --suite test262 'Array/prototype/at/*.js'.",
         "  --suite expanded runs the smoke set and 210 additional Test262 files, including language tests.",
-        "  --async includes Test262 cases that complete with $DONE during the microtask checkpoint. Timers are unavailable.",
+        "  --async requires $DONE and no unhandled rejections by the end of the microtask checkpoint. Timers are unavailable.",
         "  Checks Test262 as AOT CommonJS entries. Global Script bindings differ. Skips are reported.",
       ].join("\n"),
     );

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { generate } from "./generate";
-import { compare, generated } from "./run";
+import { buildMiniProbe, compare, execute, generated } from "./run";
 import { variants } from "./test262";
 
 const source = (meta: string) => "/*---\n" + meta + "\n---*/\nassert(true);";
@@ -34,6 +37,7 @@ test("async Test262 requires exactly one completion from the harness", async () 
   async function run(body: string) {
     const [trial] = variants("a", header + body, load, true);
     if (!trial || !("source" in trial)) throw Error("missing async variant");
+    expect(trial.async).toBe(true);
     const context = { __sk_aot_probe: "" };
     await runInNewContext(trial.source, context);
     return compare(active("pass"), { value: context.__sk_aot_probe });
@@ -47,6 +51,35 @@ test("async Test262 requires exactly one completion from the harness", async () 
   const sync = source("flags: [noStrict]");
   expect([...variants("a", sync, load, true)]).toEqual([...variants("a", sync, load)]);
 });
+
+test.skipIf(!process.env.SK_AOT_COMPILER)(
+  "both native probes check for unhandled rejections after $DONE",
+  async () => {
+    const mini = buildMiniProbe(false);
+    const load = (name: string) =>
+      name === "doneprintHandle.js" ? 'function $DONE() { print("Test262:AsyncTestComplete"); }' : harness(name);
+    async function run(body: string, flags = "async, onlyStrict") {
+      const [trial] = variants("probe", `/*---\nflags: [${flags}]\n---*/\n${body}`, load, true);
+      if (!trial || !("source" in trial)) throw Error("missing probe variant");
+      const dir = mkdtempSync(join(tmpdir(), "sk-mini-probe-"));
+      try {
+        return await execute(dir, trial, mini, 30_000);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const result = await run('$DONE(); Promise.resolve().then(() => { throw new Error("late"); });');
+    expect(result).toMatchObject({
+      status: "jsc+mini",
+      jsc: expect.stringContaining("unhandled promise rejection"),
+      mini: expect.stringContaining("unhandled promise rejection"),
+    });
+    const handled = "$DONE(); const p = Promise.reject(1); Promise.resolve().then(() => p.catch(() => {}));";
+    expect(await run(handled)).toEqual({ status: "pass" });
+    expect(await run("Promise.any([]);", "onlyStrict")).toEqual({ status: "pass" });
+  },
+  180_000,
+);
 
 test("incompatible Test262 files are visible as skips and bad metadata fails", () => {
   for (const flag of ["async", "module", "raw", "canBlockIsTrue"]) {

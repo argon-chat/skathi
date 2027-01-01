@@ -68,7 +68,7 @@ function strings(value: unknown): string[] {
   return value;
 }
 
-export type Variant = { id: string; source: string } | { id: string; skip: string };
+export type Variant = { id: string; source: string; async?: boolean } | { id: string; skip: string };
 
 const asyncProbe = `globalThis.__sk_aot_probe = "pending";
 function print(message) {
@@ -116,6 +116,7 @@ export function* variants(
     yield {
       id: id + (strict ? " strict" : " sloppy"),
       source: (strict ? '"use strict";\n' : "") + script + completion,
+      ...(asynchronous && { async: true }),
     };
   }
 }
