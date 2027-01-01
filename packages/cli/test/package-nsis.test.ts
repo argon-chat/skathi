@@ -110,11 +110,14 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
   const id = `com.example.${scheme}`;
   // Between them they hold every character that means something to NSIS.
   const displayName = 'O\'Brien & "Söhne" $5 {x} `日本`';
+  const fileName = displayName.replaceAll('"', "");
   const odd = join("sub $dir", "`100%` it's 日本.txt");
-  const dir = join(tmp(), "It's $5 installed");
+  const chosen = join(tmp(), "It's $5 installed");
+  // For every user, one that holds something else and that they could all change gets a folder for the app inside.
+  const dir = hive === "HKLM" ? join(chosen, fileName) : chosen;
   const exe = join(dir, "Notes.exe");
   const menu = join(process.env[hive === "HKLM" ? "ProgramData" : "APPDATA"]!, "Microsoft/Windows/Start Menu/Programs");
-  const otherShortcut = join(menu, `${displayName.replaceAll('"', "-")}.lnk`);
+  const otherShortcut = join(menu, `${fileName}.lnk`);
 
   const keys = tmp();
   const fixture = signingFixture(keys);
@@ -184,8 +187,8 @@ async function installUpgradeUninstall(hive: Hive): Promise<void> {
     const first = await pack("1.0.0", "first.txt");
     const second = await pack("1.1.0", "second.txt");
     writeFileSync(otherShortcut, "another app's");
-    mkdirSync(dir);
-    expect(await run(first, `/S /D=${dir}`)).toBe(0);
+    mkdirSync(dir, { recursive: true });
+    expect(await run(first, `/S /D=${chosen}`)).toBe(0);
     expectInstalled("1.0.0", "first.txt");
     for (const path of [first, exe, join(dir, "uninstall.exe")]) {
       expect(signatureThumbprints(path)).toEqual(fixture.thumbprints);
@@ -217,12 +220,18 @@ $owner -eq 'S-1-5-32-544' -and ($app.Access | Out-String) -eq ($programs.Access 
     rmSync(theirs);
     expectInstalled("1.0.0", "first.txt");
 
-    // A setup that is stopped while it replaces the files leaves the only copy of some here.
-    const onlyCopy = join(dir, `.setup-${id}`, "1", "assets.skpk");
-    mkdirSync(dirname(onlyCopy), { recursive: true });
-    renameSync(join(dir, "assets.skpk"), onlyCopy);
-    await expectBlockedBy("first.txt");
-    expect(readFileSync(onlyCopy, "utf8")).toBe("1.0.0");
+    // A setup that is stopped while it replaces the files leaves the only copies here.
+    const work = `.setup-${id}`;
+    const onlyCopies = join(dir, work, "1");
+    const files = filesIn(dir);
+    const names = readdirSync(dir);
+    mkdirSync(onlyCopies, { recursive: true });
+    for (const name of names) renameSync(join(dir, name), join(onlyCopies, name));
+    mkdirSync(join(dir, work, "new"));
+    writeFileSync(join(dir, work, "new", "assets.skpk"), "half");
+    await expectBlockedBy(join(work, "new", "assets.skpk"));
+    expect(filesIn(onlyCopies)).toEqual(files);
+    renameSync(join(onlyCopies, "Notes.exe"), exe);
 
     // In a hidden console of its own: a program without any window is stopped only after 30 seconds.
     const app = powershell(

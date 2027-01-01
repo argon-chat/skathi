@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { unpack } from "../../effects/redslangc";
+import { sanitizeExeName } from "../config";
 import { DEFAULT_REPO } from "../host-fetch";
 import { decodePng, icoFile, PNG_ICON_SIZES } from "../icon";
 import { readPe } from "../pe";
@@ -51,7 +52,7 @@ const NSIS_PARTS = /^(makensis\.exe$|(Bin|Contrib|Include|Plugins|Stubs)\/)/;
 const SCRIPTS = join(import.meta.dir, "nsis");
 const UNINSTALLER = "uninstall.exe";
 const MACHINES: Readonly<Record<number, string>> = { 0x8664: "x64", 0xaa64: "ARM64" };
-const FILE_NAME_UNSAFE = /[<>:"/\\|?*\u0000-\u001f]/g;
+const FILE_NAME_UNSAFE = /[<>:"/\\|?*\u0000-\u001f]/;
 
 function parseOptions(raw: Record<string, unknown>, ctx: OptionsContext, problems: Problem[]): NsisOptions {
   const error = (key: string, message: string) =>
@@ -91,7 +92,7 @@ function parseOptions(raw: Record<string, unknown>, ctx: OptionsContext, problem
     fileName: text("fileName"),
     makensis: path("makensis"),
   };
-  if (out.fileName && (out.fileName.search(FILE_NAME_UNSAFE) >= 0 || !/\.exe$/i.test(out.fileName))) {
+  if (out.fileName && (FILE_NAME_UNSAFE.test(out.fileName) || !/\.exe$/i.test(out.fileName))) {
     error("fileName", 'must be a file name ending in ".exe", without a folder');
   }
   if (out.oneClick) {
@@ -137,16 +138,6 @@ function argument(s: string): string {
 }
 
 const windowsPath = (path: string): string => path.replace(/\//g, "\\");
-
-/** The name as a file or folder name. */
-function fileNameOf(name: string, fallback: string): string {
-  return (
-    name
-      .replace(FILE_NAME_UNSAFE, "-")
-      .replace(/[. ]+$/, "")
-      .trim() || fallback
-  );
-}
 
 /** The id the host posts notifications under (sk-app's notifications/windows.rs). */
 function notificationId(id: string): string {
@@ -300,7 +291,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   const { exe, files } = buildPayload(ctx);
   const arch = MACHINES[readPe(ctx.exe).machine];
   if (!arch) throw new Error(`${ctx.exe} is neither an x64 nor an ARM64 program`);
-  const taken = files.find((f) => /^(uninstall\.exe$|file-types\/)/i.test(f));
+  const taken = files.find((f) => /^(uninstall\.exe|file-types)(\/|$)/i.test(f));
   if (taken) throw new Error(`${join(ctx.buildDir, taken)}: the name is reserved for the setup's own files; rename it`);
 
   const work = join(ctx.workDir, "nsis-build");
@@ -336,7 +327,7 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
     )}`,
   );
 
-  const name = fileNameOf(identity.displayName, app.exeName);
+  const name = sanitizeExeName(identity.displayName) || app.exeName;
   const size = payload.reduce((n, f) => n + statSync(f.source).size, 0);
   const version = identity.version.split(".");
   const defines: Record<string, string> = {

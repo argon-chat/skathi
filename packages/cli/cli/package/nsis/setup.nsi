@@ -74,6 +74,10 @@ Function CleanUp
 FunctionEnd
 
 Function GiveUp
+  ; What Replace could not put back may be free by now.
+  ${If} $Old != ""
+    Call Undo
+  ${EndIf}
   Call CleanUp
   SetErrorLevel 2
   Quit
@@ -120,9 +124,35 @@ Function Lock
   ${EndIf}
 FunctionEnd
 
-; $0 is 1 when $INSTDIR holds anything but ${WORK}.
-Function HoldsFiles
+; Takes ".." and double backslashes out of $INSTDIR, which /D= and the folder page let through: other paths are compared
+; with it.
+Function CleanPath
+  StrCpy $0 $INSTDIR
+  System::Call 'kernel32::GetFullPathName(wr0, i${NSIS_MAX_STRLEN}, w.r1, p0)'
+  StrCpy $INSTDIR $1
+FunctionEnd
+
+; $0 is 1 when the app is for every user and $INSTDIR is not in Program Files, where only administrators can write.
+Function IsExposed
+  StrLen $1 "$PROGRAMFILES64\"
+  StrCpy $1 $INSTDIR $1
   StrCpy $0 0
+  ${If} $ForAll = 1
+  ${AndIf} $1 != "$PROGRAMFILES64\"
+    StrCpy $0 1
+  ${EndIf}
+FunctionEnd
+
+; $0 is 1 when $INSTDIR holds files of something else. Beside ${WORK} they are from a setup of this app that was stopped,
+; but where other users can write, any of them may have made that.
+Function IsTaken
+  Call IsExposed
+  StrCpy $4 $0
+  StrCpy $0 0
+  ReadRegStr $1 SHCTX "${ENTRY}" "InstallLocation"
+  ${If} $1 == $INSTDIR
+    Return
+  ${EndIf}
   FindFirst $1 $2 "$INSTDIR\*"
   ${DoUntil} $2 == ""
     ${If} $2 != "."
@@ -133,12 +163,8 @@ Function HoldsFiles
     FindNext $1 $2
   ${Loop}
   FindClose $1
-FunctionEnd
-
-; $0 is 1 when $INSTDIR holds files of something else. Beside ${WORK} they are from a setup of this app that was stopped.
-Function IsTaken
-  Call HoldsFiles
-  ${If} ${FileExists} "$INSTDIR\${WORK}\*.*"
+  ${If} $4 = 0
+  ${AndIf} ${FileExists} "$INSTDIR\${WORK}\*.*"
     StrCpy $0 0
   ${EndIf}
 FunctionEnd
@@ -153,9 +179,23 @@ Function OwnFolder
   ${EndIf}
 FunctionEnd
 
+; Gives the app a folder of its own inside $INSTDIR when that holds something else.
+Function StepInside
+  Call IsTaken
+  ${If} $0 = 1
+    StrCpy $3 $INSTDIR
+    Call OwnFolder
+  ${EndIf}
+FunctionEnd
+
 Function DefaultFolder
   ${If} $Given != ""
     StrCpy $INSTDIR $Given
+    Call CleanPath
+    Call IsExposed
+    ${If} $0 = 1
+      Call StepInside
+    ${EndIf}
     Return
   ${EndIf}
   ReadRegStr $INSTDIR SHCTX "${ENTRY}" "InstallLocation"
@@ -296,18 +336,11 @@ FunctionEnd
 !endif
 
 !ifdef CHOOSE_FOLDER
-; A folder that already holds something else gets a folder of the app's own inside it.
 Function FolderPageLeave
-  ReadRegStr $0 SHCTX "${ENTRY}" "InstallLocation"
-  ${If} $0 != $INSTDIR
-    Call IsTaken
-    ${If} $0 = 1
-      StrCpy $3 $INSTDIR
-      Call OwnFolder
-      ; When it closes, the page sets $INSTDIR to its text again.
-      ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
-    ${EndIf}
-  ${EndIf}
+  Call CleanPath
+  Call StepInside
+  ; When it closes, the page sets $INSTDIR to its text again.
+  ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
 FunctionEnd
 !endif
 !endif
@@ -366,7 +399,7 @@ Function Launch
   StrCpy $1 ""
   System::Call 'wtsapi32::WTSQuerySessionInformation(p0, i-1, i5, *p.r2, *i)i.r3' ; WTSUserName
   ${If} $3 <> 0
-    System::Call '*$2(&w257.r1)'
+    System::Call 'kernel32::lstrcpynW(w.r1, pr2, i${NSIS_MAX_STRLEN})'
     System::Call 'wtsapi32::WTSFreeMemory(pr2)'
   ${EndIf}
   ${If} $0 == $1
@@ -390,18 +423,18 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; Other users must not be able to change what everyone runs, so a new folder outside Program Files is made with the
+; Other users must not be able to change what everyone runs, so outside Program Files the app's folder is made with the
 ; permissions of that one. An empty one is replaced, because whoever made it could still change it. $Failed is 1 when it
 ; cannot be.
 Function ProtectFolder
-  StrLen $0 "$PROGRAMFILES64\"
-  StrCpy $0 $INSTDIR $0
-  ${If} $ForAll = 0
-  ${OrIf} $0 == "$PROGRAMFILES64\"
+  Call IsExposed
+  ${If} $0 = 0
     Return
   ${EndIf}
-  Call HoldsFiles
-  ${If} $0 = 1
+  ; The installed version's was made here, and ${WORK} in it can hold the only copy of that version.
+  ReadRegStr $0 SHCTX "${ENTRY}" "InstallLocation"
+  ${If} $0 == $INSTDIR
+  ${AndIf} ${FileExists} "$INSTDIR\*.*"
     Return
   ${EndIf}
   !insertmacro Remove "$INSTDIR\${WORK}"
@@ -453,32 +486,22 @@ Function Place
   ${EndIf}
 FunctionEnd
 
-; Undoes that for the files it was done for, which are the first $Placed ones.
+; Undoes that for the files it was done for, which are the first $Placed ones, unless an earlier try has.
 Function Unplace
-  ${If} $Placed > 0
-    IntOp $Placed $Placed - 1
+  IntOp $R7 $R7 + 1
+  ${If} $R7 <= $Placed
+  ${AndIfNot} ${FileExists} "$INSTDIR\${WORK}\new\$R9"
     StrCpy $1 "$INSTDIR\$R9"
     StrCpy $2 "$INSTDIR\${WORK}\new\$R9"
     Call Move
   ${EndIf}
 FunctionEnd
 
-; Puts the unpacked version in the place of the installed one. $Failed is 1 when that does not work, and then everything is
-; as it was.
-Function Replace
+; Puts everything back as it was before Replace. $Failed is 1 when a program holds one of the files, and the next call
+; goes on from there.
+Function Undo
   StrCpy $Failed 0
-  StrCpy $Placed 0
-  Call NameOld
-  StrCpy $AppDir $OldDir
-  !insertmacro EachInstalled Files Aside
-  !insertmacro EachInstalled Files DropFolders
   StrCpy $AppDir $INSTDIR
-  !insertmacro EachFile Place
-  ${If} $Failed = 0
-    Return
-  ${EndIf}
-
-  StrCpy $Failed 0
   !insertmacro EachFile Unplace
   !insertmacro EachFile DropFolders
   !insertmacro EachFile PutBack
@@ -488,8 +511,30 @@ Function Replace
     !insertmacro Remove "$OldDir\$Old"
     RMDir "$OldDir\${WORK}"
     !insertmacro Remove "$INSTDIR\$Old"
+    StrCpy $Old ""
   ${EndIf}
-  StrCpy $Failed 1
+FunctionEnd
+
+; Puts the unpacked version in the place of the installed one. $Failed is 1 when that does not work.
+Function Replace
+  ${If} $Old != ""
+    Call Undo
+    ${If} $Failed = 1
+      Return
+    ${EndIf}
+  ${EndIf}
+  StrCpy $Failed 0
+  StrCpy $Placed 0
+  Call NameOld
+  StrCpy $AppDir $OldDir
+  !insertmacro EachInstalled Files Aside
+  !insertmacro EachInstalled Files DropFolders
+  StrCpy $AppDir $INSTDIR
+  !insertmacro EachFile Place
+  ${If} $Failed = 1
+    Call Undo
+    StrCpy $Failed 1
+  ${EndIf}
 FunctionEnd
 
 Function ListFile
@@ -593,10 +638,6 @@ FunctionEnd
 
 Section
   SetDetailsPrint none
-  ; A shortcut's path is compared with this folder, and has no ".." or double backslash, as /D= may have.
-  StrCpy $0 $INSTDIR
-  System::Call 'kernel32::GetFullPathName(wr0, i${NSIS_MAX_STRLEN}, w.r1, p0)'
-  StrCpy $INSTDIR $1
   ReadRegStr $OldDir SHCTX "${ENTRY}" "InstallLocation"
   ${If} $OldDir == ""
     StrCpy $OldDir $INSTDIR
