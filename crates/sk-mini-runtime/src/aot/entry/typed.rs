@@ -305,7 +305,11 @@ pub(super) fn wrap(bindings: &Bindings, vm: &mut Vm, handle: V) -> Result<Option
 }
 
 pub(super) fn view(c: &Calls<'_>, base: u64) -> Option<V> {
-    match c.vm.native_cell(base)? {
+    view_of(c.vm.native_cell(base)?)
+}
+
+pub(super) fn view_of(cell: &NativeCell) -> Option<V> {
+    match cell {
         NativeCell::Host(o, h)
             if matches!(
                 Header::kind(o[0]),

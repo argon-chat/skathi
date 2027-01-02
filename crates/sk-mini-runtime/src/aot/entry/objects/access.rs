@@ -295,15 +295,15 @@ pub(in crate::aot::entry) fn resolved_own(
     {
         return super::super::typed::read(c, handle, index);
     }
-    resolved_named(c, base, key)
+    resolved_named(c, base, key, own(c, base, key))
 }
 
 pub(super) fn resolved_named(
     c: &mut Calls<'_>,
     base: u64,
     key: u32,
+    result: Result<Option<u64>, String>,
 ) -> Result<Option<u64>, String> {
-    let result = own(c, base, key);
     if matches!(result, Ok(None))
         && matches!(c.vm.native_cell(base), Some(NativeCell::Closure(_)))
         && c.layout.lookup(&c.image, "prototype") == Some(key)

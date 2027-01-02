@@ -1,5 +1,6 @@
 use super::{cell::Header, ENTRY_COUNT};
 use crate::aot::abi::op;
+use std::borrow::Cow;
 use std::mem::offset_of;
 
 mod leaf;
@@ -120,10 +121,13 @@ impl FlatString {
         }
     }
 
-    pub(super) fn try_text(&self) -> Option<String> {
+    pub(super) fn try_text(&self) -> Option<Cow<'_, str>> {
+        if let Some(text) = self.ascii() {
+            return Some(Cow::Borrowed(text));
+        }
         match &self.characters {
-            Characters::Latin1(s) => Some(s.iter().copied().map(char::from).collect()),
-            Characters::Utf16(s) => String::from_utf16(s).ok(),
+            Characters::Latin1(s) => Some(Cow::Owned(s.iter().copied().map(char::from).collect())),
+            Characters::Utf16(s) => String::from_utf16(s).ok().map(Cow::Owned),
         }
     }
 

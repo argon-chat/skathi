@@ -1,6 +1,6 @@
 use super::{
-    calls, descriptors, own, parent, proxy, uid_key, Calls, Header, InstancePtr, NativeCell,
-    OperationResult, ENTRY_COUNT, UNDEF,
+    calls, descriptors, own_from, proxy, target_parent, uid_key, Calls, Header, InstancePtr,
+    NativeCell, OperationResult, ENTRY_COUNT, UNDEF,
 };
 use crate::aot::abi::{op, put_mode, ty};
 use redjs::webapi::util::{enc_bool, NULL};
@@ -15,10 +15,13 @@ pub(in super::super) enum Lookup {
 // These probes may not execute JS. Empty (zero) asks the image to retry on its slow path.
 pub(in super::super) fn lookup(c: &Calls<'_>, mut base: u64, key: u32, own_only: bool) -> Lookup {
     for _ in 0..256 {
-        if proxy::of(c, base).is_some() || !super::super::numbers::is_object(c, base) {
+        let Some(cell) = c.vm.native_cell(base) else {
+            return Lookup::Slow;
+        };
+        if !cell.is_object() || proxy::from_cell(cell).is_some() {
             return Lookup::Slow;
         }
-        match own(c, base, key) {
+        match own_from(c, base, key, Some(cell)) {
             Ok(Some(value)) => {
                 return descriptors::accessor_for(c, base, key, value)
                     .map_or(Lookup::Data(value), Lookup::Accessor)
@@ -26,18 +29,13 @@ pub(in super::super) fn lookup(c: &Calls<'_>, mut base: u64, key: u32, own_only:
             Ok(None) => {}
             Err(_) => return Lookup::Slow,
         }
-        if base == c.globals.object.bits
-            || matches!(
-                c.vm.native_cell(base),
-                Some(NativeCell::Host(..) | NativeCell::Method(..) | NativeCell::Closure(_))
-            )
-        {
+        if super::needs_dynamic_lookup(c, base, Some(cell)) {
             return Lookup::Slow;
         }
         if own_only {
             return Lookup::Absent;
         }
-        base = parent(c, base);
+        base = target_parent(c, base, Some(cell));
         if base == NULL {
             return Lookup::Absent;
         }

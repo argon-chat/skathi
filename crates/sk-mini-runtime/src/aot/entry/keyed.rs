@@ -11,12 +11,16 @@ type InstancePtr = *const *const RuntimeTable;
 
 enum Key {
     Index(usize),
-    Length,
+    Length(u64),
     Named(u32),
 }
 
 pub(super) fn read_length(c: &Calls<'_>, base: u64) -> Option<u64> {
-    match c.vm.native_cell(base)? {
+    length_of(c.vm.native_cell(base)?)
+}
+
+pub(super) fn length_of(cell: &NativeCell) -> Option<u64> {
+    match cell {
         NativeCell::Array(a) => Some(enc_i32(a.len() as i32)),
         NativeCell::String(s) => Some(enc_i32(s.len() as i32)),
         _ => None,
@@ -108,7 +112,8 @@ fn key(c: &mut Calls<'_>, base: u64, property: u64) -> Result<Key, String> {
         return Err("Cannot read a property of null or undefined.".into());
     }
     let property = super::numbers::primitive(c, property, "string")?;
-    if read_length(c, base).is_some() {
+    let length = read_length(c, base);
+    if length.is_some() {
         if let Some(NativeCell::String(s)) = c.vm.native_cell(property)
             && let Some(i) = array_index(s)
         {
@@ -121,16 +126,13 @@ fn key(c: &mut Calls<'_>, base: u64, property: u64) -> Result<Key, String> {
             return Ok(Key::Index(n as usize));
         }
     }
-    let key = super::descriptors::property_key(c, property)?;
-    Ok(
-        if read_length(c, base).is_some()
-            && c.layout.name(&c.image, key).as_deref() == Some("length")
-        {
-            Key::Length
-        } else {
-            Key::Named(key)
-        },
-    )
+    let key = super::descriptors::primitive_key(c, property)?;
+    if let Some(length) = length
+        && c.layout.name_ref(&c.image, key).as_deref() == Some("length")
+    {
+        return Ok(Key::Length(length));
+    }
+    Ok(Key::Named(key))
 }
 
 pub(super) fn has(c: &mut Calls<'_>, base: u64, property: u64, own: bool) -> Result<bool, String> {
@@ -154,7 +156,7 @@ pub(super) fn has(c: &mut Calls<'_>, base: u64, property: u64, own: bool) -> Res
             }
             c.layout.intern(&c.image, &index.to_string())?
         }
-        Key::Length => return Ok(true),
+        Key::Length(_) => return Ok(true),
         Key::Named(id) => id,
     };
     if own {
@@ -177,10 +179,10 @@ pub(super) fn remove(
         Key::Index(index) if matches!(c.vm.native_cell(base), Some(NativeCell::String(s)) if s.unit(index).is_none()) => {
             Ok(true)
         }
-        Key::Index(_) | Key::Length if strict => {
+        Key::Index(_) | Key::Length(_) if strict => {
             Err("Cannot delete a non-configurable indexed property.".into())
         }
-        Key::Index(_) | Key::Length => Ok(false),
+        Key::Index(_) | Key::Length(_) => Ok(false),
         Key::Named(id) => objects::delete(c, base, id, strict),
     }
 }
@@ -251,7 +253,7 @@ fn read_with_receiver(
             }
             c.layout.intern(&c.image, &index.to_string())?
         }
-        Key::Length => return Ok(read_length(c, base).unwrap_or(UNDEF)),
+        Key::Length(length) => return Ok(length),
         Key::Named(id) => id,
     };
     let value = if receiver == base {
@@ -383,10 +385,7 @@ unsafe fn leaf_read<const NAMED: bool>(instance: InstancePtr, base: u64, propert
     else {
         return 0;
     };
-    if super::descriptors::accessor(c, base, id).is_some() {
-        return 0;
-    }
-    objects::own(c, base, id).ok().flatten().unwrap_or(0)
+    objects::own_data(c, base, id).unwrap_or(0)
 }
 
 #[skathi_macros::aot_fn]
@@ -453,7 +452,52 @@ mod tests {
             ("𝟘", None),
         ] {
             assert_eq!(array_index(&FlatString::new(Header::string(), text)), index);
+            assert_eq!(objects::index_name(text), index);
         }
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn leaf_reads_only_return_own_data_and_leave_getters_for_the_checked_path() {
+        fixture(
+            r#"() {
+                const obj = Object.create({ inherited: 8 });
+                obj.ascii = 1;
+                obj["é"] = 2;
+                obj["Ã©"] = 3;
+                obj["🦀"] = 4;
+                Object.defineProperty(obj, "getter", { get() { this.ascii++; return 5; } });
+                return obj;
+            }"#,
+            |m, f| {
+                // SAFETY: the fixture creates an ordinary object owned by the active image.
+                let obj = unsafe { m.call(f, &[]) }.unwrap();
+                m.collect(true);
+                for (key, expected) in [
+                    ("inherited", 0),
+                    ("getter", 0),
+                    ("missing", 0),
+                    ("ascii", enc_i32(1)),
+                    ("é", enc_i32(2)),
+                    ("Ã©", enc_i32(3)),
+                    ("🦀", enc_i32(4)),
+                ] {
+                    let name = m.string(key).unwrap();
+                    // SAFETY: the owner, object and key remain live for both synchronous probes.
+                    unsafe { m.context() };
+                    super::super::callbacks::with_frame(&mut m.vm, |c| {
+                        // SAFETY: these leaf operations do not invoke the getter.
+                        c.run_native(|p| unsafe {
+                            assert_eq!(leaf_read::<false>(p.cast(), obj.bits, name.bits), expected);
+                            assert_eq!(leaf_read::<true>(p.cast(), obj.bits, name.bits), expected);
+                            0
+                        })?;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            },
+        );
     }
 
     #[test]
