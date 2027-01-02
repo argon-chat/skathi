@@ -1,5 +1,10 @@
 /* Fixture for specs/fonts.spec.ts: a WOFF2 variable font limited to the Private Use Area, with url()s relative to this file. */
 
+/* An escaped quote in a utility selector must not hide the faces below. */
+.quote-\" {
+  font-style: italic;
+}
+
 @font-face {
   font-family: "SK Pixel";
   src:

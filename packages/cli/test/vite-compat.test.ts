@@ -321,6 +321,17 @@ describe("CSS @import inlining", () => {
     expect(out).toMatch(/^a\{b:url\("file:\/\/\/.*\/up\.png"\)\}$/);
   });
 
+  test("an escaped quote in a selector does not hide a later font URL", () => {
+    const root = scratch({ "src/text.woff2": "font bytes" });
+    const from = join(root, "src/main.css");
+    for (const quote of ['"', "'"]) {
+      const css = `.foo\\${quote}bar {} @font-face { src: url(${quote}./text.woff2${quote}) }`;
+      const assets = new Map<string, string>();
+      expect(rebaseCssUrls(css, from, root, assets)).toBe(css.replace("./text", "/src/text"));
+      expect([...assets]).toEqual([["src/text.woff2", join(root, "src/text.woff2")]]);
+    }
+  });
+
   test("CSS assets are collected through nested imports; comments, strings and remote URLs are not files", () => {
     const base = scratch({
       "app/main.css": [
