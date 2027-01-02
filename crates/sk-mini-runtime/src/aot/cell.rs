@@ -604,7 +604,7 @@ pub(crate) struct Registry {
     pub(crate) active: *mut (),
     pub(crate) empty_string: Option<Value>,
     pub(crate) host_strings: HashMap<V, u64>,
-    handles: HashMap<u64, V>,
+    handles: super::cage::Handles,
     pub(super) poisoned: HashMap<u64, u32>,
     pub(crate) wrappers: HashMap<V, u64>,
     pub(crate) symbols: HashMap<u32, u64>,
@@ -615,6 +615,7 @@ pub(crate) struct Registry {
     pub(super) suspended: HashMap<u64, super::entry::suspend::Frame>,
     pub(super) formatters: HashMap<u64, super::entry::Formatter>,
     roots: HashMap<u64, Weak<()>>,
+    static_roots: Vec<V>,
     pub(super) private: HashMap<u64, Vec<PrivateField>>,
     pub(super) prototypes: HashMap<u64, u64>,
     pub(super) members: HashMap<u64, BTreeMap<u32, u64>>,
@@ -632,14 +633,13 @@ impl Registry {
                 map.shrink_to(reserve);
             }
         }
-        trim_map(&mut self.handles);
         trim_map(&mut self.roots);
         trim_map(&mut self.wrappers);
         trim_map(&mut self.host_strings);
     }
 
     pub(crate) fn insert_unrooted(&mut self, bits: u64, handle: V) {
-        if self.handles.insert(bits, handle).is_some() {
+        if self.handles.insert(bits, handle) {
             self.roots.remove(&bits);
         }
     }
@@ -652,9 +652,11 @@ impl Registry {
             root: Some(root),
         }
     }
+    #[inline]
     pub(crate) fn handle(&self, bits: u64) -> Option<V> {
-        self.handles.get(&bits).copied()
+        self.handles.get(bits)
     }
+    #[inline]
     pub(crate) fn live_handle(&self, bits: u64) -> Option<V> {
         let handle = self.handle(bits)?;
         (!self.poisoned.contains_key(&bits)).then_some(handle)
@@ -668,12 +670,28 @@ impl Registry {
         }
         Ok(())
     }
+    pub(super) fn refresh_statics(
+        &mut self,
+        words: impl Iterator<Item = u64>,
+    ) -> Result<(), String> {
+        // The VM owns this snapshot until the next host boundary. Only exported Values need tokens.
+        self.static_roots.clear();
+        for bits in words {
+            if let Some(handle) = self.handle(bits) {
+                self.check_lifetime(bits)?;
+                self.static_roots.push(handle);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn roots(&mut self, todo: &mut Vec<V>) {
+        todo.extend_from_slice(&self.static_roots);
         self.roots.retain(|bits, token| {
             if token.strong_count() == 0 {
                 return false;
             }
-            todo.push(self.handles[bits]);
+            todo.push(self.handles.get(*bits).unwrap());
             true
         });
     }
@@ -686,7 +704,7 @@ impl Registry {
         );
     }
     pub(crate) fn detach(&mut self, bits: u64) {
-        self.handles.remove(&bits);
+        self.handles.remove(bits);
         self.roots.remove(&bits);
         self.prototypes.remove(&bits);
     }
@@ -706,7 +724,7 @@ impl Registry {
     }
     pub(crate) fn sweep_finalizers(&mut self, live: impl Fn(V) -> bool, mut queue: impl FnMut(V)) {
         for (&bits, registry) in &mut self.finalizers {
-            let owner = self.handles[&bits];
+            let owner = self.handles.get(bits).unwrap();
             if live(owner) && registry.sweep(&live) {
                 queue(owner);
             }
@@ -783,7 +801,7 @@ impl Registry {
             return Ok(Value::immediate(bits));
         }
         self.check_lifetime(bits)?;
-        if !self.handles.contains_key(&bits) {
+        if self.handle(bits).is_none() {
             return Err("AOT returned an unknown cell or sentinel.".into());
         }
         let weak = self.roots.entry(bits).or_default();
@@ -802,11 +820,13 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::BASE;
 
     #[test]
     fn pending_cleanup_does_not_retain_or_reuse_dead_tokens() {
         let mut registry = Registry::default();
-        let owner = registry.insert(16, 1);
+        let block = Words::new(2);
+        let owner = registry.insert(block.address(), BASE);
         let mut cleanup = Finalizer::new(2);
         cleanup.register(10, 3, Some(11));
         cleanup.register(12, 4, Some(13));
@@ -815,9 +835,9 @@ mod tests {
         registry.trace_properties(owner.bits, &mut roots);
         assert_eq!(roots, [2, 3, 4]);
         let mut jobs = vec![];
-        registry.sweep_finalizers(|v| matches!(v, 1..=4 | 11 | 12), |v| jobs.push(v));
-        registry.sweep_finalizers(|v| v <= 4, |v| jobs.push(v));
-        assert_eq!(jobs, [1]);
+        registry.sweep_finalizers(|v| matches!(v, BASE | 1..=4 | 11 | 12), |v| jobs.push(v));
+        registry.sweep_finalizers(|v| v == BASE || v <= 4, |v| jobs.push(v));
+        assert_eq!(jobs, [BASE]);
         let cleanup = registry.finalizers.get_mut(&owner.bits).unwrap();
         assert!(!cleanup.unregister(11));
         assert!(!cleanup.unregister(13));
@@ -859,15 +879,44 @@ mod tests {
     }
 
     #[test]
+    fn static_roots_follow_replacement_without_pinning_exported_values() {
+        use crate::engine::{Image, Vm};
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        let first = vm.alloc_image_cell(NativeCell::string("first")).unwrap();
+        vm.native_cells
+            .refresh_statics([first, UNDEF, first].into_iter())
+            .unwrap();
+        assert!(!vm.native_cells.roots.contains_key(&first));
+        vm.collect(true);
+        assert!(vm.native_cell(first).is_some());
+        let next = vm.alloc_image_cell(NativeCell::string("next")).unwrap();
+        vm.native_cells.refresh_statics([next].into_iter()).unwrap();
+        vm.collect(false);
+        assert!(vm.native_cell(next).is_some());
+        vm.collect(true);
+        assert!(vm.native_cell(first).is_none());
+        let exported = vm.native_cells.root(next).unwrap();
+        vm.native_cells
+            .refresh_statics([enc_f64(1.0)].into_iter())
+            .unwrap();
+        vm.collect(true);
+        assert!(vm.native_cell(next).is_some());
+        drop(exported);
+        vm.collect(true);
+        assert!(vm.native_cell(next).is_none());
+    }
+
+    #[test]
     fn image_temporaries_only_gain_roots_when_exported() {
         let mut registry = Registry::default();
-        registry.insert_unrooted(16, 1);
+        let block = Words::new(2);
+        registry.insert_unrooted(block.address(), BASE);
         assert!(registry.roots.is_empty());
-        assert_eq!(registry.live_handle(16), Some(1));
-        let value = registry.root(16).unwrap();
+        assert_eq!(registry.live_handle(block.address()), Some(BASE));
+        let value = registry.root(block.address()).unwrap();
         let mut todo = vec![];
         registry.roots(&mut todo);
-        assert_eq!(todo, [1]);
+        assert_eq!(todo, [BASE]);
         drop(value);
         todo.clear();
         registry.roots(&mut todo);
@@ -877,10 +926,11 @@ mod tests {
     #[test]
     fn reusing_an_address_does_not_revive_a_stale_root() {
         let mut registry = Registry::default();
-        let value = registry.insert(16, 1);
-        let other = registry.insert(16, 2);
+        let block = Words::new(2);
+        let value = registry.insert(block.address(), BASE);
+        let other = registry.insert(block.address(), BASE + 1);
         assert!(registry.check(&value).is_err());
-        assert_eq!(registry.check(&other), Ok(16));
+        assert_eq!(registry.check(&other), Ok(block.address()));
         assert!(registry.root(0).is_err());
         assert!(registry.root(32).is_err());
     }
@@ -888,18 +938,17 @@ mod tests {
     #[test]
     fn trimming_oversized_tables_preserves_handles_and_live_roots() {
         let mut registry = Registry::default();
-        let value = registry.insert(16, 1);
-        registry.handles.reserve(8192);
+        let block = Words::new(2);
+        let value = registry.insert(block.address(), BASE);
         registry.roots.reserve(8192);
         registry.wrappers.reserve(128);
         let wrappers = registry.wrappers.capacity();
         registry.trim();
-        assert!(registry.handles.capacity() < 8192);
         assert!(registry.roots.capacity() < 8192);
         assert_eq!(registry.wrappers.capacity(), wrappers);
-        assert_eq!(registry.check(&value), Ok(16));
+        assert_eq!(registry.check(&value), Ok(block.address()));
         let mut todo = vec![];
         registry.roots(&mut todo);
-        assert_eq!(todo, [1]);
+        assert_eq!(todo, [BASE]);
     }
 }
