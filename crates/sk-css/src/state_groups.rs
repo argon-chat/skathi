@@ -240,6 +240,42 @@ const GROUPS: [&str; 6] = ["is", "where", "matches", "any", "-webkit-any", "-moz
 const STATES: [&str; 5] = ["hover", "active", "focus", "focus-visible", "focus-within"];
 const MAX_VARIANTS: usize = 64;
 
+// Lightning CSS prints each :lang() argument as an identifier, losing the empty string
+// when :has() or a state group reparses the selector.
+pub(crate) fn quote_empty_languages(text: String) -> String {
+    if !text.contains(":lang(") {
+        return text;
+    }
+    let b = text.as_bytes();
+    let mut out = String::new();
+    let (mut i, mut from, mut arg) = (0, 0, None);
+    while i < b.len() {
+        match (b[i], arg) {
+            (b'"' | b'\'', _) => i = skip_string(b, i),
+            (b'\\', _) => i += 2,
+            (b':', None) if b[i..].starts_with(b":lang(") => {
+                i += ":lang(".len();
+                arg = Some(i);
+            }
+            (b',' | b')', Some(start)) => {
+                if text[start..i].trim().is_empty() {
+                    out.push_str(&text[from..i]);
+                    out.push_str("\"\"");
+                    from = i;
+                }
+                arg = (b[i] == b',').then_some(i + 1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if from == 0 {
+        return text;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 /// The selectors `text` splits into, or `None` when no group holds a state.
 pub(crate) fn expand(text: &str) -> Option<Vec<String>> {
     let mut done = Vec::new();

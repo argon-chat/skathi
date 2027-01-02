@@ -66,6 +66,34 @@ async function tabToButton(): Promise<Bounds> {
   return b;
 }
 
+test(
+  ":lang() tracks the root and the nearest language in styles and queries",
+  async () => {
+    const check = async (width: number, height: number, inherited: boolean) => {
+      bunExpect(await matches([["pad-inner", ":lang(hy)"]])).toEqual([inherited]);
+      bunExpect(await box("#pad-inner")).toMatchObject({ w: width, h: height });
+    };
+    try {
+      await app.eval('document.documentElement.lang = "HY-am"');
+      await check(64, 48, true);
+      bunExpect(await ids(":root:lang(hy) #pad-inner")).toEqual(["pad-inner"]);
+      await app.eval('document.getElementById("pad").lang = "en"');
+      await check(64, 40, false);
+      await app.eval('document.getElementById("pad").lang = ""');
+      await check(64, 40, false);
+      await app.eval('document.getElementById("pad").removeAttribute("lang")');
+      await check(64, 48, true);
+      await app.eval('document.documentElement.lang = "hye"');
+      await check(40, 40, false);
+    } finally {
+      await app.eval(
+        'document.getElementById("pad").removeAttribute("lang"); document.documentElement.removeAttribute("lang")',
+      );
+    }
+  },
+  T,
+);
+
 describe("focus in a query", () => {
   test(
     "a click focuses a button without showing it; the focus is the only :focus",

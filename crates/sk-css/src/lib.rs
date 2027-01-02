@@ -5249,6 +5249,7 @@ fn matches_from_props(pc: &PseudoClass<'_>) -> bool {
         | PseudoClass::Autofill(_)
         | PseudoClass::Visited
         | PseudoClass::Target
+        | PseudoClass::Lang { .. }
         | PseudoClass::Dir { .. }
         | PseudoClass::Disabled
         | PseudoClass::Enabled
@@ -5424,8 +5425,10 @@ fn reparse_selector(text: &str) -> Option<&'static Selector<'static>> {
 
 fn sel_text(sel: &Selector<'_>) -> String {
     use lightningcss::traits::ToCss;
-    sel.to_css_string(lightningcss::printer::PrinterOptions::default())
-        .unwrap_or_else(|_| "<selector>".into())
+    let text = sel
+        .to_css_string(lightningcss::printer::PrinterOptions::default())
+        .unwrap_or_else(|_| "<selector>".into());
+    state_groups::quote_empty_languages(text)
 }
 
 static CAPTURE_RULE_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -6886,6 +6889,29 @@ mod tests {
     }
 
     #[test]
+    fn lang_matches_whole_subtags_and_extended_ranges() {
+        let german = &[("lang", "de-Latn-DE-1996")];
+        for selector in [
+            ":lang(DE)",
+            ":lang(de-DE)",
+            r#":lang(fr, "de-*-de")"#,
+            r#":lang("*-Latn")"#,
+            r":lang(\*-de)",
+            ":is(:lang(de), .other):not(:lang(de-AT))",
+        ] {
+            assert!(attr_matches(selector, german), "{selector}");
+        }
+        assert!(!attr_matches("[lang|=de-DE]", german));
+        assert!(!attr_matches(":lang(de-DE)", &[("lang", "de-x-DE")]));
+        assert!(!attr_matches(":lang(hy)", &[("lang", "hye")]));
+        assert!(!attr_matches(":lang(hy)", &[("lang", "hy_AM")]));
+        assert!(!attr_matches(":lang(hy)", &[("lang", "hy-")]));
+        assert!(!attr_matches(r#":lang("*")"#, &[]));
+        assert!(attr_matches(r#":lang("*")"#, &[("lang", "und")]));
+        assert!(attr_matches(r#":lang("")"#, &[]));
+    }
+
+    #[test]
     fn attribute_presence_and_exact_value() {
         assert!(attr_matches("[disabled]", &[("disabled", "")]));
         assert!(!attr_matches("[disabled]", &[]));
@@ -7152,7 +7178,7 @@ mod tests {
             ".box:visited",
             ".box:required",
             ".box:target",
-            ".box:lang(en)",
+            ".box:modal",
             ".box::first-line",
         ] {
             let engine = audited(selector);
@@ -7176,6 +7202,8 @@ mod tests {
             ".box:first-child",
             ".box:only-child",
             ":root",
+            ":root:lang(hy)",
+            ".box:lang(en)",
             ".box:empty",
             ".box:not(.other)",
             ".box:is(.box, .other)",
@@ -8826,6 +8854,55 @@ mod tests {
         let author: Vec<_> = rules.iter().filter(|r| r.specificity > 0).collect();
         assert_eq!(author.len(), 1, "{rules:?}");
         assert_eq!(author[0].pseudo, Some("::file-selector-button"));
+    }
+
+    #[test]
+    fn lang_uses_the_nearest_attribute_in_rules_and_queries() {
+        let d = Doc {
+            nodes: vec![
+                ("", "", 0, vec![]),
+                ("html", "", 0, vec![("lang", "HY-am")]),
+                ("p", "", 1, vec![]),
+                ("span", "", 2, vec![("lang", "fr")]),
+                ("b", "", 3, vec![]),
+                ("i", "", 2, vec![("lang", "")]),
+                ("b", "", 5, vec![]),
+            ],
+        };
+        let candidates = refs(&d);
+        for (selector, expected) in [
+            (":root:lang(hy)", vec![0]),
+            (":lang(hy)", vec![0, 1]),
+            (":root:lang(hy) :lang(en, fr)", vec![2, 3]),
+            (r#":lang("")"#, vec![4, 5]),
+            (r#":lang("*")"#, vec![0, 1, 2, 3]),
+            ("[lang|=HY]", vec![0]),
+        ] {
+            let result = query_all(selector, &candidates).unwrap();
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.matched, expected, "{selector}");
+            let engine = audited(selector);
+            assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+            for (index, states) in cascade(&engine, &d, &Env::default()).iter().enumerate() {
+                assert_eq!(
+                    states.base.opacity.is_some(),
+                    expected.contains(&index),
+                    "{selector} on {index}"
+                );
+            }
+        }
+        for invalid in [":lang()", ":lang(en,)", ":lang(*)"] {
+            assert!(query_all(invalid, &candidates).is_err(), "{invalid}");
+        }
+        for selector in [r#"p:has(:lang(""))"#, r#"p:has(:lang(en, "", de))"#] {
+            assert!(supports_condition_text(&format!("selector({selector})")));
+            let engine = audited(selector);
+            assert!(engine.diagnostics.is_empty(), "{:?}", engine.diagnostics);
+            assert_eq!(
+                cascade(&engine, &d, &Env::default())[1].base.opacity,
+                Some(0.5)
+            );
+        }
     }
 
     #[test]

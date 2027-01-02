@@ -34,7 +34,7 @@ const css = (r: CheckReport, file: string) =>
 
 describe("CSS the engine does not apply (SK4xxx)", () => {
   test("unsupported properties, values, selectors and at-rules in a stylesheet", () => {
-    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "6:1:SK4004", "16:1:SK4003"]);
+    expect(css(report(), "src/main.css")).toEqual(["3:3:SK4001", "6:1:SK4004"]);
     expect(css(report(), "src/more.css")).toEqual(["1:1:SK4003"]);
     expect(css(report(), "index.html")).toEqual(["5:7:SK4004"]);
   });
@@ -228,6 +228,8 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(count(".a:not(:hover)")).toBe(0);
     expect(count(".peer:hover ~ .tab, .tab:is(:where(.group):focus *), :is(.a, :unknown)")).toBe(0);
     expect(count("input:required:read-write, details:open::details-content, li::marker")).toBe(0);
+    expect(count(':root:lang(hy) .title, p:lang(en, "fr-CA", "*-Latn")')).toBe(0);
+    expect(count('article:has(p:lang(""))')).toBe(0);
     expect(count("li:nth-child(2 of .x)")).toBe(1);
     expect(count("input:-webkit-autofill")).toBe(0);
     expect(count("p::first-line, p:first-letter")).toBe(2);
@@ -290,8 +292,9 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
   test("Svelte global and Vue scoped selectors are checked as the framework emits them", () => {
     expect(fileFindings("Card.svelte", "<style>:global(.card:hover) .title { color: red }</style>", false)).toEqual([]);
     expect(fileFindings("Card.vue", "<style scoped>.card :deep(.title) { color: red }</style>", false)).toEqual([]);
+    expect(fileFindings("Card.svelte", "<style>:global(.card:lang(en)) { color: red }</style>", false)).toEqual([]);
     expect(
-      fileFindings("Card.svelte", "<style>:global(.card:lang(en)) { color: red }</style>", false).map((d) => d.code),
+      fileFindings("Card.svelte", "<style>:global(dialog:modal) { color: red }</style>", false).map((d) => d.code),
     ).toEqual(["SK4003"]);
   });
 });
