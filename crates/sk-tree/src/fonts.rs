@@ -1693,51 +1693,68 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 pub(crate) fn font_face_blocks(css: &str) -> Vec<&str> {
+    const NAME: &str = "font-face";
     let b = css.as_bytes();
-    if !css.contains("@font-face") && !css.to_ascii_lowercase().contains("@font-face") {
+    if !css.contains('@') {
         return Vec::new();
     }
     let mut out = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    let mut quote = None;
     let mut i = 0;
     while i < b.len() {
-        match b[i] {
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
-            }
-            q @ (b'"' | b'\'') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
+        let c = b[i];
+        i += 1;
+        match c {
+            b'\\' if b[i..].starts_with(b"\r\n") => i += 2,
+            b'\\' => i += 1,
+            _ if quote.is_some() => {
+                if Some(c) == quote || matches!(c, b'\n' | b'\r' | b'\x0c') {
+                    quote = None;
                 }
-                i += 1;
             }
-            b'@' if css
-                .get(i..i + 10)
-                .is_some_and(|s| s.eq_ignore_ascii_case("@font-face")) =>
+            b'"' | b'\'' => quote = Some(c),
+            b'/' if b.get(i) == Some(&b'*') => {
+                i = after_comment(css, i + 1);
+            }
+            b'@' if depth == 0
+                && css
+                    .get(i..i + NAME.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(NAME)) =>
             {
-                let start = i;
-                let Some(open) = css[i..].find('{') else {
-                    break;
-                };
-                let mut j = i + open + 1;
-                let mut quote = 0u8;
-                while j < b.len() {
-                    match (quote, b[j]) {
-                        (0, b'"' | b'\'') => quote = b[j],
-                        (q, c) if q != 0 && c == q => quote = 0,
-                        (0, b'}') => break,
-                        _ => {}
+                start = i - 1;
+                i += NAME.len();
+                while i < b.len() {
+                    match b[i] {
+                        c if c.is_ascii_whitespace() => i += 1,
+                        b'/' if b.get(i + 1) == Some(&b'*') => i = after_comment(css, i + 2),
+                        _ => break,
                     }
-                    j += 1;
                 }
-                let end = (j + 1).min(b.len());
-                out.push(&css[start..end]);
-                i = end;
+                if b.get(i) == Some(&b'{') {
+                    depth = 1;
+                    i += 1;
+                }
             }
-            _ => i += 1,
+            b'{' if depth > 0 => depth += 1,
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(&css[start..i]);
+                }
+            }
+            _ => {}
         }
     }
+    if depth > 0 {
+        out.push(&css[start..]);
+    }
     out
+}
+
+fn after_comment(css: &str, body: usize) -> usize {
+    css[body..].find("*/").map_or(css.len(), |n| body + n + 2)
 }
 
 pub(crate) fn parse_block(block: &str) -> Option<(Descriptors, Vec<Src>)> {
@@ -1935,6 +1952,51 @@ mod tests {
         assert_eq!(blocks.len(), 2, "{blocks:#?}");
         assert!(blocks[0].contains("Alcarin") && blocks[1].contains("Lato"));
         assert!(font_face_blocks(".a { color: red }").is_empty());
+    }
+
+    #[test]
+    fn escaped_selector_punctuation_does_not_hide_faces() {
+        let first = "@font-face{font-family:Brand;src:url(a.woff2)}";
+        let second = "@font-face{font-family:Icons;src:url(b.woff2)}";
+        for selector in [
+            r#".foo\"bar"#,
+            r".foo\'bar",
+            r".\@font-face",
+            r#".foo\\\"bar"#,
+            r#"[data-title="a\"b"]"#,
+        ] {
+            let sheet = format!("{selector}{{}}{first}{second}");
+            assert_eq!(font_face_blocks(&sheet), [first, second], "{selector}");
+            note_sheet(&sheet);
+            assert!(declared("Brand") && declared("Icons"), "{selector}");
+        }
+    }
+
+    #[test]
+    fn escaped_quotes_and_commented_braces_do_not_split_or_join_faces() {
+        let first = r#"@font-face{font-family:"A\"B";src:url('a\'}.woff2')}"#;
+        let second = r#"@FONT-FACE /* { */ {/* } " */font-family:C;src:url(c\}.woff2)}"#;
+        let sheet = format!("{first}{second}");
+        assert_eq!(font_face_blocks(&sheet), [first, second]);
+        note_sheet(&sheet);
+        assert!(declared("A\"B") && declared("C"));
+        assert_eq!(status_of("a'}.woff2"), (Status::Unloaded, false));
+        assert_eq!(status_of("c}.woff2"), (Status::Unloaded, false));
+    }
+
+    #[test]
+    fn only_a_font_face_rule_starts_a_block() {
+        let sheet = r#"
+            .a { content: "\" @font-face { font-family: Fake }"; }
+            /* " @font-face { font-family: Fake } */
+            @font-face-extra { font-family: Fake }
+            @font-face;
+            @media screen { @font-face { font-family: Real; src: url(real.ttf) } }
+        "#;
+        assert_eq!(
+            font_face_blocks(sheet),
+            ["@font-face { font-family: Real; src: url(real.ttf) }"]
+        );
     }
 
     #[test]

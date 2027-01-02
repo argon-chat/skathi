@@ -1364,7 +1364,7 @@ export function tagModuleNamespaces(bundle: string, edits?: Edit[]): { code: str
 
 const IMPORT_RULE = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);/g;
 
-const CSS_URL = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+const CSS_URL = /\\.|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(['"]?)([^'")]*)\1\s*\)/gis;
 
 /**
  * Rewrites a sheet's relative `url()`s as Vite does: resolved against the sheet's file and made
