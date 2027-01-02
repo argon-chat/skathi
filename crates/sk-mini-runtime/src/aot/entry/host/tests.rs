@@ -325,3 +325,56 @@ fn structured_clone_preserves_array_methods_holes_and_references() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn native_frames_keep_arguments_and_receiver_across_reentry() {
+    use redjs::webapi::util as u;
+    use std::ffi::c_void;
+
+    #[redjs::host_fn]
+    unsafe fn inspect(g: *mut c_void, frame: *mut c_void) -> u64 {
+        // SAFETY: the owner keeps the frame and its arguments live across the nested call.
+        unsafe {
+            let count = u::cf_argc(frame);
+            if count == 0 {
+                return u::cf_this(frame);
+            }
+            let nested = u::call(
+                g,
+                u::cf_arg(frame, 0),
+                u::UNDEF,
+                &[u::enc_i32(count as i32)],
+            );
+            u::enc_bool(
+                nested == Ok(u::cf_this(frame))
+                    && u::cf_arg(frame, count - 1) == u::cf_this(frame)
+                    && u::cf_arg(frame, count) == u::UNDEF,
+            )
+        }
+    }
+
+    fixture(
+        r#"(inspect) {
+            const receiver = {};
+            const bound = inspect.bind(receiver);
+            const check = (n) => (count) => count === n ? bound() : null;
+            const proxy = new Proxy(bound, {});
+            return bound() === receiver && bound(check(2), receiver)
+                && proxy(check(8), 1, 2, 3, 4, 5, 6, receiver)
+                && inspect.bind(receiver, check(9))(1, 2, 3, 4, 5, 6, 7, receiver);
+        }"#,
+        |m, f| {
+            // SAFETY: the callback and its reentrant calls use this pinned instance.
+            unsafe {
+                let g = m.context();
+                let fun = u::make_fn(g, "inspect", 0, inspect);
+                u::define(g, redjs::glue::rjs_global(g), "inspect", fun, 0);
+                m.import_global("inspect").unwrap();
+                let arg = m.global("inspect").unwrap();
+                m.collect(true);
+                assert_eq!(m.call(f, &[arg]).unwrap().as_bool(), Some(true));
+            }
+        },
+    );
+}

@@ -76,11 +76,22 @@ impl Vm {
     }
 
     pub(crate) fn construct_host_handle(&mut self, ctor: V, args: &[u64]) -> Result<V, String> {
-        let args = args
-            .iter()
-            .map(|&v| self.host_value(v))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = self.dispatch(ctor, U, &args, ctor);
+        self.dispatch_image_args(ctor, U, args, ctor)
+    }
+
+    fn dispatch_image_args(&mut self, fun: V, this: V, args: &[u64], ctor: V) -> Result<V, String> {
+        let mut inline = [U; super::INLINE_ARGS];
+        let mut overflow;
+        let values = if let Some(slice) = inline.get_mut(..args.len()) {
+            slice
+        } else {
+            overflow = vec![U; args.len()];
+            &mut overflow[..]
+        };
+        for (slot, &arg) in values.iter_mut().zip(args) {
+            *slot = self.host_value(arg)?;
+        }
+        let result = self.dispatch(fun, this, values, ctor);
         self.host_result(result)
     }
 
@@ -120,25 +131,17 @@ impl Vm {
 
     pub(crate) fn call_host(
         &mut self,
-        callee: u64,
+        function: V,
         this: u64,
         global: u64,
         args: &[u64],
     ) -> Result<u64, String> {
-        let Some(&NativeCell::Method(_, function)) = self.native_cell(callee) else {
-            return Err("Invalid AOT host callee.".into());
-        };
         let receiver = if this == global {
             self.global
         } else {
             self.host_value(this)?
         };
-        let args = args
-            .iter()
-            .map(|&v| self.host_value(v))
-            .collect::<Result<Vec<_>, _>>()?;
-        let value = self.call(function, receiver, &args);
-        let value = self.host_result(value)?;
+        let value = self.dispatch_image_args(function, receiver, args, U)?;
         // The image reads a JSArray's butterfly directly. Only fresh results may be copied.
         if matches!(self.cell(value), Some(Cell::List(_))) && self.returns_fresh_array(function) {
             return crate::aot::entry::array_result(self, value);

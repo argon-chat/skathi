@@ -8,6 +8,7 @@ use crate::aot::cell::Words;
 use crate::aot::{layout::GENERIC_HOST_CLASS, word};
 use crate::engine::V;
 use redjs::webapi::util::{cf_argc, cf_this};
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::ffi::c_void;
 
@@ -50,11 +51,11 @@ pub(super) struct Bindings {
     pub(super) host_roots: Vec<Value>,
     adapter: Option<HostTemplates>,
     classes: HashMap<&'static str, Binding>,
-    prototypes: HashMap<V, &'static str>,
-    pub(super) constructors: HashMap<u32, &'static super::builtin::Registration>,
-    pub(super) handlers: HashMap<u32, super::builtin::Handler>,
-    pub(super) dispatch: HashMap<u64, u32>,
-    pub(super) intrinsics: HashMap<u32, Value>,
+    prototypes: FxHashMap<V, &'static str>,
+    pub(super) constructors: FxHashMap<u32, &'static super::builtin::Registration>,
+    pub(super) handlers: FxHashMap<u32, super::builtin::Handler>,
+    pub(super) dispatch: FxHashMap<u64, u32>,
+    pub(super) intrinsics: FxHashMap<u32, Value>,
 }
 
 pub(super) fn executable(constructor: bool) -> Box<[u64; 8]> {
@@ -471,16 +472,6 @@ impl Calls<'_> {
         new_target: u64,
         args: &[u64],
     ) -> Result<u64, String> {
-        if let Some(&NativeCell::Method(_, handle)) = self.vm.native_cell(callee)
-            && self.vm.is_host_constructor(handle)
-        {
-            let value = self.vm.construct_host_handle(handle, args)?;
-            let bits = self.bindings.wrap(self.vm, value)?;
-            if let Some(proto) = self.vm.host_parent(value) {
-                self.cache_host_prototype(bits, proto)?;
-            }
-            return Ok(bits);
-        }
         self.dispatch_host(callee, new_target, args, true)
     }
 
@@ -500,66 +491,84 @@ impl Calls<'_> {
         args: &[u64],
         constructing: bool,
     ) -> Result<u64, String> {
-        if let Some(result) = super::module::dispatch(self, callee, args, constructing) {
-            return result;
-        }
-        if let Some(proxy) = super::proxy::of(self, callee) {
-            return proxy.apply(self, receiver, args);
-        }
-        if matches!(self.vm.native_cell(callee), Some(NativeCell::Closure(_))) {
-            return self.invoke_callback(callee, receiver, args);
-        }
-        if let Some(NativeCell::Bound(words)) = self.vm.native_cell(callee) {
-            if words[4] == 0 {
-                return super::proxy::revoke(self, callee);
+        let function = match self.vm.native_cell(callee) {
+            Some(NativeCell::Closure(_)) => return self.invoke_callback(callee, receiver, args),
+            Some(NativeCell::Bound(words)) => {
+                let (target, this) = (words[4], words[5]);
+                if target == 0 {
+                    return super::proxy::revoke(self, callee);
+                }
+                if words.len() == 6 {
+                    return self.host_call(target, this, args);
+                }
+                let mut values = Vec::with_capacity(words.len() - 6 + args.len());
+                values.extend_from_slice(&words[6..]);
+                values.extend_from_slice(args);
+                return self.host_call(target, this, &values);
             }
-            let (target, this) = (words[4], words[5]);
-            let mut values = words[6..].to_vec();
-            values.extend_from_slice(args);
-            return self.host_call(target, this, &values);
-        }
-        if let Some((name, binding)) = self
-            .bindings
-            .classes
-            .iter()
-            .find(|(_, b)| b.constructor.bits == callee)
-        {
-            if !constructing {
+            Some(NativeCell::Method(_, function)) => *function,
+            _ => {
+                if let Some(proxy) = super::proxy::of(self, callee) {
+                    return proxy.apply(self, receiver, args);
+                }
+                return Err("Invalid AOT host callee.".into());
+            }
+        };
+        if function == crate::engine::U {
+            if let Some(&id) = self.bindings.dispatch.get(&callee) {
+                return self.call_builtin(id, receiver, args, constructing);
+            }
+            if let Some(result) = super::module::dispatch(self, callee, args, constructing) {
+                return result;
+            }
+        } else if self.vm.is_host_constructor(function) {
+            if constructing {
+                let value = self.vm.construct_host_handle(function, args)?;
+                let bits = self.bindings.wrap(self.vm, value)?;
+                if let Some(proto) = self.vm.host_parent(value) {
+                    self.cache_host_prototype(bits, proto)?;
+                }
+                return Ok(bits);
+            }
+            if let Some((name, _)) = self
+                .bindings
+                .classes
+                .iter()
+                .find(|(_, b)| b.constructor.bits == callee)
+            {
                 return Err(format!("The {name} constructor requires new."));
             }
-            let target = self.vm.construct_host(name, args)?;
-            let cell = NativeCell::Host(binding.receiver.clone(), target);
-            let bits = self.vm.alloc_image_cell(cell)?;
-            self.vm
-                .native_cells
-                .prototypes
-                .insert(bits, binding.prototype.bits);
-            self.vm.bind_wrapper(target, bits);
-            return Ok(bits);
-        }
-        if let Some(&id) = self.bindings.dispatch.get(&callee) {
-            if let Some(registration) = self.bindings.constructors.get(&id) {
-                let name = registration.spec.name;
-                let handler = if constructing {
-                    registration.construct.ok_or_else(|| {
-                        format!("{name} is not a constructor. Call {name} without new.")
-                    })?
-                } else {
-                    registration
-                        .call
-                        .ok_or_else(|| format!("The {name} constructor requires new."))?
-                };
-                return handler(self, id, receiver, args);
-            }
-            if constructing {
-                return Err("The AOT method is not a constructor.".into());
-            }
-            return self.intrinsic(id, receiver, args);
         }
         let handle = self
             .vm
-            .call_host(callee, receiver, self.globals.object.bits, args)?;
+            .call_host(function, receiver, self.globals.object.bits, args)?;
         self.bindings.wrap(self.vm, handle)
+    }
+
+    fn call_builtin(
+        &mut self,
+        id: u32,
+        receiver: u64,
+        args: &[u64],
+        constructing: bool,
+    ) -> Result<u64, String> {
+        if let Some(registration) = self.bindings.constructors.get(&id) {
+            let name = registration.spec.name;
+            let handler = if constructing {
+                registration.construct.ok_or_else(|| {
+                    format!("{name} is not a constructor. Call {name} without new.")
+                })?
+            } else {
+                registration
+                    .call
+                    .ok_or_else(|| format!("The {name} constructor requires new."))?
+            };
+            return handler(self, id, receiver, args);
+        }
+        if constructing {
+            return Err("The AOT method is not a constructor.".into());
+        }
+        self.intrinsic(id, receiver, args)
     }
 
     pub(super) fn host_get(
