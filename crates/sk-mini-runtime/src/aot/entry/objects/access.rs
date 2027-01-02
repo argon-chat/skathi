@@ -19,6 +19,7 @@ const FILLED_AT_BIRTH: u8 = 1;
 const RAW_AT_BIRTH: u8 = 1 << 1;
 const HELD_FILLED: u8 = 1 << 5;
 const OUT_OF_LINE: u8 = 1 << 1;
+const LIBRARY_ACCESSORS: u8 = 1 << 2;
 const MAY_EXIST_WITHOUT_STORAGE: u8 = 1 << 4;
 const CAPTURES_OBJECT: u8 = 1 << 5;
 const PRIVATE: u8 = 1 << 6;
@@ -353,6 +354,20 @@ pub(super) fn field_row(
     location: Location,
 ) -> Result<Option<[u8; FIELD_SIZE]>, String> {
     Ok(Field::lookup(c, o, key, location)?.map(|field| field.row))
+}
+
+pub(in crate::aot::entry) fn boxed_offset(c: &Calls<'_>, o: &Words, key: u32) -> Option<u32> {
+    if Header::kind(o[0]) != ty::COMPILED_OBJECT || o[1] & FIELD_OUTSIDE_SLOT != 0 {
+        return None;
+    }
+    let field = Field::lookup(c, o, key, Location::Inline).ok()??;
+    if field.row[4] & (BRAND | LIBRARY_ACCESSORS | MAY_EXIST_WITHOUT_STORAGE) != 0
+        || field.row[5] & ACCESSOR != 0
+    {
+        return None;
+    }
+    let index = field.slot(o).ok()??.boxed_word()?;
+    (o[index] != 0).then_some((index * 8) as u32)
 }
 
 pub(in crate::aot::entry) fn resolved_own(

@@ -93,10 +93,10 @@ unsafe fn fill_site_answers(
 ) {
     // SAFETY: the stub requests an answer for this instance's property read.
     let c = unsafe { calls(instance) };
-    if usage & 0xff == 0
-        && let Some(NativeCell::Object(o) | NativeCell::Host(o, _)) = c.vm.native_cell(base)
-    {
-        c.layout.cache_read(o[0] as u32, key, distance);
+    if let Some(NativeCell::Object(o) | NativeCell::Host(o, _)) = c.vm.native_cell(base) {
+        let field = super::objects::boxed_offset(c, o, key);
+        c.layout
+            .cache_read(o[0] as u32, key, distance, usage as u8, field);
     }
 }
 

@@ -7,7 +7,7 @@ use crate::aot::cell::Words;
 use crate::aot::{range, word, PROGRAM_TABLES};
 
 mod access;
-pub(super) use access::{resolved_own, FieldCache};
+pub(super) use access::{boxed_offset, resolved_own, FieldCache};
 mod extension;
 mod fields;
 mod leaf;

@@ -68,6 +68,7 @@ impl Image<'_> {
 const PAGE: usize = 16 * 1024;
 const PREFIX: usize = 1024 * 1024;
 const SITE_DISTANCE: usize = 0x94000 / 8;
+const MISSES_DISTANCE: usize = SITE_DISTANCE + 65536 / 8;
 const EMPTY_SITE_INDICES: u64 = 0x0002_0002_0002_0002;
 const RELEASED_FRAMES: std::ops::Range<usize> = 0x2648 / 8..0x2688 / 8;
 const FUNCTIONS_AS_BUILT: std::ops::Range<usize> = 0x2a88 / 8..0x3288 / 8;
@@ -408,7 +409,7 @@ impl Layout {
             plane: vec![0; width],
             width,
             pair_misses: vec![0; 0x8000],
-            site_misses: vec![u16::MAX; 4096],
+            site_misses: vec![0; 4096],
             key_runs: vec![[0; 4]; 2048 + 512],
             // SetPrototypeOf probes the same hash in both halves before calling the host.
             literal_prototypes: vec![[0, 0]; 2 * 1024],
@@ -875,30 +876,54 @@ impl Layout {
         }
         let row = self.rows[structure as usize >> 6] as usize;
         let slot = self.plane[row + key as usize];
-        if key == 0 || slot >> 48 != u64::from(key) {
+        // Slot::Value sign-extends the inline word index from 16 bits.
+        if key == 0 || slot >> 48 != u64::from(key) || slot as u32 > i16::MAX as u32 {
             return;
         }
         let index = self.base + (self.cache_start + distance) / 8;
         // Slot::Value with isOwn, an inline word index and no separate holder.
         self.words[index] = structure as u64 | (1 << 32) | (4 << 40) | (slot << 48);
         self.words[index + 1] = 0;
+        // The native counter underflows before requesting a refill.
+        self.site_misses[(cache >> 4) & 4095] = 31;
     }
 
-    pub(super) fn cache_read(&mut self, structure: u32, key: u32, distance: u32) {
-        let row = self.rows[structure as usize >> 6] as usize;
-        let i = (distance as usize).wrapping_sub(self.first_index) / 2;
-        if row == 0
-            || i >= self.sites.len()
+    pub(super) fn cache_read(
+        &mut self,
+        structure: u32,
+        key: u32,
+        distance: u32,
+        usage: u8,
+        field: Option<u32>,
+    ) {
+        let offset = (distance as usize).wrapping_sub(self.first_index);
+        let i = offset / 2;
+        if !offset.is_multiple_of(2)
+            || self.sites.get(i).copied().map(u32::from) != Some(key)
+            || key == 0
             || key >= u16::MAX.into()
-            || self.sites[i] as u32 != key
             || key as usize >= self.width
+            || self.rows[structure as usize >> 6] == 0
         {
             return;
         }
-        let slot = self.plane[row + key as usize];
-        if key == 0 || slot >> 48 != u64::from(key) {
+        // Both in-cell forms take byte offsets. The storage handler for a field-name
+        // read would instead dereference the object's butterfly, which Mini leaves null.
+        const OWN_FIELD_IN_CELL: u32 = 3;
+        const OWN_VALUE_IN_CELL: u32 = 6;
+        let (form, operand) = if let Some(bytes) = field {
+            (OWN_FIELD_IN_CELL, bytes)
+        } else if let Some(slot) = self.slot(structure, key) {
+            (OWN_VALUE_IN_CELL, slot as u32 * 8)
+        } else {
             return;
-        }
+        };
+        let default_form = match usage {
+            0 => 0,
+            3 => OWN_FIELD_IN_CELL,
+            _ => return,
+        };
+        let answer = structure | (form ^ default_form);
         // SiteAnswers has separate shape and structure words. Indices count 8-byte words.
         let index = 4 + 2 * i;
         if index > u16::MAX as usize {
@@ -906,10 +931,13 @@ impl Layout {
         }
         self.words[self.base - SITE_DISTANCE + index] = NO_SHAPE;
         self.words[self.base - SITE_DISTANCE + index + 1] =
-            structure as u64 | ((slot as u32 as u64) << 32);
+            u64::from(answer) | (u64::from(operand) << 32);
         let word = &mut self.words[self.base + self.first_index / 8 + i / 4];
         let shift = i % 4 * 16;
         *word = (*word & !(0xffff << shift)) | ((index as u64) << shift);
+        // A byte counts groups of 32 misses. Leaving it underflowed delays a refill by 8192.
+        let misses = &mut self.words[self.base - MISSES_DISTANCE + (distance as u16 as usize / 8)];
+        *misses &= !(0xffff << ((distance & 6) * 8));
     }
 
     pub(super) fn regexp_output(&mut self, count: usize) -> &mut [u64] {
@@ -979,8 +1007,8 @@ impl Layout {
         w[RELEASED_ARRAYS].fill(0);
         w[LAST_MAP_LOOKUP].fill(0);
         w[FREE_BUILDER] = 0;
+        // The SiteAnswers beyond this range contain only structure IDs and offsets.
         w[self.cache_start / 8..self.first_index / 8].fill(0);
-        w[self.first_index / 8..].fill(EMPTY_SITE_INDICES);
     }
 
     pub(super) fn visit_roots(&mut self, mut visit: impl FnMut(u64)) {
@@ -1140,6 +1168,64 @@ mod tests {
             bytes.extend(data);
         }
         bytes
+    }
+
+    #[test]
+    fn read_sites_keep_in_cell_offsets_across_gc_and_miss_after_guarding() {
+        let mut bytes = image_bytes();
+        let program = word(&bytes, SECTIONS + PROGRAM_TABLES * 8) as usize;
+        bytes[program + 20..program + 24].copy_from_slice(&2u32.to_le_bytes());
+        let at = SECTIONS + NAMES_OF_SITES * 8;
+        let start = bytes.len() as u32;
+        bytes[at..at + 4].copy_from_slice(&start.to_le_bytes());
+        bytes[at + 4..at + 8].copy_from_slice(&4u32.to_le_bytes());
+        bytes.extend([2, 0, 4, 0]);
+        let image = Image {
+            bytes: &bytes,
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        let mut object = layout
+            .object(None, vec![2, 4], &[UNDEF, enc_i32(42)])
+            .unwrap();
+        let id = object[0] as u32;
+        let first = layout.first_index as u32;
+        let indices = layout.base + layout.first_index / 8;
+        let answers = layout.base - SITE_DISTANCE;
+        let misses = layout.base - MISSES_DISTANCE + first as u16 as usize / 8;
+        layout.words[misses] = u64::MAX;
+        layout.cache_read(id, 4, first, 0, None);
+        layout.cache_read(id, 2, first + 1, 0, None);
+        layout.cache_read(id, 2, first, 1, None);
+        assert_eq!(layout.words[indices], EMPTY_SITE_INDICES);
+        layout.cache_read(id, 2, first, 0, None);
+        layout.cache_read(id, 4, first + 2, 3, None);
+        layout.visit_roots(|_| {});
+        assert_eq!(layout.words[indices] as u32, 4 | (6 << 16));
+        assert_eq!(layout.words[misses], u64::MAX << 32);
+        assert_eq!(layout.words[answers + 5], u64::from(id | 6) | (16 << 32));
+        assert_eq!(
+            layout.words[answers + 7],
+            u64::from(id | (6 ^ 3)) | (24 << 32)
+        );
+        layout.guard_stores(&mut object).unwrap();
+        let guarded = object[0] as u32;
+        assert_ne!(guarded, id);
+        layout.cache_read(guarded, 4, first + 2, 3, Some(24));
+        assert_eq!(layout.words[answers + 7] as u32 & !15, id);
+        layout.cache_read(id, 4, first + 2, 3, Some(24));
+        assert_eq!(layout.words[answers + 7], u64::from(id) | (24 << 32));
+
+        let cache = layout.base + layout.cache_start / 8;
+        let address = layout.words.as_ptr().wrapping_add(cache) as usize;
+        let row = layout.rows[id as usize >> 6] as usize;
+        layout.plane[row + 2] = (2 << 48) | 0x8000;
+        layout.cache_inline(id, 2, address);
+        assert_eq!(layout.words[cache], 0);
+        layout.plane[row + 2] = (2 << 48) | 0x7fff;
+        layout.cache_inline(id, 2, address);
+        assert_eq!(layout.words[cache] >> 48, 0x7fff);
     }
 
     #[test]
