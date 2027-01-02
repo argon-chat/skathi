@@ -190,4 +190,51 @@ pub(super) fn install(table: &mut RuntimeTable) {
     table.slots = crate::aot::abi::runtime_operations!(guards);
     let pointers = op::HANDLE_EXCEPTION..op::RAW_TO_STRING;
     table.slots[pointers.clone()].copy_from_slice(&table.handlers[pointers]);
+
+    // These leaves cannot set Calls::failed. The arm64 guard also saves x9..x15.
+    #[cfg(target_arch = "x86_64")]
+    for slot in [
+        op::BARRIER_SLOW,
+        op::REMEMBER_ELEMENT,
+        op::REMEMBER_OBJECTS,
+        op::FILL_SITE_CACHE,
+        op::FILL_SITE_ANSWERS,
+        op::CLAIM_READ_GROUP_ROW,
+        op::TO_BOOLEAN,
+        op::TYPE_OF,
+        op::IS_CALLABLE,
+    ] {
+        #[cfg(unix)]
+        if crate::aot::abi::preserve_most(slot) {
+            continue;
+        }
+        if !crate::aot::abi::CAN_COLLECT[slot] && !crate::aot::abi::CAN_THROW[slot] {
+            table.slots[slot] = table.handlers[slot];
+        }
+    }
+}
+
+#[test]
+fn direct_operations_need_no_poll_or_exception_translation() {
+    use crate::aot::abi;
+    let mut table = RuntimeTable::default();
+    install(&mut table);
+    for (slot, &entry) in table.slots.iter().enumerate() {
+        if (op::HANDLE_EXCEPTION..op::RAW_TO_STRING).contains(&slot)
+            || entry != table.handlers[slot]
+        {
+            continue;
+        }
+        assert!(
+            !abi::CAN_COLLECT[slot] && !abi::CAN_THROW[slot],
+            "{}",
+            abi::OPERATIONS[slot]
+        );
+        #[cfg(all(unix, target_arch = "x86_64"))]
+        assert!(!abi::preserve_most(slot));
+    }
+    assert_ne!(
+        table.slots[op::STOP_AT_NATIVE_RESULT],
+        table.handlers[op::STOP_AT_NATIVE_RESULT]
+    );
 }
