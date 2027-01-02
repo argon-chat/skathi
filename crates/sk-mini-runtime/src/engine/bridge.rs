@@ -1,6 +1,7 @@
 #![allow(non_snake_case, unsafe_op_in_unsafe_fn)]
 use super::*;
 use redjs::{ffi, glue, trim};
+use rustc_hash::FxHashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
 type G = *mut c_void;
@@ -43,11 +44,11 @@ pub(super) struct Bridge {
     resources: Option<std::sync::Arc<redjs::webapi::isolate::ResourceBytes>>,
     pub(super) classes: classes::Classes,
 
-    pub(super) strings: HashMap<V, Box<[u16]>>,
+    pub(super) strings: FxHashMap<V, Box<[u16]>>,
     weak: lifetime::WeakState,
-    pub(super) side: HashMap<V, Object>,
+    pub(super) side: FxHashMap<V, Object>,
     async_iterator: V,
-    pub(super) weak_refs: HashMap<V, V>,
+    pub(super) weak_refs: FxHashMap<V, V>,
     pub(super) gc_count: u64,
     pub(super) installing: bool,
     pub(super) calls: usize,

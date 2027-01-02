@@ -7,7 +7,7 @@ use crate::aot::cell::Words;
 use crate::aot::{range, word, PROGRAM_TABLES};
 
 mod access;
-pub(super) use access::{resolved_own, FieldCache};
+pub(super) use access::{boxed_offset, resolved_own, FieldCache};
 mod extension;
 mod fields;
 mod leaf;
@@ -44,9 +44,9 @@ pub(super) fn fields<'a>(image: &Image<'a>, shape: u32) -> Result<&'a [u8], Stri
         .ok_or_else(|| "Invalid AOT field records.".into())
 }
 
-struct Allocation {
+pub(super) struct Allocation {
     header: Header,
-    parent: Option<u64>,
+    constructed: bool,
     order_and_shape: u64,
     len: usize,
     kind: u8,
@@ -149,14 +149,9 @@ impl Allocation {
                 u64::from(shape.wrapping_neg() & unmarked) << 32 | u64::from(word(form, 0));
             c.layout.compiled_header(record, keys, extension)?
         };
-        let parent = if form[7] & 2 != 0 {
-            super::classes::allocation_prototype(c, number)?
-        } else {
-            None
-        };
         Ok(Self {
             header,
-            parent,
+            constructed: form[7] & 2 != 0,
             kind,
             len,
             order_and_shape,
@@ -165,10 +160,26 @@ impl Allocation {
         })
     }
 
+    fn for_site<'a>(c: &'a mut Calls<'_>, number: u32) -> Result<&'a Self, String> {
+        let index = number as usize % c.constants.allocations.len();
+        if !matches!(&c.constants.allocations[index], Some((site, _)) if *site == number) {
+            let allocation = Self::read(c, number)?;
+            c.constants.allocations[index] = Some((number, allocation));
+        }
+        Ok(&c.constants.allocations[index].as_ref().unwrap().1)
+    }
+
     fn allocate(c: &mut Calls<'_>, number: u32, body: Option<&[u8]>) -> Result<u64, String> {
-        let allocation = Self::read(c, number)?;
-        let parent = allocation.parent;
-        let address = c.vm.alloc_image_cell(allocation.cell(body)?)?;
+        let allocation = Self::for_site(c, number)?;
+        let constructed = allocation.constructed;
+        let cell = allocation.cell(body)?;
+        // A constructor's prototype can change between allocations at the same site.
+        let parent = if constructed {
+            super::classes::allocation_prototype(c, number)?
+        } else {
+            None
+        };
+        let address = c.vm.alloc_image_cell(cell)?;
         #[cfg(feature = "gc-profile")]
         c.vm.record_allocation_site(address, number);
         if let Some(proto) = parent {
@@ -177,7 +188,7 @@ impl Allocation {
         Ok(address)
     }
 
-    fn cell(self, body: Option<&[u8]>) -> Result<NativeCell, String> {
+    fn cell(&self, body: Option<&[u8]>) -> Result<NativeCell, String> {
         if self.kind == CLOSURE {
             if body.is_some() {
                 return Err("Unsupported template for an AOT function.".into());
@@ -187,7 +198,7 @@ impl Allocation {
         let first = if self.kind == ENVIRONMENT { 1 } else { 2 };
         let mut words = Words::new(self.len);
         words[0] = self.header.bits();
-        words.narrow_fields(self.narrow);
+        words.narrow_fields(self.narrow.clone());
         if first == 2 {
             words[1] = self.order_and_shape;
         }
@@ -199,7 +210,7 @@ impl Allocation {
                 *slot = u64::from_le_bytes(*bytes);
             }
         } else {
-            for slot in self.empty_slots {
+            for slot in &self.empty_slots {
                 slot.write(&mut words, 0)?;
             }
         }
@@ -257,7 +268,7 @@ unsafe fn allocate_template(instance: InstancePtr, number: u32, body: usize) -> 
 unsafe fn allocation_header(instance: InstancePtr, number: u32) -> u64 {
     // SAFETY: the requesting stub belongs to this instance.
     let c = unsafe { calls(instance) };
-    Allocation::read(c, number)
+    Allocation::for_site(c, number)
         .map(|a| a.header.bits())
         .unwrap_or_else(|e| c.fail(e))
 }
@@ -551,6 +562,9 @@ pub(super) fn assign(
     value: u64,
     strict: bool,
 ) -> Result<(), String> {
+    if overwrite(c, base, key, value).is_some() {
+        return Ok(());
+    }
     let target = super::boxed::object(c, base)?;
     if !set(c, target, key, value, base)? && strict {
         return Err(format!(
@@ -561,6 +575,36 @@ pub(super) fn assign(
         ));
     }
     Ok(())
+}
+
+fn overwrite(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Option<()> {
+    let cell @ NativeCell::Object(o) = c.vm.native_cell(base)? else {
+        return None;
+    };
+    if Header::kind(o[0]) != ty::FINAL_OBJECT
+        || base == c.globals.object.bits
+        || c.is_namespace(base)
+    {
+        return None;
+    }
+    let slot = c.layout.slot(o[0] as u32, key);
+    let old = match slot {
+        Some(i) => o[i],
+        None => access::extra(c, base, key)?,
+    };
+    if old == 0 || !descriptors::writable_data(c, base, key, Some(cell), old) {
+        return None;
+    }
+    if let Some(i) = slot {
+        let NativeCell::Object(o) = c.vm.native_cell_mut(base)? else {
+            return None;
+        };
+        o[i] = value;
+    } else {
+        *c.vm.native_cells.members.get_mut(&base)?.get_mut(&key)? = value;
+        c.vm.native_store(base);
+    }
+    Some(())
 }
 
 pub(super) fn set(
@@ -667,7 +711,6 @@ pub(super) fn store_with_descriptor(
         && let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base)
     {
         o[slot] = value;
-        c.vm.native_store(base);
         return Ok(());
     }
     if access::store_named(c, base, key, value, non_default)? {
@@ -684,7 +727,6 @@ pub(super) fn store_with_descriptor(
     {
         if c.layout.name(&c.image, key).as_deref() == Some("lastIndex") {
             o[3] = value;
-            c.vm.native_store(base);
             return Ok(());
         }
         // IsPristine permits generated reads to bypass shadowed prototype accessors.
@@ -701,13 +743,20 @@ pub(super) fn store_with_descriptor(
             }
             return Ok(());
         }
-        if !has_added
+        if !non_default
+            && !has_added
             && !c.layout.guarded(structure)
             && Header::kind(o[0]) == ty::FINAL_OBJECT
             && o.len() < 64
         {
             return c.layout.store(o, key, value);
         }
+    }
+    if !has_added
+        && let NativeCell::Object(o) = receiver
+        && Header::kind(o[0]) == ty::FINAL_OBJECT
+    {
+        c.layout.guard_additions(o)?;
     }
     let old =
         c.vm.native_cells
@@ -1171,7 +1220,7 @@ mod tests {
         record[44..48].copy_from_slice(&12u32.to_le_bytes());
         let allocation = Allocation {
             header: Header::environment(1),
-            parent: None,
+            constructed: false,
             order_and_shape: 0,
             len: 2,
             kind: ENVIRONMENT,

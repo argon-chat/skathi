@@ -5,9 +5,9 @@ use redjs::{
     capi::{self, JSTypedArrayBytesDeallocator, JSValueRef},
     glue::{brand, RjsAbInfo, RjsBrandInfo, RjsHeldBytes, RjsTaInfo, BAD_ARG, OK},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     cell::UnsafeCell,
-    collections::{HashMap, HashSet},
     ptr::{self, null_mut},
     rc::Rc,
     sync::{
@@ -270,16 +270,16 @@ impl BufferUsage {
 
 #[derive(Default)]
 pub(crate) struct Buffers {
-    buffers: HashMap<V, Option<Rc<Bytes>>>,
-    views: HashMap<V, View>,
-    pinned: HashMap<V, Rc<Bytes>>,
+    buffers: FxHashMap<V, Option<Rc<Bytes>>>,
+    views: FxHashMap<V, View>,
+    pinned: FxHashMap<V, Rc<Bytes>>,
     local: Arc<AtomicU64>,
     external: Arc<AtomicU64>,
     leased: Arc<AtomicU64>,
 }
 impl Buffers {
     pub(crate) fn typed_bytes(&self) -> usize {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         self.views
             .values()
             .filter(|view| view.k != DATA_VIEW && seen.insert(view.ab))
@@ -1453,6 +1453,22 @@ fn views_have_constant_heap_cost_and_keep_only_their_owner_alive() {
     assert!(!m.is_buffer(ab));
     assert!(!m.bridge.buffers.pinned.contains_key(&large));
     assert_eq!(m.bridge.buffers.byte_usage(), 0);
+}
+
+#[test]
+fn data_view_keeps_its_buffer_alive_through_minor_and_incremental_collections() {
+    let mut m = Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+    let ab = m.aot_array_buffer(8, None).unwrap();
+    let view = m.aot_typed_new(DATA_VIEW, &[ab, num(2.)]).unwrap();
+    m.scoped_roots(&[view], |m| {
+        m.collect(false);
+        assert_eq!(m.aot_buffer_length(ab), Ok(8));
+        m.collect_incremental();
+        assert_eq!(m.get(view, "buffer"), ab);
+        assert_eq!(m.aot_view_bytes(view).unwrap().len(), 6);
+    });
+    m.collect(true);
+    assert!(!m.is_buffer(ab));
 }
 
 #[test]

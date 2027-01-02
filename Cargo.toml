@@ -364,6 +364,7 @@ sk-devtools-client.opt-level = 3
 sk-capi.opt-level = 3
 sk-iot-host = { opt-level = 3, strip = "symbols" }
 sk-runtime.opt-level = 3
+sk-mini-runtime.opt-level = 3
 sk-storage.opt-level = 3
 sk-tree.opt-level = 3
 sk-css.opt-level = 3
@@ -404,6 +405,7 @@ panic = "abort"
 
 [profile.compact.package]
 sk-app.opt-level = "s"
+sk-mini-runtime.opt-level = "s"
 skathi-gpui.opt-level = "s"
 skathi-gpui-windows.opt-level = "s"
 sk-css.opt-level = "s"

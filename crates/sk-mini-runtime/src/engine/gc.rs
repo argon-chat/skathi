@@ -506,7 +506,10 @@ impl Vm {
         {
             todo.extend(self.native_cells.handle(bits));
         }
-        self.bridge.buffers.trace(v, todo);
+        // DataView uses an ordinary object. Other buffer views have their own cell kind.
+        if matches!(self.heap[i], Some(Cell::Obj(_) | Cell::Typed)) {
+            self.bridge.buffers.trace(v, todo);
+        }
         // Tracing an untouched host function must not materialize its property maps.
         if let Some(Cell::Host(_, _, props)) = &self.heap[i]
             && props.object.get().is_none()
@@ -558,7 +561,11 @@ impl Vm {
         }
     }
 
-    fn occupied(&self, i: usize) -> bool {
+    #[inline]
+    fn needs_mark(&self, marked: &[bool], i: usize) -> bool {
+        if marked.get(i) == Some(&true) {
+            return false;
+        }
         let valid = self.heap.get(i).is_some_and(Option::is_some);
         assert!(valid || !self.gc.verify, "Dangling handle {i}");
         valid
@@ -574,7 +581,7 @@ impl Vm {
     fn mark_strong(&self, marked: &mut [bool], todo: &mut Vec<V>) {
         while let Some(v) = todo.pop() {
             let Some(i) = idx(v) else { continue };
-            if !self.occupied(i) || marked[i] {
+            if !self.needs_mark(marked, i) {
                 continue;
             }
             marked[i] = true;
@@ -612,7 +619,7 @@ impl Vm {
         }
         while let Some(v) = todo.pop() {
             let Some(i) = idx(v) else { continue };
-            if !self.occupied(i) || marked[i] {
+            if !self.needs_mark(marked, i) {
                 continue;
             }
             marked[i] = true;
@@ -766,8 +773,10 @@ impl Vm {
                     }
                     self.gc.promoted += 1;
                     let cell = self.heap[i].as_ref().unwrap();
-                    self.gc.promoted_bytes +=
-                        Collector::bytes(cell) + self.bridge.buffers.owner_bytes(BASE + i as V);
+                    self.gc.promoted_bytes += Collector::bytes(cell);
+                    if matches!(cell, Cell::Obj(_)) {
+                        self.gc.promoted_bytes += self.bridge.buffers.owner_bytes(BASE + i as V);
+                    }
                 } else {
                     self.gc.retired.push(i);
                 }
