@@ -382,8 +382,11 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
 }
 
 pub(super) fn parent(c: &Calls<'_>, base: u64) -> u64 {
+    target_parent(c, proxy::target(c, base))
+}
+
+fn target_parent(c: &Calls<'_>, base: u64) -> u64 {
     use super::intrinsics::{ARRAY_PROTOTYPE, FUNCTION_PROTOTYPE, OBJECT_PROTOTYPE};
-    let base = proxy::target(c, base);
     if let Some(&next) = c.vm.native_cells.prototypes.get(&base) {
         return next;
     }
@@ -441,7 +444,7 @@ pub(super) fn resolve(
         {
             return super::typed::read(c, handle, index);
         }
-        if let Some(value) = access::resolved_own(c, base, key)? {
+        if let Some(value) = access::resolved_named(c, base, key)? {
             if read && let Some([get, _]) = descriptors::accessor_for(c, base, key, value) {
                 if get == UNDEF {
                     return Ok(Some(UNDEF));
@@ -478,7 +481,7 @@ pub(super) fn resolve(
         {
             return Ok(Some(parent(c, receiver)));
         }
-        let next = parent(c, base);
+        let next = target_parent(c, base);
         if next == redjs::webapi::util::NULL {
             return Ok(None);
         }
