@@ -274,19 +274,36 @@ unsafe fn dictionary(instance: InstancePtr) -> u64 {
 }
 
 pub(super) fn index(c: &Calls<'_>, key: u32) -> Option<usize> {
-    let text = c.layout.name(&c.image, key)?;
+    index_name(&c.layout.name_ref(&c.image, key)?)
+}
+
+pub(super) fn index_name(text: &str) -> Option<usize> {
     let i = text.parse::<u32>().ok()?;
-    (i != u32::MAX && i.to_string() == text).then_some(i as usize)
+    (i != u32::MAX && (text == "0" || !text.starts_with(['+', '0']))).then_some(i as usize)
+}
+
+pub(super) fn own_data(c: &Calls<'_>, base: u64, key: u32) -> Option<u64> {
+    let value = own(c, base, key).ok()??;
+    descriptors::accessor_for(c, base, key, value)
+        .is_none()
+        .then_some(value)
 }
 
 pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
+    own_from(c, base, key, c.vm.native_cell(base))
+}
+
+fn own_from(
+    c: &Calls<'_>,
+    base: u64,
+    key: u32,
+    receiver: Option<&NativeCell>,
+) -> Result<Option<u64>, String> {
     c.vm.native_cells.check_lifetime(base)?;
-    let receiver = c.vm.native_cell(base);
     if matches!(receiver, Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::PROXY_OBJECT) {
         return Err("Proxy property lookup requires a checked descriptor operation.".into());
     }
-    if matches!(receiver, Some(NativeCell::Host(..)))
-        && let Some(handle) = super::typed::view(c, base)
+    if let Some(handle) = receiver.and_then(super::typed::view_of)
         && let Some(i) = descriptors::typed_index(c, key)
     {
         return Ok(c.vm.aot_typed_get(handle, i));
@@ -297,8 +314,8 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     if let Some(value) = super::module::export(c, base, key) {
         return value.map(Some);
     }
-    if matches!(receiver, Some(NativeCell::Boxed(_)))
-        && let Some((value, _)) = super::boxed::own(c, base, key)
+    if let Some(NativeCell::Boxed(o)) = receiver
+        && let Some((value, _)) = super::boxed::own(c, o, key)
     {
         return Ok(Some(value));
     }
@@ -327,14 +344,14 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     })?;
     if let NativeCell::Object(o) = receiver
         && Header::kind(o[0]) == ty::REG_EXP_OBJECT
-        && c.layout.name(&c.image, key).as_deref() == Some("lastIndex")
+        && c.layout.name_ref(&c.image, key).as_deref() == Some("lastIndex")
     {
         return Ok(Some(o[3]));
     }
-    if matches!(receiver, NativeCell::Array(_) | NativeCell::String(_))
-        && c.layout.name(&c.image, key).as_deref() == Some("length")
+    if let Some(length) = super::keyed::length_of(receiver)
+        && c.layout.name_ref(&c.image, key).as_deref() == Some("length")
     {
-        return Ok(super::keyed::read_length(c, base));
+        return Ok(Some(length));
     }
     if let NativeCell::Array(a) = receiver
         && let Some(i) = index(c, key)
@@ -382,15 +399,22 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
 }
 
 pub(super) fn parent(c: &Calls<'_>, base: u64) -> u64 {
-    target_parent(c, proxy::target(c, base))
+    let mut target = base;
+    loop {
+        let cell = c.vm.native_cell(target);
+        let Some(p) = cell.and_then(proxy::from_cell) else {
+            return target_parent(c, target, cell);
+        };
+        target = p.target;
+    }
 }
 
-fn target_parent(c: &Calls<'_>, base: u64) -> u64 {
+fn target_parent(c: &Calls<'_>, base: u64, cell: Option<&NativeCell>) -> u64 {
     use super::intrinsics::{ARRAY_PROTOTYPE, FUNCTION_PROTOTYPE, OBJECT_PROTOTYPE};
     if let Some(&next) = c.vm.native_cells.prototypes.get(&base) {
         return next;
     }
-    let id = match c.vm.native_cell(base) {
+    let id = match cell {
         None if redjs::webapi::util::dec_f64(base).is_some() => js::NUMBER_PROTOTYPE,
         None if matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE) => {
             js::BOOLEAN_PROTOTYPE
@@ -420,6 +444,14 @@ pub(super) fn has(c: &mut Calls<'_>, base: u64, key: u32) -> Result<bool, String
     Ok(resolve(c, base, key, false, base)?.is_some())
 }
 
+fn needs_dynamic_lookup(c: &Calls<'_>, base: u64, cell: Option<&NativeCell>) -> bool {
+    base == c.globals.object.bits
+        || matches!(
+            cell,
+            Some(NativeCell::Host(..) | NativeCell::Method(..) | NativeCell::Closure(_))
+        )
+}
+
 pub(super) fn resolve(
     c: &mut Calls<'_>,
     mut base: u64,
@@ -428,7 +460,8 @@ pub(super) fn resolve(
     receiver: u64,
 ) -> Result<Option<u64>, String> {
     for _ in 0..256 {
-        if let Some(p) = proxy::of(c, base) {
+        let mut cell = c.vm.native_cell(base);
+        if let Some(p) = cell.and_then(proxy::from_cell) {
             if read {
                 if let Some(value) = p.get(c, key, receiver)? {
                     return Ok(Some(value));
@@ -439,49 +472,53 @@ pub(super) fn resolve(
             base = p.target;
             continue;
         }
-        if let Some(handle) = super::typed::view(c, base)
+        if let Some(handle) = cell.and_then(super::typed::view_of)
             && let Some(index) = descriptors::typed_index(c, key)
         {
             return super::typed::read(c, handle, index);
         }
-        if let Some(value) = access::resolved_named(c, base, key)? {
-            if read && let Some([get, _]) = descriptors::accessor_for(c, base, key, value) {
-                if get == UNDEF {
-                    return Ok(Some(UNDEF));
+        let result = own_from(c, base, key, cell);
+        if !matches!(result, Ok(None)) || needs_dynamic_lookup(c, base, cell) {
+            if let Some(value) = access::resolved_named(c, base, key, result)? {
+                if read && let Some([get, _]) = descriptors::accessor_for(c, base, key, value) {
+                    if get == UNDEF {
+                        return Ok(Some(UNDEF));
+                    }
+                    return c.host_call(get, receiver, &[]).map(Some);
                 }
-                return c.host_call(get, receiver, &[]).map(Some);
+                return Ok(Some(value));
             }
-            return Ok(Some(value));
-        }
-        if !read
-            && let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
-            && let Some(name) = c.layout.name(&c.image, key)
-            && let Some(present) = c.vm.host_proxy_has(handle, &name)?
-        {
-            return Ok(present.then_some(UNDEF));
-        }
-        if base == c.globals.object.bits
-            && let Some(name) = c.layout.name(&c.image, key)
-            && let Some(value) = c.vm.host_lazy_global(&name)?
-        {
-            return Ok(Some(c.bindings.wrap(c.vm, value)?));
-        }
-        if let Some(value) = super::typed::property(c, base, key)? {
-            return Ok(Some(value));
-        }
-        if let Some(&NativeCell::Host(_, handle) | &NativeCell::Method(_, handle)) =
-            c.vm.native_cell(base)
-            && handle != crate::engine::U
-            && let Some(value) = c.host_get(handle, key)?
-        {
-            return Ok(Some(value));
+            if !read
+                && let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+                && let Some(name) = c.layout.name(&c.image, key)
+                && let Some(present) = c.vm.host_proxy_has(handle, &name)?
+            {
+                return Ok(present.then_some(UNDEF));
+            }
+            if base == c.globals.object.bits
+                && let Some(name) = c.layout.name(&c.image, key)
+                && let Some(value) = c.vm.host_lazy_global(&name)?
+            {
+                return Ok(Some(c.bindings.wrap(c.vm, value)?));
+            }
+            if let Some(value) = super::typed::property(c, base, key)? {
+                return Ok(Some(value));
+            }
+            if let Some(&NativeCell::Host(_, handle) | &NativeCell::Method(_, handle)) =
+                c.vm.native_cell(base)
+                && handle != crate::engine::U
+                && let Some(value) = c.host_get(handle, key)?
+            {
+                return Ok(Some(value));
+            }
+            cell = c.vm.native_cell(base);
         }
         if base == c.bindings.intrinsics[&super::intrinsics::OBJECT_PROTOTYPE].bits
-            && c.layout.name(&c.image, key).as_deref() == Some("__proto__")
+            && c.layout.name_ref(&c.image, key).as_deref() == Some("__proto__")
         {
             return Ok(Some(parent(c, receiver)));
         }
-        let next = target_parent(c, base);
+        let next = target_parent(c, base, cell);
         if next == redjs::webapi::util::NULL {
             return Ok(None);
         }

@@ -365,6 +365,10 @@ pub(crate) enum NativeCell {
 }
 
 impl NativeCell {
+    pub(super) fn is_object(&self) -> bool {
+        !matches!(self, Self::String(_) | Self::Symbol(_) | Self::BigInt(_))
+    }
+
     pub(crate) fn callable(&self) -> bool {
         match self {
             Self::Method(..) | Self::Closure(_) | Self::Bound(_) => true,

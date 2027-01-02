@@ -495,12 +495,16 @@ impl Layout {
     }
 
     pub(super) fn name(&self, image: &Image<'_>, key: u32) -> Option<String> {
+        self.name_ref(image, key).map(Cow::into_owned)
+    }
+
+    pub(super) fn name_ref<'a>(&'a self, image: &'a Image<'_>, key: u32) -> Option<Cow<'a, str>> {
         if key < 0x8000_0000 {
-            return image.identifier(key).map(Cow::into_owned);
+            return image.identifier(key);
         }
         self.computed_names
             .get((key & 0x7fff_ffff) as usize)
-            .map(|name| name.to_string())
+            .map(|name| Cow::Borrowed(name.as_ref()))
     }
 
     pub(super) fn object(

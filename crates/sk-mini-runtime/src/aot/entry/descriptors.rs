@@ -20,8 +20,8 @@ const FLAGS: [(&str, u8); 3] = [
     ("configurable", CONFIGURABLE),
 ];
 
-fn field_attributes(c: &Calls<'_>, base: u64, key: u32) -> Option<u8> {
-    let NativeCell::Object(o) = c.vm.native_cell(base)? else {
+fn field_attributes(c: &Calls<'_>, cell: Option<&NativeCell>, key: u32) -> Option<u8> {
+    let NativeCell::Object(o) = cell? else {
         return None;
     };
     if Header::kind(o[0]) != ty::COMPILED_OBJECT {
@@ -52,11 +52,14 @@ pub(super) fn frozen(c: &Calls<'_>, base: u64) -> bool {
 }
 
 fn attributes(c: &Calls<'_>, base: u64, key: u32) -> u8 {
-    if let Some((_, attrs)) = super::boxed::own(c, base, key) {
+    let cell = c.vm.native_cell(base);
+    if let Some(NativeCell::Boxed(o)) = cell
+        && let Some((_, attrs)) = super::boxed::own(c, o, key)
+    {
         return attrs;
     }
     let registry = &c.vm.native_cells;
-    let attrs = if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
+    let attrs = if let Some(NativeCell::Array(a)) = cell
         && let Some(i) = objects::index(c, key)
     {
         a.attributes(i).map_or(DEFAULT, |attrs| {
@@ -64,8 +67,8 @@ fn attributes(c: &Calls<'_>, base: u64, key: u32) -> u8 {
                 | (u8::from(attrs.enumerable) * ENUMERABLE)
                 | (u8::from(attrs.configurable) * CONFIGURABLE)
         })
-    } else if let Some(NativeCell::Array(a)) = c.vm.native_cell(base)
-        && c.layout.name(&c.image, key).as_deref() == Some("length")
+    } else if let Some(NativeCell::Array(a)) = cell
+        && c.layout.name_ref(&c.image, key).as_deref() == Some("length")
     {
         u8::from(a.length_writable()) * WRITABLE
     } else {
@@ -74,7 +77,7 @@ fn attributes(c: &Calls<'_>, base: u64, key: u32) -> u8 {
             .get(&base)
             .and_then(|d| d.get(&key))
             .copied()
-            .or_else(|| field_attributes(c, base, key))
+            .or_else(|| field_attributes(c, cell, key))
             .unwrap_or(DEFAULT)
     };
     match level(c, base) {
@@ -214,6 +217,10 @@ pub(super) fn define_on_receiver(
 
 pub(super) fn property_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
     let value = numbers::primitive(c, value, "string")?;
+    primitive_key(c, value)
+}
+
+pub(super) fn primitive_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
     match c.vm.native_cell(value) {
         Some(NativeCell::Symbol(o)) => return Ok(o[9] as u32),
         Some(NativeCell::String(s)) if let Some(name) = s.ascii() => {
@@ -529,7 +536,9 @@ impl Description {
         } else if let Some(accessors) = c.vm.native_cells.accessors.get_mut(&base) {
             accessors.remove(&key);
         }
-        if after != DEFAULT || field_attributes(c, base, key).is_some_and(|flags| flags != DEFAULT)
+        if after != DEFAULT
+            || field_attributes(c, c.vm.native_cell(base), key)
+                .is_some_and(|flags| flags != DEFAULT)
         {
             c.vm.native_cells
                 .descriptors
@@ -605,7 +614,7 @@ pub(super) fn typed_element_in_bounds(c: &Calls<'_>, base: u64, key: u32) -> Opt
 }
 
 pub(super) fn typed_index(c: &Calls<'_>, key: u32) -> Option<usize> {
-    typed_index_name(&c.layout.name(&c.image, key)?)
+    typed_index_name(&c.layout.name_ref(&c.image, key)?)
 }
 
 // Canonical numeric keys that cannot address any element still bypass ordinary properties.

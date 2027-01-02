@@ -617,10 +617,7 @@ pub(super) fn coerce(c: &mut Calls<'_>, value: u64) -> Result<f64, String> {
 }
 
 pub(super) fn primitive(c: &mut Calls<'_>, value: u64, hint: &str) -> Result<u64, String> {
-    if matches!(
-        c.vm.native_cell(value),
-        None | Some(NativeCell::String(_) | NativeCell::Symbol(_) | NativeCell::BigInt(_))
-    ) {
+    if !is_object(c, value) {
         return Ok(value);
     }
     let symbol = c.bindings.intrinsics[&js::SYMBOL_TO_PRIMITIVE].bits;
@@ -630,10 +627,7 @@ pub(super) fn primitive(c: &mut Calls<'_>, value: u64, hint: &str) -> Result<u64
     {
         let hint = c.vm.alloc_native(NativeCell::string(hint))?;
         let result = c.host_call(method, value, &[hint.bits])?;
-        if matches!(
-            c.vm.native_cell(result),
-            None | Some(NativeCell::String(_) | NativeCell::Symbol(_) | NativeCell::BigInt(_))
-        ) {
+        if !is_object(c, result) {
             return Ok(result);
         }
         return Err("Symbol.toPrimitive must return a primitive.".into());
@@ -653,10 +647,7 @@ pub(super) fn ordinary_primitive(c: &mut Calls<'_>, value: u64, hint: &str) -> R
             && c.callable(method)
         {
             let result = c.host_call(method, value, &[])?;
-            if matches!(
-                c.vm.native_cell(result),
-                None | Some(NativeCell::String(_) | NativeCell::Symbol(_) | NativeCell::BigInt(_))
-            ) {
+            if !is_object(c, result) {
                 return Ok(result);
             }
         }
@@ -754,10 +745,7 @@ unsafe fn unary_operation<const OP: usize>(p: Ptr, arg: u64) -> OperationResult 
 }
 
 pub(super) fn is_object(c: &Calls<'_>, v: u64) -> bool {
-    !matches!(
-        c.vm.native_cell(v),
-        None | Some(NativeCell::String(_) | NativeCell::Symbol(_) | NativeCell::BigInt(_))
-    )
+    c.vm.native_cell(v).is_some_and(NativeCell::is_object)
 }
 
 fn compare(c: &mut Calls<'_>, op: usize, a: u64, b: u64) -> Result<bool, String> {

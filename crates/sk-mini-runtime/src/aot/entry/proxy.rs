@@ -160,14 +160,16 @@ pub(super) struct Proxy {
 }
 
 pub(super) fn of(c: &Calls<'_>, base: u64) -> Option<Proxy> {
-    match c.vm.native_cell(base) {
-        Some(cell @ NativeCell::Object(o)) if Header::kind(o[0]) == ty::PROXY_OBJECT => {
-            Some(Proxy {
-                target: o[2],
-                handler: o[3],
-                callable: cell.callable(),
-            })
-        }
+    from_cell(c.vm.native_cell(base)?)
+}
+
+pub(super) fn from_cell(cell: &NativeCell) -> Option<Proxy> {
+    match cell {
+        NativeCell::Object(o) if Header::kind(o[0]) == ty::PROXY_OBJECT => Some(Proxy {
+            target: o[2],
+            handler: o[3],
+            callable: cell.callable(),
+        }),
         _ => None,
     }
 }

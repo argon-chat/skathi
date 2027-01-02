@@ -125,6 +125,38 @@ pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&s
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_dynamic_property_reads() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        let hits = 0;
+        const proto = { label: "proto", get value() { hits++; return this.label; } };
+        const target = Object.create(proto);
+        const proxy = new Proxy(target, {});
+        const child = Object.create(proxy);
+        child.label = "child";
+        const other = { label: "other" };
+        for (const key of ["missing", "value"]) {
+            trace.push([key in child, hits, child[key], Reflect.get(proxy, key, other), hits].join());
+        }
+        Object.defineProperty(target, "value", { value: 42, configurable: true });
+        trace.push([child.value, hits, delete target.value, child.value, hits].join());
+        const list = [1];
+        const lengthKey = { [Symbol.toPrimitive]() { list.push(2); return "length"; } };
+        trace.push([Reflect.get(list, lengthKey as unknown as string), list.length].join());
+        const view = new Uint8Array([5]);
+        const boxed = Object("ab");
+        for (const key of ["0", "01", "+1", "-0", "4294967295", "length"]) {
+            trace.push([key, list[key], view[key], boxed[key], key in list, key in view].join());
+        }
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        10,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn jsc_parity_function_prototypes() {
     compare_with_jsc(
         r#"

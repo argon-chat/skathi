@@ -117,7 +117,7 @@ fn encoding(c: &Calls<'_>, value: u64, len: bool) -> Option<Encoding> {
     let Some(NativeCell::String(s)) = c.vm.native_cell(value) else {
         return (value == UNDEF || len).then_some(Encoding::Utf8);
     };
-    match s.try_text()?.as_str() {
+    match s.try_text()?.as_ref() {
         "utf8" | "utf-8" => Some(Encoding::Utf8),
         "latin1" | "binary" => Some(Encoding::Latin1),
         "ascii" => Some(Encoding::Ascii),

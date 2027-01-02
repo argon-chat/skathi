@@ -1,6 +1,6 @@
 use super::super::operations::active_calls;
 use super::{
-    calls, descriptors, own, parent, proxy, Calls, Header, InstancePtr, NativeCell, Slot,
+    calls, descriptors, own, own_data, parent, proxy, Calls, Header, InstancePtr, NativeCell, Slot,
     ENTRY_COUNT,
 };
 use crate::aot::abi::{js, op, ty};
@@ -11,24 +11,13 @@ fn key(c: &mut Calls<'_>, value: u64) -> Option<u32> {
         NativeCell::Symbol(s) => Some(s[9] as u32),
         NativeCell::String(s) => {
             let name = s.try_text()?;
-            if name == "__proto__"
-                || name
-                    .parse::<u32>()
-                    .is_ok_and(|n| n != u32::MAX && n.to_string() == name)
-            {
+            if name == "__proto__" || super::index_name(&name).is_some() {
                 return None;
             }
             c.layout.lookup(&c.image, &name)
         }
         _ => None,
     }
-}
-
-fn data(c: &Calls<'_>, base: u64, key: u32) -> Option<u64> {
-    let value = own(c, base, key).ok()??;
-    descriptors::accessor_for(c, base, key, value)
-        .is_none()
-        .then_some(value)
 }
 
 fn address(c: &mut Calls<'_>, base: u64, key: u32, fields_only: bool) -> Option<u64> {
@@ -65,7 +54,7 @@ unsafe fn by_key(base: u64, property: u64, fields_only: u32) -> u64 {
     {
         return 0;
     }
-    data(c, base, k).unwrap_or(0)
+    own_data(c, base, k).unwrap_or(0)
 }
 
 #[skathi_macros::aot_fn]
@@ -77,7 +66,9 @@ unsafe fn under_key(base: u64, property: u64) -> u64 {
     {
         return 0;
     }
-    key(c, property).and_then(|k| data(c, base, k)).unwrap_or(0)
+    key(c, property)
+        .and_then(|k| own_data(c, base, k))
+        .unwrap_or(0)
 }
 
 #[skathi_macros::aot_fn]
@@ -121,7 +112,7 @@ unsafe fn named_address(p: InstancePtr, base: u64, key: u32, lookup: u32, _cache
 unsafe fn moved(p: InstancePtr, base: u64, key: u32) -> u64 {
     // SAFETY: the static field belongs to the active image.
     let c = unsafe { calls(p) };
-    data(c, base, key).unwrap_or_else(|| c.fail("Missing relocated static field.".into()))
+    own_data(c, base, key).unwrap_or_else(|| c.fail("Missing relocated static field.".into()))
 }
 
 #[skathi_macros::aot_fn]

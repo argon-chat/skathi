@@ -79,19 +79,13 @@ pub(super) fn character(c: &Calls<'_>, o: &Words, unit: u16) -> u64 {
     }
 }
 
-pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Option<(u64, u8)> {
-    let NativeCell::Boxed(o) = c.vm.native_cell(base)? else {
-        return None;
-    };
+pub(super) fn own(c: &Calls<'_>, o: &Words, key: u32) -> Option<(u64, u8)> {
     let s = string(c, o)?;
-    let name = c.layout.name(&c.image, key)?;
+    let name = c.layout.name_ref(&c.image, key)?;
     if name == "length" {
         return Some((enc_i32(s.len() as i32), 0));
     }
-    let i = name.parse::<usize>().ok()?;
-    if name != i.to_string() {
-        return None;
-    }
+    let i = super::objects::index_name(&name)?;
     Some((character(c, o, s.unit(i)?), 2))
 }
 
