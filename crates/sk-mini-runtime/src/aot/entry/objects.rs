@@ -562,6 +562,9 @@ pub(super) fn assign(
     value: u64,
     strict: bool,
 ) -> Result<(), String> {
+    if overwrite(c, base, key, value).is_some() {
+        return Ok(());
+    }
     let target = super::boxed::object(c, base)?;
     if !set(c, target, key, value, base)? && strict {
         return Err(format!(
@@ -572,6 +575,36 @@ pub(super) fn assign(
         ));
     }
     Ok(())
+}
+
+fn overwrite(c: &mut Calls<'_>, base: u64, key: u32, value: u64) -> Option<()> {
+    let cell @ NativeCell::Object(o) = c.vm.native_cell(base)? else {
+        return None;
+    };
+    if Header::kind(o[0]) != ty::FINAL_OBJECT
+        || base == c.globals.object.bits
+        || c.is_namespace(base)
+    {
+        return None;
+    }
+    let slot = c.layout.slot(o[0] as u32, key);
+    let old = match slot {
+        Some(i) => o[i],
+        None => access::extra(c, base, key)?,
+    };
+    if old == 0 || !descriptors::writable_data(c, base, key, Some(cell), old) {
+        return None;
+    }
+    if let Some(i) = slot {
+        let NativeCell::Object(o) = c.vm.native_cell_mut(base)? else {
+            return None;
+        };
+        o[i] = value;
+    } else {
+        *c.vm.native_cells.members.get_mut(&base)?.get_mut(&key)? = value;
+        c.vm.native_store(base);
+    }
+    Some(())
 }
 
 pub(super) fn set(
@@ -678,7 +711,6 @@ pub(super) fn store_with_descriptor(
         && let Some(NativeCell::Object(o)) = c.vm.native_cell_mut(base)
     {
         o[slot] = value;
-        c.vm.native_store(base);
         return Ok(());
     }
     if access::store_named(c, base, key, value, non_default)? {
@@ -695,7 +727,6 @@ pub(super) fn store_with_descriptor(
     {
         if c.layout.name(&c.image, key).as_deref() == Some("lastIndex") {
             o[3] = value;
-            c.vm.native_store(base);
             return Ok(());
         }
         // IsPristine permits generated reads to bypass shadowed prototype accessors.
@@ -712,7 +743,8 @@ pub(super) fn store_with_descriptor(
             }
             return Ok(());
         }
-        if !has_added
+        if !non_default
+            && !has_added
             && !c.layout.guarded(structure)
             && Header::kind(o[0]) == ty::FINAL_OBJECT
             && o.len() < 64

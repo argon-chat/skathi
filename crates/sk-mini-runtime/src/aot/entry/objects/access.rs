@@ -283,7 +283,6 @@ impl Field {
             return Err(INVALID_RECEIVER.into());
         };
         slot.write(o, held.bits)?;
-        c.vm.native_store(base);
         Ok(held.bits)
     }
 
@@ -343,7 +342,6 @@ impl Field {
                 super::finish_birth(c, base);
             }
         }
-        c.vm.native_store(base);
         Ok(())
     }
 }
@@ -616,7 +614,6 @@ fn transition(
         return Err(fail.into());
     };
     c.layout.store(o, key, value)?;
-    c.vm.native_store(base);
     Ok(())
 }
 

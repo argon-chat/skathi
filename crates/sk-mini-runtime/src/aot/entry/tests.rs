@@ -125,6 +125,78 @@ pub(super) fn compare_with_jsc_options(source: &str, count: usize, options: &[&s
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_plain_object_slots_beside_descriptors() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        function walk(o: {x: number, active: boolean}) {
+            for (let i = 0; i < 256; ++i) if (o.active) o.x++;
+            trace.push([o.x, o.active, Object.keys(o)].join());
+        }
+        const a = Object.create(null);
+        const b = Object.create(null);
+        for (const o of [a,b]) {
+            o.x = 0; o.active = true;
+            Object.defineProperty(o, 'hidden', { value: 5, configurable: true });
+            walk(o);
+        }
+        Object.defineProperty(a, 'active', { get() { return false; }, configurable: true });
+        walk(a);
+        walk(b);
+        const desc = new Proxy({value: 23, writable: true}, {
+            has(t,k) { trace.push('has ' + String(k)); return Reflect.has(t,k); },
+            get(t,k) { trace.push('get ' + String(k)); return Reflect.get(t,k); }
+        });
+        Object.defineProperty(b, 'hidden', desc);
+        b.hidden++;
+        trace.push([a.hidden, b.hidden, Reflect.set(a, 'hidden', 7)].join());
+        Object.defineProperty(b, 'x', {writable: false});
+        trace.push([Reflect.set(b, 'x', 2), b.x].join());
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        14,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_warm_record_sites() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        function cycle(o: {value?: number}, n: number) {
+            let total = 0;
+            for (let i = 0; i < n; ++i) {
+                total += o.value ?? -1;
+                o.value = i;
+            }
+            trace.push([total, o.value, Object.keys(o)].join());
+        }
+        const one = {value: 1, other: 2};
+        const two = {value: 3, other: 4};
+        const proto = {value: 19};
+        cycle(one, 10000);
+        Object.setPrototypeOf(one, proto);
+        Reflect.deleteProperty(one, "value");
+        cycle(one, 2);
+        let hits = 0;
+        Object.defineProperty(one, "value", {
+            get() { ++hits; return this.other; },
+            set(v: number) { this.other = v + 1; }, configurable: true
+        });
+        cycle(one, 5);
+        cycle(two, 10000);
+        trace.push([hits, one.other, two.other].join());
+        Object.freeze(two);
+        try { cycle(two, 1); } catch (e) { trace.push([e instanceof TypeError, two.value].join()); }
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        6,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn jsc_parity_dynamic_property_reads() {
     compare_with_jsc(
         r#"

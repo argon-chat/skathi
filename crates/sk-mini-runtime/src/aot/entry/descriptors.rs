@@ -108,6 +108,17 @@ fn registered_accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
     c.vm.native_cells.accessors.get(&base)?.get(&key).copied()
 }
 
+pub(super) fn writable_data(
+    c: &Calls<'_>,
+    base: u64,
+    key: u32,
+    cell: Option<&NativeCell>,
+    value: u64,
+) -> bool {
+    accessor_for(c, base, key, value).is_none()
+        && attributes_from(c, base, key, cell) & WRITABLE != 0
+}
+
 fn accessor_pair(c: &Calls<'_>, value: u64) -> Option<[u64; 2]> {
     match c.vm.native_cell(value) {
         Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::GETTER_SETTER => {
@@ -210,8 +221,7 @@ fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, Strin
     } else if let Some(in_bounds) = typed_bounds(c, cell, key) {
         in_bounds
     } else if let Some(value) = objects::own_from(c, receiver, key, cell)? {
-        accessor_for(c, receiver, key, value).is_none()
-            && attributes_from(c, receiver, key, cell) & WRITABLE != 0
+        writable_data(c, receiver, key, cell, value)
     } else {
         level(c, receiver) == Integrity::Extensible
     };
@@ -407,7 +417,7 @@ impl Description {
             return Ok(success);
         }
         let old = objects::resolved_own(c, base, key)?;
-        let previous = accessor(c, base, key);
+        let previous = old.and_then(|value| accessor_for(c, base, key, value));
         let pair = if self.is_accessor() || previous.is_some() && !self.is_data() {
             let [get, set] = previous.unwrap_or([UNDEF; 2]);
             Some([self.getter.unwrap_or(get), self.setter.unwrap_or(set)])
@@ -534,7 +544,11 @@ impl Description {
         }
         match c.vm.native_cell_mut(base) {
             Some(NativeCell::Object(o)) => {
-                if after != DEFAULT {
+                // A new side-table property cannot alias any cached slot on a plain object.
+                if (after != DEFAULT || pair.is_some())
+                    && (Header::kind(o[0]) != ty::FINAL_OBJECT
+                        || c.layout.slot(o[0] as u32, key).is_some())
+                {
                     c.layout.guard_stores(o)?;
                 }
             }
@@ -694,6 +708,7 @@ pub(super) fn define_from_descriptor(
 }
 
 pub(super) fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Description, String> {
+    use objects::lookup::{lookup, Lookup};
     if !numbers::is_object(c, desc) {
         return Err("Expected a property descriptor object.".into());
     }
@@ -707,17 +722,26 @@ pub(super) fn read_descriptor(c: &mut Calls<'_>, desc: u64) -> Result<Descriptio
         ("set", 0),
     ] {
         let id = c.layout.intern(&c.image, name)?;
-        if objects::has(c, desc, id)? {
-            let value = objects::get(c, desc, id)?.unwrap_or(UNDEF);
-            if matches!(name, "get" | "set") && value != UNDEF && !c.callable(value) {
-                return Err("A property getter or setter must be a function or undefined.".into());
+        // HasProperty and Get must still run separately for proxies and host objects.
+        let value = match lookup(c, desc, id, false) {
+            Lookup::Absent => continue,
+            Lookup::Data(value) => value,
+            Lookup::Accessor(_) => objects::get(c, desc, id)?.unwrap_or(UNDEF),
+            Lookup::Slow => {
+                if !objects::has(c, desc, id)? {
+                    continue;
+                }
+                objects::get(c, desc, id)?.unwrap_or(UNDEF)
             }
-            match name {
-                "get" => data.getter = Some(value),
-                "set" => data.setter = Some(value),
-                "value" => data.value = Some(value),
-                _ => data.flag(bit, c.truthy(value)),
-            }
+        };
+        if matches!(name, "get" | "set") && value != UNDEF && !c.callable(value) {
+            return Err("A property getter or setter must be a function or undefined.".into());
+        }
+        match name {
+            "get" => data.getter = Some(value),
+            "set" => data.setter = Some(value),
+            "value" => data.value = Some(value),
+            _ => data.flag(bit, c.truthy(value)),
         }
     }
     data.validate(c)?;
