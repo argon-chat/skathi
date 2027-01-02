@@ -104,6 +104,16 @@ const _: () =
 struct PropertyCaches([[u64; 4096 * 4]; 2]);
 const _: () = assert!(align_of::<PropertyCaches>() == 4096 * 32);
 
+const RECENT_NAMES: usize = 128;
+const SHORT_NAME_BYTES: usize = 27;
+
+#[derive(Clone, Copy, Default)]
+struct CachedIdentifier {
+    id: u32,
+    len: u8,
+    text: [u8; SHORT_NAME_BYTES],
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Kind {
     Plain,
@@ -151,6 +161,7 @@ pub(super) struct Layout {
     prototype_structures: Vec<PrototypeStructure>,
     class_info: Box<[[u64; 3]; CLASS_SLOTS]>,
     classes: Box<[u64; CLASS_SLOTS]>,
+    recent_names: Box<[CachedIdentifier; RECENT_NAMES]>,
     identifiers: Option<Box<[(u32, u32)]>>,
     computed_ids: HashMap<Rc<str>, u32>,
     computed_names: Vec<Rc<str>>,
@@ -363,6 +374,7 @@ impl Layout {
             cache_epoch: 0,
             guarded: HashMap::new(),
             prototype_structures: Vec::new(),
+            recent_names: Box::new([CachedIdentifier::default(); RECENT_NAMES]),
             identifiers: None,
             computed_ids: HashMap::new(),
             computed_names: Vec::new(),
@@ -386,6 +398,27 @@ impl Layout {
     }
 
     pub(super) fn lookup(&mut self, image: &Image<'_>, name: &str) -> Option<u32> {
+        let bytes = name.as_bytes();
+        let len = bytes.len();
+        if !(1..=SHORT_NAME_BYTES).contains(&len) {
+            return self.lookup_uncached(image, name);
+        }
+        let index =
+            (len * 29 + usize::from(bytes[0]) * 13 + usize::from(bytes[len - 1])) % RECENT_NAMES;
+        let entry = &self.recent_names[index];
+        if usize::from(entry.len) == len && entry.text[..len] == *bytes {
+            return Some(entry.id);
+        }
+        // IDs are stable for the lifetime of the layout. Misses can become interned later.
+        let id = self.lookup_uncached(image, name)?;
+        let entry = &mut self.recent_names[index];
+        entry.text[..len].copy_from_slice(bytes);
+        entry.len = len as u8;
+        entry.id = id;
+        Some(id)
+    }
+
+    fn lookup_uncached(&mut self, image: &Image<'_>, name: &str) -> Option<u32> {
         if let Some(&id) = self.computed_ids.get(name) {
             return Some(id);
         }
@@ -861,7 +894,9 @@ impl Layout {
     }
 
     pub(super) fn property_cache_bytes(&self) -> usize {
-        self.first_index - self.cache_start + size_of::<PropertyCaches>()
+        self.first_index - self.cache_start
+            + size_of::<PropertyCaches>()
+            + size_of_val(&*self.recent_names)
     }
 
     pub(super) fn sync_cell_caches(&mut self, collections: u64) {
@@ -1120,7 +1155,7 @@ mod tests {
         layout.words[base + 0x32c8 / 8] = 128;
         layout.property_caches.0[1][2] = 144;
         let capacity = layout.property_cache_bytes();
-        assert_eq!(capacity, 2 * 4096 * 32);
+        assert_eq!(capacity, 2 * 4096 * 32 + 4096);
         let mut roots = vec![];
         layout.visit_roots(|v| roots.push(v));
         for v in [16, 32, 48, 64, 80, 96] {
@@ -1191,6 +1226,30 @@ mod tests {
     }
 
     #[test]
+    fn cached_identifiers_compare_the_full_name_and_never_remember_misses() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        let collision = "c\0nstructor";
+        assert_eq!(layout.lookup(&image, "constructor"), Some(2));
+        assert_eq!(layout.lookup(&image, collision), None);
+        let id = layout.intern(&image, collision).unwrap();
+        assert_eq!(id, 0x8000_0000);
+        assert_eq!(layout.lookup(&image, collision), Some(id));
+        layout.sync_cell_caches(1);
+        assert_eq!(layout.lookup(&image, collision), Some(id));
+        assert_eq!(layout.lookup(&image, "constructor"), Some(2));
+        for len in [SHORT_NAME_BYTES, SHORT_NAME_BYTES + 1] {
+            let name = "x".repeat(len);
+            let key = layout.intern(&image, &name).unwrap();
+            assert_eq!(layout.lookup(&image, &name), Some(key));
+        }
+    }
+
+    #[test]
     fn image_identifier_hash_collisions_compare_the_whole_name() {
         let image = Image {
             bytes: &image_bytes(),
@@ -1198,11 +1257,11 @@ mod tests {
             modules: &[],
         };
         let mut layout = Layout::new(&image).unwrap();
-        assert_eq!(layout.lookup(&image, "é"), Some(5));
+        assert_eq!(layout.lookup_uncached(&image, "é"), Some(5));
         let hash = layout.computed_ids.hasher().hash_one("é") as u32;
         layout.identifiers = Some(Box::new([(hash, 1), (hash, 2), (hash, 5)]));
-        assert_eq!(layout.lookup(&image, "é"), Some(5));
+        assert_eq!(layout.lookup_uncached(&image, "é"), Some(5));
         layout.identifiers = Some(Box::new([(hash, 1), (hash, 2)]));
-        assert_eq!(layout.lookup(&image, "é"), None);
+        assert_eq!(layout.lookup_uncached(&image, "é"), None);
     }
 }

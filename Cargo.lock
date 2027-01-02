@@ -6256,6 +6256,7 @@ dependencies = [
  "redjs-webgpu",
  "regex-lite",
  "regress",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sk-windows",

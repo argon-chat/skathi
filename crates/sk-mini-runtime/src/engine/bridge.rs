@@ -23,6 +23,7 @@ mod values;
 // redjs sees aligned, non-number cell bits. Shared native queues can drain
 // another live VM's work, so the high bits distinguish their handle spaces.
 const HANDLE_BITS: u32 = 28;
+const INLINE_ARGS: usize = 8;
 const HANDLE_MASK: u64 = (1 << HANDLE_BITS) - 1;
 const CONTEXT_SLOTS: usize = 1 << (47 - HANDLE_BITS);
 const _: () = assert!((atoms::END - BASE) << 4 <= HANDLE_MASK);
@@ -259,16 +260,20 @@ impl Vm {
         if self.depth >= 96 {
             return self.fail("Maximum native call depth exceeded");
         }
-        let mut frame = Vec::with_capacity(args.len() + 6);
-        frame.extend([
-            0,
-            0,
-            0,
-            enc(fun),
-            args.len() as u64 + 1,
-            enc(if ctor == U { this } else { ctor }),
-        ]);
-        frame.extend(args.iter().copied().map(enc));
+        let mut inline = [0; 6 + INLINE_ARGS];
+        let mut overflow;
+        let frame = if args.len() <= INLINE_ARGS {
+            &mut inline[..6 + args.len()]
+        } else {
+            overflow = vec![0; 6 + args.len()];
+            &mut overflow[..]
+        };
+        frame[3] = enc(fun);
+        frame[4] = args.len() as u64 + 1;
+        frame[5] = enc(if ctor == U { this } else { ctor });
+        for (slot, &arg) in frame[6..].iter_mut().zip(args) {
+            *slot = enc(arg);
+        }
         self.depth += 1;
         self.bridge.calls += 1;
         // SAFETY: only redjs host_fn callbacks are installed here. Their

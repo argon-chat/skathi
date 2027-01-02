@@ -2,7 +2,8 @@ pub(crate) use super::array::Array;
 use super::{abi::ty, closure::Closure, string::FlatString};
 use crate::engine::V;
 use redjs::webapi::util::{dec_f64, enc_bool, enc_f64, is_cell, FALSE, NULL, TRUE, UNDEF};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::FxHashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
 
@@ -603,31 +604,31 @@ pub(crate) struct Registry {
     pub(crate) owner: *mut (),
     pub(crate) active: *mut (),
     pub(crate) empty_string: Option<Value>,
-    pub(crate) host_strings: HashMap<V, u64>,
+    pub(crate) host_strings: FxHashMap<V, u64>,
     handles: super::cage::Handles,
-    pub(super) poisoned: HashMap<u64, u32>,
-    pub(crate) wrappers: HashMap<V, u64>,
-    pub(crate) symbols: HashMap<u32, u64>,
+    pub(super) poisoned: FxHashMap<u64, u32>,
+    pub(crate) wrappers: FxHashMap<V, u64>,
+    pub(crate) symbols: FxHashMap<u32, u64>,
     pub(super) raw_json: HashSet<u64>,
     pub(super) joining: Vec<u64>,
     pub(super) weak_refs: HashSet<u64>,
-    pub(crate) finalizers: HashMap<u64, Finalizer>,
-    pub(super) suspended: HashMap<u64, super::entry::suspend::Frame>,
-    pub(super) formatters: HashMap<u64, super::entry::Formatter>,
-    roots: HashMap<u64, Weak<()>>,
+    pub(crate) finalizers: FxHashMap<u64, Finalizer>,
+    pub(super) suspended: FxHashMap<u64, super::entry::suspend::Frame>,
+    pub(super) formatters: FxHashMap<u64, super::entry::Formatter>,
+    roots: FxHashMap<u64, Weak<()>>,
     static_roots: Vec<V>,
-    pub(super) private: HashMap<u64, Vec<PrivateField>>,
-    pub(super) prototypes: HashMap<u64, u64>,
-    pub(super) members: HashMap<u64, BTreeMap<u32, u64>>,
-    pub(super) added_keys: HashMap<u64, Vec<u32>>,
-    pub(super) descriptors: HashMap<u64, HashMap<u32, u8>>,
-    pub(super) accessors: HashMap<u64, HashMap<u32, [u64; 2]>>,
-    pub(super) integrity: HashMap<u64, Integrity>,
+    pub(super) private: FxHashMap<u64, Vec<PrivateField>>,
+    pub(super) prototypes: FxHashMap<u64, u64>,
+    pub(super) members: FxHashMap<u64, BTreeMap<u32, u64>>,
+    pub(super) added_keys: FxHashMap<u64, Vec<u32>>,
+    pub(super) descriptors: FxHashMap<u64, FxHashMap<u32, u8>>,
+    pub(super) accessors: FxHashMap<u64, FxHashMap<u32, [u64; 2]>>,
+    pub(super) integrity: FxHashMap<u64, Integrity>,
 }
 
 impl Registry {
     pub(crate) fn trim(&mut self) {
-        fn trim_map<K: Eq + std::hash::Hash, T>(map: &mut HashMap<K, T>) {
+        fn trim_map<K: Eq + std::hash::Hash, T>(map: &mut FxHashMap<K, T>) {
             let reserve = map.len() + 1024;
             if map.capacity() > 2 * reserve {
                 map.shrink_to(reserve);

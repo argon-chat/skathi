@@ -17,7 +17,7 @@ gc-profile = ["mini"]
 # Enable the native ABI only for a host built without JavaScriptCore.
 mini = [
     "dep:inventory", "dep:skathi-macros", "dep:sk-windows", "dep:libc", "dep:fastrand", "dep:half", "dep:num-bigint", "dep:num-traits",
-    "dep:pkg-config", "dep:regex-lite", "dep:regress", "dep:redjs", "dep:redjs-webgpu", "dep:serde", "dep:serde_json", "dep:toml",
+    "dep:pkg-config", "dep:regex-lite", "dep:regress", "dep:redjs", "dep:redjs-webgpu", "dep:rustc-hash", "dep:serde", "dep:serde_json", "dep:toml",
 ]
 
 [dependencies]
@@ -31,6 +31,7 @@ regex-lite = { version = "0.1", optional = true }
 regress = { version = "0.12", optional = true, default-features = false, features = ["std", "utf16"] }
 redjs = { path = "../../vendor/redjs/redjs", version = "0.16.0", optional = true, default-features = false, features = ["no-jsc", "icu-root", "workers", "audio", "canvas", "indexeddb", "webcrypto"] }
 redjs-webgpu = { path = "../../vendor/redjs/redjs/webgpu", version = "0.16.0", optional = true, default-features = false, features = ["no-jsc"] }
+rustc-hash = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 toml = { version = "1.1", optional = true }
