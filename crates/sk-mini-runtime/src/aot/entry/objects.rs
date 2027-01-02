@@ -1126,7 +1126,9 @@ mod tests {
             .unwrap();
         let child = vm.alloc_image_cell(NativeCell::string("last")).unwrap();
         let members = vm.native_cells.members.entry(owner.bits).or_default();
-        members.extend((0..8192).map(|key| (key, child)));
+        for key in 0..8192 {
+            members.insert(key, child);
+        }
         vm.pause_native_scan(owner.bits);
         let first = vm.alloc_image_cell(NativeCell::string("first")).unwrap();
         vm.native_cells

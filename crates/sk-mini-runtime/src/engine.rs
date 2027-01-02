@@ -403,7 +403,8 @@ impl Vm {
         Ok((address, handle))
     }
     pub(crate) fn native_cell(&self, address: u64) -> Option<&crate::aot::cell::NativeCell> {
-        match self.cell(self.native_cells.live_handle(address)?)? {
+        let index = self.native_cells.live_index(address)?;
+        match self.heap.get(index)?.as_ref()? {
             Cell::Aot(cell) => Some(cell),
             _ => None,
         }
@@ -412,7 +413,8 @@ impl Vm {
         &mut self,
         address: u64,
     ) -> Option<&mut crate::aot::cell::NativeCell> {
-        match self.cell_mut(self.native_cells.live_handle(address)?)? {
+        let index = self.native_cells.live_index(address)?;
+        match self.cell_mut_at(index)? {
             Cell::Aot(cell) => Some(cell),
             _ => None,
         }
@@ -490,7 +492,9 @@ impl Vm {
     }
     // Edits that can grow backing storage go through mutate_cell.
     fn cell_mut(&mut self, v: V) -> Option<&mut Cell> {
-        let i = idx(v)?;
+        self.cell_mut_at(idx(v)?)
+    }
+    fn cell_mut_at(&mut self, i: usize) -> Option<&mut Cell> {
         let cell = self.heap.get_mut(i)?.as_mut()?;
         self.gc.remember(i);
         Some(cell)

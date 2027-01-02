@@ -3,9 +3,13 @@ use super::{abi::ty, closure::Closure, string::FlatString};
 use crate::engine::V;
 use redjs::webapi::util::{dec_f64, enc_bool, enc_f64, is_cell, FALSE, NULL, TRUE, UNDEF};
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
+
+mod members;
+use members::Members;
+pub(crate) use members::PROPERTY_BATCH;
 
 // StructureIDs are byte offsets from the instance's aligned structure table.
 pub(super) const STRUCTURE_SIZE: u32 = 128;
@@ -610,7 +614,7 @@ pub(crate) struct Registry {
     pub(crate) empty_string: Option<Value>,
     pub(crate) host_strings: FxHashMap<V, u64>,
     handles: super::cage::Handles,
-    pub(super) poisoned: FxHashMap<u64, u32>,
+    poisoned: FxHashMap<u64, u32>,
     pub(crate) wrappers: FxHashMap<V, u64>,
     pub(crate) symbols: FxHashMap<u32, u64>,
     pub(super) raw_json: HashSet<u64>,
@@ -623,7 +627,7 @@ pub(crate) struct Registry {
     static_roots: Vec<V>,
     pub(super) private: FxHashMap<u64, Vec<PrivateField>>,
     pub(super) prototypes: FxHashMap<u64, u64>,
-    pub(super) members: FxHashMap<u64, BTreeMap<u32, u64>>,
+    pub(super) members: FxHashMap<u64, Members>,
     pub(super) added_keys: FxHashMap<u64, Vec<u32>>,
     pub(super) descriptors: FxHashMap<u64, FxHashMap<u32, u8>>,
     pub(super) accessors: FxHashMap<u64, FxHashMap<u32, [u64; 2]>>,
@@ -646,6 +650,7 @@ impl Registry {
     pub(crate) fn insert_unrooted(&mut self, bits: u64, handle: V) {
         if self.handles.insert(bits, handle) {
             self.roots.remove(&bits);
+            self.poisoned.remove(&bits);
         }
     }
     pub(crate) fn insert(&mut self, bits: u64, handle: V) -> Value {
@@ -662,9 +667,13 @@ impl Registry {
         self.handles.get(bits)
     }
     #[inline]
-    pub(crate) fn live_handle(&self, bits: u64) -> Option<V> {
-        let handle = self.handle(bits)?;
-        (!self.poisoned.contains_key(&bits)).then_some(handle)
+    pub(crate) fn live_index(&self, bits: u64) -> Option<usize> {
+        self.handles.live_index(bits)
+    }
+
+    pub(super) fn poison(&mut self, bits: u64, function: u32) {
+        self.handles.poison(bits);
+        self.poisoned.insert(bits, function);
     }
 
     pub(super) fn check_lifetime(&self, bits: u64) -> Result<(), String> {
@@ -774,8 +783,8 @@ impl Registry {
             }
         }
         if let Some(members) = self.members.get(&owner) {
-            // Resume by key. No iterator or address can outlive a mutator turn.
-            let mut range = members.range(pos.member..);
+            debug_assert!(limit >= PROPERTY_BATCH);
+            let mut range = members.resume(pos.member);
             todo.extend(
                 range
                     .by_ref()
@@ -917,7 +926,7 @@ mod tests {
         let block = Words::new(2);
         registry.insert_unrooted(block.address(), BASE);
         assert!(registry.roots.is_empty());
-        assert_eq!(registry.live_handle(block.address()), Some(BASE));
+        assert_eq!(registry.live_index(block.address()), Some(0));
         let value = registry.root(block.address()).unwrap();
         let mut todo = vec![];
         registry.roots(&mut todo);
@@ -933,7 +942,11 @@ mod tests {
         let mut registry = Registry::default();
         let block = Words::new(2);
         let value = registry.insert(block.address(), BASE);
+        registry.poison(block.address(), 42);
+        assert_eq!(registry.live_index(block.address()), None);
+        assert!(registry.check(&value).unwrap_err().contains("function 42"));
         let other = registry.insert(block.address(), BASE + 1);
+        assert_eq!(registry.live_index(block.address()), Some(1));
         assert!(registry.check(&value).is_err());
         assert_eq!(registry.check(&other), Ok(block.address()));
         assert!(registry.root(0).is_err());

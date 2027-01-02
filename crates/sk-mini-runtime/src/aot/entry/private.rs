@@ -391,7 +391,7 @@ mod tests {
         m.collect(true);
         let mut member = |key| {
             let id = m.layout.key(&image, key).unwrap();
-            let bits = m.vm.native_cells.members[&class.bits][&id];
+            let bits = *m.vm.native_cells.members[&class.bits].get(&id).unwrap();
             m.vm.native_cells.root(bits).unwrap()
         };
         let probe = member("probe");

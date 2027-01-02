@@ -275,7 +275,7 @@ impl Vm {
         index: usize,
         value: u64,
     ) -> Result<(), String> {
-        let Some(i) = self.native_cells.live_handle(address).and_then(idx) else {
+        let Some(i) = self.native_cells.live_index(address) else {
             return Err("Missing array.".into());
         };
         let Some(Cell::Aot(NativeCell::Array(a))) = &mut self.heap[i] else {
