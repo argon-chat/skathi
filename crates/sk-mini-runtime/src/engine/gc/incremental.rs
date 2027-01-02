@@ -138,7 +138,7 @@ impl Vm {
                 self.jobs.trace_hooks(&mut cycle.work);
                 cycle
                     .work
-                    .retain(|&v| idx(v).is_some_and(|i| self.occupied(i) && !cycle.marks[i]));
+                    .retain(|&v| idx(v).is_some_and(|i| self.needs_mark(&cycle.marks, i)));
                 if cycle.started {
                     self.gc.remark_time += roots.elapsed();
                 } else {
@@ -153,7 +153,7 @@ impl Vm {
             if let Some((i, offset)) = cycle.cursor.take() {
                 self.scan_range(&mut cycle, i, offset);
             } else if let Some(i) = cycle.work.pop().and_then(idx) {
-                if self.occupied(i) && !cycle.marks[i] {
+                if self.needs_mark(&cycle.marks, i) {
                     cycle.marks[i] = true;
                     self.scan_range(&mut cycle, i, 0);
                 }

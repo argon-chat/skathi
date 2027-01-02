@@ -81,12 +81,11 @@ impl Default for Handles {
 impl Handles {
     #[inline]
     fn slot(&self, address: u64) -> Option<u32> {
-        // Conservative stack scans pass arbitrary words, including interior pointers.
-        let offset = address.wrapping_sub(self.start);
-        if offset >= (RESERVE - PREFIX) as u64 || !offset.is_multiple_of(ALIGN as u64) {
-            return None;
-        }
-        let index = offset as usize / ALIGN;
+        // Rotate misalignment into the page index so the bounds check also rejects interior pointers.
+        const _: () = assert!(usize::BITS == 64 && ALIGN.is_power_of_two());
+        let index = address
+            .wrapping_sub(self.start)
+            .rotate_right(ALIGN.trailing_zeros()) as usize;
         let page = self.pages.get(index / SLOTS)?.as_ref()?;
         Some(page.slots[index % SLOTS])
     }
@@ -381,12 +380,14 @@ mod tests {
         assert!(!handles.insert(address, BASE));
         assert!(!handles.insert(next, BASE + 1));
         assert_eq!(other.get(address), None);
+        for offset in 1..ALIGN as u64 {
+            assert_eq!(handles.get(address + offset), None);
+            assert_eq!(handles.live_index(next + offset), None);
+        }
         for word in [
             0,
             u64::MAX,
             address - 16,
-            address + 1,
-            address + 8,
             address + 16,
             address + (1 << 32),
             address + WINDOW as u64,
