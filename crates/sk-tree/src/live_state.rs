@@ -404,6 +404,47 @@ mod tests {
     }
 
     #[test]
+    fn lang_changes_restyle_descendants_even_when_the_font_language_stays_the_same() {
+        tree::set_stylesheet(
+            "button:lang(en-x-first) { opacity: .4 } :root:lang(en-x-first) button { flex-grow: 2 }"
+                .into(),
+        );
+        let [root, nav, button, ..] = page();
+        let set = |id, value: Option<&str>| {
+            tree::with_tree(|t| {
+                let key = t.intern("lang");
+                t.set_prop(id, key, value.map(str::to_owned));
+            });
+        };
+        let check = |inherited: bool, on_root: bool| {
+            assert_eq!(is(":lang(en-x-first)", button), inherited);
+            let closest = dom::query(":lang(en-x-first)", button, QueryMode::Closest).unwrap();
+            let expected = inherited.then_some(button).or(on_root.then_some(root));
+            assert_eq!(closest.first().copied(), expected);
+            tree::flush_pending_style();
+            tree::read_tree(|t| {
+                let style = &t.node(button).unwrap().computed.as_ref().unwrap().base;
+                assert_eq!(style.opacity, inherited.then_some(0.4));
+                assert_eq!(style.flex_grow, on_root.then_some(2.0));
+            });
+        };
+        check(false, false);
+        set(root, Some("EN-x-first"));
+        check(true, true);
+        set(root, Some("en-x-second"));
+        check(false, false);
+        set(nav, Some("en-x-first"));
+        check(true, false);
+        set(nav, Some(""));
+        set(root, Some("en-x-first"));
+        check(false, true);
+        set(nav, None);
+        check(true, true);
+        set(root, None);
+        check(false, false);
+    }
+
+    #[test]
     fn an_unknown_type_is_a_text_field_and_a_control_type_is_not() {
         tree::with_tree(|t| {
             let (input, kind) = (t.intern("input"), t.intern("type"));

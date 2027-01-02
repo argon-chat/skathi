@@ -552,6 +552,27 @@ body {
     ],
   },
 
+  "pseudo-lang": {
+    examples: [
+      {
+        title: "Adjust line spacing for Armenian text",
+        lang: "css",
+        code: `:root:lang(hy) {
+  line-height: 1.5;
+}
+.caption:lang(hy, "ka-GE") {
+  line-height: 1.6;
+}`,
+        note: 'Set `document.documentElement.lang = "hy-AM"` to match the first rule. A caption with its own `lang="en"` skips the second rule.',
+      },
+    ],
+    edgeCases: [
+      'An empty `lang=""` stops inheritance. `:lang("")` matches elements with no language, while `:lang("*")` matches any tagged language.',
+      'Quote ranges with a wildcard, as in `:lang("*-Latn")`. A range can skip a script subtag, so `:lang(de-DE)` matches `de-Latn-DE`.',
+      "`[lang|=hy]` checks only the element’s own attribute. `matches()` and `closest()` use the same inherited language as stylesheets for `:lang()`.",
+    ],
+  },
+
   "pseudo-empty": {
     examples: [
       {
@@ -1006,7 +1027,6 @@ const some = computed(() => rows.value.some(Boolean) && !all.value);
   "pseudo-visited": { edgeCases: DROPPED_PSEUDO_CLASS },
   "pseudo-any-link": { edgeCases: DROPPED_PSEUDO_CLASS },
   "pseudo-target": { edgeCases: DROPPED_PSEUDO_CLASS },
-  "pseudo-lang": { edgeCases: DROPPED_PSEUDO_CLASS },
   "pseudo-dir": { edgeCases: DROPPED_PSEUDO_CLASS },
   "pseudo-modal": { edgeCases: DROPPED_PSEUDO_CLASS },
   "pseudo-popover-open": { edgeCases: DROPPED_PSEUDO_CLASS },

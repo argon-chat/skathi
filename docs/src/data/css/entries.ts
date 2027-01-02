@@ -3130,6 +3130,17 @@ const selectors = section("Selectors", [
   pc(":default", OK, "Matches the default submit button, initially checked controls and initially selected options."),
   pc(":open", PART, "Matches an open details element."),
   pc(":dir()", PART, "Matches ltr. The layout direction is left to right."),
+  pc(":lang()", PART, "Selects elements by their own or inherited language.", {
+    since: "Unreleased",
+    notes: [
+      "The nearest `lang` attribute wins, starting with the element itself. Changing or removing it updates styles and DOM queries.",
+      "Language tags match case-insensitively by whole subtags. `:lang(hy)` matches `hy-AM` and `HY`, but excludes `hye`.",
+    ],
+    limitations: [
+      "Skathi does not canonicalize deprecated language tags. Use the same language code in the selector and the markup.",
+    ],
+    related: ["pseudo-root", "selector-attribute"],
+  }),
   ...[":visited", ":target", ":autofill", ":popover-open"].map((name) =>
     pc(name, PART, "Accepted in selectors and never matches."),
   ),
@@ -3148,7 +3159,6 @@ const selectors = section("Selectors", [
     [
       [":link", "Matches links that have not been visited."],
       [":any-link", "Matches every element that is the source anchor of a link."],
-      [":lang()", "Matches elements by their content language."],
       [":modal", "Matches an element in a modal state, such as a dialog opened with `showModal()`."],
       [":defined", "Matches elements that are defined, including registered custom elements."],
     ] as const

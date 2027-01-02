@@ -86,6 +86,52 @@ fn active_view_transition<D: MatchDom>(node: &D) -> Option<&str> {
     }
 }
 
+fn lang<D: MatchDom>(node: D, ranges: &[impl AsRef<str>]) -> bool {
+    // Read through MatchDom so the cascade observes even a missing lang on an ancestor.
+    for element in std::iter::successors(Some(node), |n| n.parent()).take(4096) {
+        if let Some(tag) = element.attr("lang") {
+            return ranges
+                .iter()
+                .any(|range| language_matches(tag, range.as_ref()));
+        }
+    }
+    ranges.iter().any(|range| range.as_ref().is_empty())
+}
+
+fn language_matches(tag: &str, range: &str) -> bool {
+    if tag.is_empty() || range.is_empty() {
+        return tag == range;
+    }
+    let mut subtags = tag.split('-');
+    let mut parts = range.split('-');
+    let language = subtags.next().unwrap();
+    let first = parts.next().unwrap();
+    if (first != "*" && !language.eq_ignore_ascii_case(first))
+        || !(1..=8).contains(&language.len())
+        || !language.bytes().all(|b| b.is_ascii_alphabetic())
+        || !subtags
+            .clone()
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return false;
+    }
+    // RFC 4647 extended filtering can skip a script or region, but never a singleton.
+    for part in parts.filter(|&s| s != "*") {
+        loop {
+            let Some(subtag) = subtags.next() else {
+                return false;
+            };
+            if subtag.eq_ignore_ascii_case(part) {
+                break;
+            }
+            if subtag.len() == 1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Interaction {
     Hover,
@@ -431,6 +477,7 @@ impl<'i, D: MatchDom, W: Observe> parcel_selectors::Element<'i> for El<D, W> {
             PseudoClass::ReadWrite(_) => writable(&self.0),
             PseudoClass::Default => default_control(&self.0),
             PseudoClass::Open => self.0.has_tag("details") && self.0.attr("open").is_some(),
+            PseudoClass::Lang { languages } => lang(self.0, languages),
             PseudoClass::Dir { direction } => {
                 matches!(direction, lightningcss::selector::Direction::Ltr)
             }
