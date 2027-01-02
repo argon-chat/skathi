@@ -31,6 +31,7 @@ const scheduler = new Bun.Transpiler({ loader: "ts" })
 // Keep the template clock and pattern logic. Replace the sound graph with a recorder at the voice boundary.
 const source = `
 const $state = x => x;
+$state.raw = $state;
 const localStorage = { getItem() {} };
 const Frequency = { hz: hz => ({ period: { totalSeconds: 1 / hz } }) };
 const TOML = { parse: () => (${JSON.stringify({ tempo, swing, pattern })}) };
