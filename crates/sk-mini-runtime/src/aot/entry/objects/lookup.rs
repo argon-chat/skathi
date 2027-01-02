@@ -20,7 +20,7 @@ pub(in super::super) fn lookup(c: &Calls<'_>, mut base: u64, key: u32, own_only:
         }
         match own(c, base, key) {
             Ok(Some(value)) => {
-                return descriptors::accessor(c, base, key)
+                return descriptors::accessor_for(c, base, key, value)
                     .map_or(Lookup::Data(value), Lookup::Accessor)
             }
             Ok(None) => {}
@@ -87,7 +87,7 @@ unsafe fn generic(p: InstancePtr, base: u64, uid: *const u8) -> u64 {
 pub(in super::super) fn get_own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<u64, String> {
     let target = proxy::checked_target(c, base)?;
     if let Some(value) = super::access::resolved_own(c, target, key)? {
-        return match descriptors::accessor(c, target, key) {
+        return match descriptors::accessor_for(c, target, key, value) {
             Some([UNDEF, _]) => Ok(UNDEF),
             Some([getter, _]) => c.host_call(getter, base, &[]),
             None => Ok(value),

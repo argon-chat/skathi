@@ -93,15 +93,19 @@ pub(super) fn is_enumerable(c: &Calls<'_>, base: u64, key: u32) -> bool {
 }
 
 pub(super) fn accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
-    if let Some(pair) =
-        c.vm.native_cells
-            .accessors
-            .get(&base)
-            .and_then(|a| a.get(&key))
-    {
-        return Some(*pair);
-    }
-    let value = objects::own(c, base, key).ok()??;
+    registered_accessor(c, base, key)
+        .or_else(|| accessor_pair(c, objects::own(c, base, key).ok()??))
+}
+
+pub(super) fn accessor_for(c: &Calls<'_>, base: u64, key: u32, value: u64) -> Option<[u64; 2]> {
+    registered_accessor(c, base, key).or_else(|| accessor_pair(c, value))
+}
+
+fn registered_accessor(c: &Calls<'_>, base: u64, key: u32) -> Option<[u64; 2]> {
+    c.vm.native_cells.accessors.get(&base)?.get(&key).copied()
+}
+
+fn accessor_pair(c: &Calls<'_>, value: u64) -> Option<[u64; 2]> {
     match c.vm.native_cell(value) {
         Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::GETTER_SETTER => {
             Some([o[1], o[2]].map(|v| if v == 0 { UNDEF } else { v }))
@@ -142,8 +146,8 @@ pub(super) fn write_mode_for(
                 Ok(Write::Ignore)
             };
         }
-        if objects::own(c, base, key)?.is_some() {
-            if let Some([_, setter]) = accessor(c, base, key) {
+        if let Some(value) = objects::own(c, base, key)? {
+            if let Some([_, setter]) = accessor_for(c, base, key, value) {
                 return Ok(if setter == UNDEF {
                     Write::Blocked
                 } else {
@@ -174,8 +178,9 @@ fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, Strin
         false
     } else if let Some(in_bounds) = typed_element_in_bounds(c, receiver, key) {
         in_bounds
-    } else if objects::own(c, receiver, key)?.is_some() {
-        accessor(c, receiver, key).is_none() && attributes(c, receiver, key) & WRITABLE != 0
+    } else if let Some(value) = objects::own(c, receiver, key)? {
+        accessor_for(c, receiver, key, value).is_none()
+            && attributes(c, receiver, key) & WRITABLE != 0
     } else {
         extensible(c, receiver)
     };
@@ -209,8 +214,12 @@ pub(super) fn define_on_receiver(
 
 pub(super) fn property_key(c: &mut Calls<'_>, value: u64) -> Result<u32, String> {
     let value = numbers::primitive(c, value, "string")?;
-    if let Some(NativeCell::Symbol(o)) = c.vm.native_cell(value) {
-        return Ok(o[9] as u32);
+    match c.vm.native_cell(value) {
+        Some(NativeCell::Symbol(o)) => return Ok(o[9] as u32),
+        Some(NativeCell::String(s)) if let Some(name) = s.ascii() => {
+            return c.layout.intern(&c.image, name);
+        }
+        _ => {}
     }
     let units = c.primitive_units(value)?;
     c.layout.intern_units(&c.image, &units)
@@ -719,7 +728,7 @@ pub(super) fn own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<Own>,
         return Ok(Some(Own {
             value,
             attrs: attributes(c, base, key),
-            pair: accessor(c, base, key),
+            pair: accessor_for(c, base, key, value),
         }));
     }
     if let Some(NativeCell::Host(_, handle)) = c.vm.native_cell(base)

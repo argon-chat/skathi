@@ -168,13 +168,6 @@ fn property_key(c: &mut Calls<'_>, name: &str) -> Result<u32, String> {
     }
 }
 
-fn property_value(c: &mut Calls<'_>, name: &str) -> Result<u64, String> {
-    match symbol(c, name) {
-        Some(bits) => Ok(bits),
-        None => Ok(c.vm.alloc_native(NativeCell::string(name))?.bits),
-    }
-}
-
 pub(crate) fn has_property(
     vm: &mut Vm,
     receiver: u64,
@@ -262,8 +255,16 @@ pub(crate) fn read_global(vm: &mut Vm, name: &str) -> Result<V, String> {
 
 pub(crate) fn read_property(vm: &mut Vm, receiver: u64, name: &str) -> Result<V, String> {
     with_host_frame(vm, |c| {
-        let key = property_value(c, name)?;
-        let bits = super::keyed::read(c, receiver, key)?;
+        let bits = if super::keyed::read_length(c, receiver).is_some() {
+            let key = match symbol(c, name) {
+                Some(bits) => bits,
+                None => c.vm.alloc_image_cell(NativeCell::string(name))?,
+            };
+            super::keyed::read(c, receiver, key)?
+        } else {
+            let key = property_key(c, name)?;
+            super::objects::get(c, receiver, key)?.unwrap_or(super::UNDEF)
+        };
         c.vm.host_value(bits)
     })
 }
@@ -275,9 +276,9 @@ pub(crate) fn write_property(
     value: V,
 ) -> Result<(), String> {
     with_host_frame(vm, |c| {
-        let key = property_value(c, name)?;
+        let key = property_key(c, name)?;
         let value = c.bindings.wrap(c.vm, value)?;
-        super::keyed::write(c, receiver, key, value, true)?;
+        super::objects::put(c, receiver, key, value)?;
         c.vm.native_store(receiver);
         Ok(())
     })
@@ -417,6 +418,47 @@ mod tests {
         assert_eq!(data(&mut m.vm, row, "n"), Some(crate::engine::num(7.)));
         assert_eq!(data(&mut m.vm, row, "problem"), None);
         assert_eq!(m.global("reads").unwrap().as_number(), Some(0.));
+    }
+
+    #[test]
+    #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+    fn host_property_names_keep_symbols_indices_and_accessors_distinct() {
+        use crate::engine::num;
+        let bytes = compile(
+            r#"
+            const row = { n: 1, get x() { return this.n }, set x(v) { this.n = v },
+                          [Symbol.iterator]: 4, "é": 5, "Ã©": 6 };
+            globalThis.row = row;
+            globalThis.items = [8, 9];
+            "#,
+        );
+        let image = Image::parse(&bytes).unwrap();
+        let mut m = Box::new(Instance::new(&image).unwrap());
+        // SAFETY: the owner stays pinned throughout the calls into its image.
+        unsafe {
+            m.context();
+            m.evaluate(1).unwrap();
+        }
+        let row = m.global("row").unwrap().bits;
+        let items = m.global("items").unwrap().bits;
+        super::write_property(&mut m.vm, row, "x", num(3.)).unwrap();
+        super::write_property(&mut m.vm, items, "1", num(10.)).unwrap();
+        m.collect(true);
+        for (base, name, expected) in [
+            (row, "x", 3.),
+            (row, "n", 3.),
+            (row, "\0s0", 4.),
+            (row, "é", 5.),
+            (row, "Ã©", 6.),
+            (items, "1", 10.),
+            (items, "length", 2.),
+        ] {
+            assert_eq!(
+                super::read_property(&mut m.vm, base, name),
+                Ok(num(expected)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

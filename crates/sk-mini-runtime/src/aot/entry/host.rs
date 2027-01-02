@@ -122,7 +122,7 @@ impl Bindings {
             }
             NativeCell::Host(words, handle)
         };
-        let bits = vm.alloc_native(cell)?.bits;
+        let bits = vm.alloc_image_cell(cell)?;
         if vm.is_promise_handle(handle) {
             vm.native_cells.prototypes.insert(
                 bits,
@@ -433,7 +433,7 @@ impl Calls<'_> {
         words[..4].copy_from_slice(&self.bindings.adapter.as_ref().unwrap().function);
         // Bound functions with no target carry the revocable proxy as their only edge.
         words[5] = proxy;
-        Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
+        self.vm.alloc_image_cell(NativeCell::Bound(words))
     }
 
     pub(super) fn bind_method(&mut self, callee: u64, args: &[u64]) -> Result<u64, String> {
@@ -455,7 +455,7 @@ impl Calls<'_> {
             return Err("Function.bind requires a callable receiver.".into());
         }
         words[0] = self.layout.bound_function_header()?.bits();
-        Ok(self.vm.alloc_native(NativeCell::Bound(words))?.bits)
+        self.vm.alloc_image_cell(NativeCell::Bound(words))
     }
 
     pub(super) fn cache_host_prototype(&mut self, receiver: u64, parent: V) -> Result<(), String> {
@@ -529,7 +529,7 @@ impl Calls<'_> {
             }
             let target = self.vm.construct_host(name, args)?;
             let cell = NativeCell::Host(binding.receiver.clone(), target);
-            let bits = self.vm.alloc_native(cell)?.bits;
+            let bits = self.vm.alloc_image_cell(cell)?;
             self.vm
                 .native_cells
                 .prototypes

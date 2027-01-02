@@ -25,10 +25,10 @@ fn key(c: &mut Calls<'_>, value: u64) -> Option<u32> {
 }
 
 fn data(c: &Calls<'_>, base: u64, key: u32) -> Option<u64> {
-    if descriptors::accessor(c, base, key).is_some() {
-        return None;
-    }
-    own(c, base, key).ok().flatten()
+    let value = own(c, base, key).ok()??;
+    descriptors::accessor_for(c, base, key, value)
+        .is_none()
+        .then_some(value)
 }
 
 fn address(c: &mut Calls<'_>, base: u64, key: u32, fields_only: bool) -> Option<u64> {
