@@ -47,7 +47,7 @@ impl Vm {
             }
             self.gc.images.pending = self.gc.every_guard
                 || (self.gc.images.released && self.native_cells.active.is_null())
-                || self.gc.allocated >= self.gc.threshold
+                || self.gc.image_allocation_due()
                 || self.gc_requested();
         } else {
             self.gc.cleanup = Some(cleanup);
