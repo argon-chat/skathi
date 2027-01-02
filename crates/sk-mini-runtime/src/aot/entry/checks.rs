@@ -54,7 +54,7 @@ impl Calls<'_> {
             Some(NativeCell::Closure(f)) => f.poison(),
             _ => return,
         }
-        self.vm.native_cells.poisoned.insert(value, function);
+        self.vm.native_cells.poison(value, function);
     }
 
     pub(super) fn end_loans(&mut self, frame: usize) {

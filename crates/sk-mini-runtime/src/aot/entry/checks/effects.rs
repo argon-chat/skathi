@@ -112,7 +112,7 @@ impl Digest {
             }
         }
         if let Some(members) = registry.members.get(&value) {
-            for (&key, &bits) in members {
+            for (&key, &bits) in members.iter() {
                 property(key, bits);
             }
         }

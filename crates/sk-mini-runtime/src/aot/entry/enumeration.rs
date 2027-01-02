@@ -53,13 +53,7 @@ pub(super) fn record_keys(
 }
 
 fn index(s: &str) -> u32 {
-    if let Ok(i) = s.parse::<u32>()
-        && i.to_string() == s
-    {
-        i
-    } else {
-        u32::MAX
-    }
+    objects::index_name(s).map_or(u32::MAX, |i| i as u32)
 }
 
 pub(super) struct Property {
@@ -111,6 +105,41 @@ impl Property {
             return Ok(None);
         }
         objects::get(c, base, key)
+    }
+}
+
+fn object_keys(
+    c: &Calls<'_>,
+    base: u64,
+    cell: &NativeCell,
+    o: &crate::aot::cell::Words,
+) -> Result<Vec<u32>, String> {
+    Ok(match Header::kind(o[0]) {
+        ty::COMPILED_OBJECT => {
+            let mut keys = record_keys(c, o)?;
+            for f in objects::fields(&c.image, objects::shape(o))?.chunks_exact(12) {
+                let key = word(f, 0) & 0xff_ffff;
+                if f[4] & 0x42 == 0
+                    && !keys.contains(&key)
+                    && objects::own_from(c, base, key, Some(cell))?.is_some()
+                {
+                    keys.push(key);
+                }
+            }
+            keys
+        }
+        ty::ERROR_INSTANCE | ty::FINAL_OBJECT => {
+            c.layout.inline_keys(o[0] as u32).ok_or(INVALID)?.to_vec()
+        }
+        ty::DIRECT_ARGUMENTS | ty::REG_EXP_OBJECT => vec![],
+        _ => return Err(INVALID.into()),
+    })
+}
+
+fn merge_added(c: &Calls<'_>, base: u64, keys: &mut Vec<u32>) {
+    if let Some(extra) = c.vm.native_cells.added_keys.get(&base) {
+        keys.retain(|key| !extra.contains(key));
+        keys.extend_from_slice(extra);
     }
 }
 
@@ -168,26 +197,7 @@ pub(super) fn properties(
             vec![]
         }
         Some(NativeCell::BigInt(_) | NativeCell::Symbol(_)) => vec![],
-        Some(NativeCell::Object(o)) => match Header::kind(o[0]) {
-            ty::COMPILED_OBJECT => {
-                let mut keys = record_keys(c, o)?;
-                for f in objects::fields(&c.image, objects::shape(o))?.chunks_exact(12) {
-                    let key = word(f, 0) & 0xff_ffff;
-                    if f[4] & 0x42 == 0
-                        && !keys.contains(&key)
-                        && objects::own(c, base, key)?.is_some()
-                    {
-                        keys.push(key);
-                    }
-                }
-                keys
-            }
-            ty::ERROR_INSTANCE | ty::FINAL_OBJECT => {
-                c.layout.inline_keys(o[0] as u32).ok_or(INVALID)?.to_vec()
-            }
-            ty::DIRECT_ARGUMENTS | ty::REG_EXP_OBJECT => vec![],
-            _ => return Err(INVALID.into()),
-        },
+        Some(cell @ NativeCell::Object(o)) => object_keys(c, base, cell, o)?,
         Some(NativeCell::Array(a)) => {
             for (i, v) in a.elements().enumerate() {
                 if (v != 0 || a.accessor(i).is_some()) && (all || a.enumerable(i)) {
@@ -237,10 +247,7 @@ pub(super) fn properties(
         None if !is_cell(base) && !matches!(base, NULL | UNDEF) => vec![],
         _ => return Err("Unsupported AOT property enumeration receiver.".into()),
     };
-    if let Some(extra) = c.vm.native_cells.added_keys.get(&base) {
-        keys.retain(|key| !extra.contains(key));
-        keys.extend_from_slice(extra);
-    }
+    merge_added(c, base, &mut keys);
     for key in keys {
         if c.image.is_symbol(key) {
             if symbols

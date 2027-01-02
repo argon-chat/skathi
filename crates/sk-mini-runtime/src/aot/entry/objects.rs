@@ -7,7 +7,7 @@ use crate::aot::cell::Words;
 use crate::aot::{range, word, PROGRAM_TABLES};
 
 mod access;
-pub(super) use access::resolved_own;
+pub(super) use access::{resolved_own, FieldCache};
 mod extension;
 mod fields;
 mod leaf;
@@ -293,39 +293,20 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     own_from(c, base, key, c.vm.native_cell(base))
 }
 
-fn own_from(
+pub(super) fn own_from(
     c: &Calls<'_>,
     base: u64,
     key: u32,
     receiver: Option<&NativeCell>,
 ) -> Result<Option<u64>, String> {
-    c.vm.native_cells.check_lifetime(base)?;
-    if matches!(receiver, Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::PROXY_OBJECT) {
-        return Err("Proxy property lookup requires a checked descriptor operation.".into());
-    }
-    if let Some(handle) = receiver.and_then(super::typed::view_of)
-        && let Some(i) = descriptors::typed_index(c, key)
-    {
-        return Ok(c.vm.aot_typed_get(handle, i));
-    }
-    if base == c.globals.object.bits {
-        return Ok(c.globals.get(key));
-    }
-    if let Some(value) = super::module::export(c, base, key) {
-        return value.map(Some);
-    }
-    if let Some(NativeCell::Boxed(o)) = receiver
-        && let Some((value, _)) = super::boxed::own(c, o, key)
-    {
-        return Ok(Some(value));
-    }
-    if redjs::webapi::util::dec_f64(base).is_some()
-        || matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE)
-    {
-        return Ok(None);
-    }
-    let receiver = receiver.ok_or_else(|| {
-        format!(
+    let Some(cell) = receiver else {
+        c.vm.native_cells.check_lifetime(base)?;
+        if redjs::webapi::util::dec_f64(base).is_some()
+            || matches!(base, redjs::webapi::util::TRUE | redjs::webapi::util::FALSE)
+        {
+            return Ok(None);
+        }
+        return Err(format!(
             "Cannot read AOT property {:?} on {}{}.",
             c.layout
                 .name(&c.image, key)
@@ -340,62 +321,90 @@ fn own_from(
                 .and_then(|k| c.layout.name(&c.image, k))
                 .map(|k| format!(" after unresolved property {k:?}"))
                 .unwrap_or_default()
-        )
-    })?;
-    if let NativeCell::Object(o) = receiver
-        && Header::kind(o[0]) == ty::REG_EXP_OBJECT
-        && c.layout.name_ref(&c.image, key).as_deref() == Some("lastIndex")
-    {
-        return Ok(Some(o[3]));
+        ));
+    };
+    if base == c.globals.object.bits {
+        return Ok(c.globals.get(key));
     }
-    if let Some(length) = super::keyed::length_of(receiver)
-        && c.layout.name_ref(&c.image, key).as_deref() == Some("length")
-    {
-        return Ok(Some(length));
+    if let Some(value) = super::module::export(c, base, key) {
+        return value.map(Some);
     }
-    if let NativeCell::Array(a) = receiver
-        && let Some(i) = index(c, key)
-    {
-        if a.accessor(i).is_some() {
-            return Ok(Some(UNDEF));
+    match cell {
+        NativeCell::Object(o) => {
+            let kind = Header::kind(o[0]);
+            match kind {
+                ty::PROXY_OBJECT => {
+                    return Err(
+                        "Proxy property lookup requires a checked descriptor operation.".into(),
+                    );
+                }
+                ty::REG_EXP_OBJECT
+                    if c.layout.name_ref(&c.image, key).as_deref() == Some("lastIndex") =>
+                {
+                    return Ok(Some(o[3]));
+                }
+                ty::DIRECT_ARGUMENTS
+                    if let Some(slot) = super::arguments::mapped_slot(c, o, key) =>
+                {
+                    return Ok(Some(o[slot]));
+                }
+                ty::COMPILED_OBJECT
+                    if o[1] & access::FIELD_OUTSIDE_SLOT != 0
+                        && let Some(value) = access::extra(c, base, key) =>
+                {
+                    return Ok(Some(value));
+                }
+                _ => {}
+            }
+            if let Some(i) = c.layout.slot(o[0] as u32, key)
+                && o[i] != 0
+            {
+                return Ok(Some(o[i]));
+            }
+            if kind == ty::COMPILED_OBJECT {
+                if let Some(ext) = &o.extension
+                    && let Some(slot) = extension::find(c, o, key)?
+                {
+                    return slot.read(&ext.words);
+                }
+                if let Some(slot) = Slot::find(c, o, key)? {
+                    return slot.read(o);
+                }
+            }
         }
-        return Ok(a.element(i).filter(|v| *v != 0));
+        NativeCell::Host(o, _) => {
+            if let Some(handle) = super::typed::view_of(cell)
+                && let Some(i) = descriptors::typed_index(c, key)
+            {
+                return Ok(c.vm.aot_typed_get(handle, i));
+            }
+            if let Some(i) = c.layout.slot(o[0] as u32, key)
+                && o[i] != 0
+            {
+                return Ok(Some(o[i]));
+            }
+        }
+        NativeCell::Boxed(o) if let Some((value, _)) = super::boxed::own(c, o, key) => {
+            return Ok(Some(value));
+        }
+        NativeCell::Array(_) | NativeCell::String(_) => {
+            if let Some(name) = c.layout.name_ref(&c.image, key) {
+                if name == "length" {
+                    return Ok(super::keyed::length_of(cell));
+                }
+                if let NativeCell::Array(a) = cell
+                    && let Some(i) = index_name(&name)
+                {
+                    if a.accessor(i).is_some() {
+                        return Ok(Some(UNDEF));
+                    }
+                    return Ok(a.element(i).filter(|v| *v != 0));
+                }
+            }
+        }
+        _ => {}
     }
-    if let NativeCell::Object(o) = receiver
-        && let Some(slot) = super::arguments::mapped_slot(c, o, key)
-    {
-        return Ok(Some(o[slot]));
-    }
-    if let NativeCell::Object(o) = receiver
-        && Header::kind(o[0]) == ty::COMPILED_OBJECT
-        && o[1] & access::FIELD_OUTSIDE_SLOT != 0
-        && let Some(value) = access::extra(c, base, key)
-    {
-        return Ok(Some(value));
-    }
-    if let NativeCell::Object(o) | NativeCell::Host(o, _) = receiver
-        && let Some(i) = c.layout.slot(o[0] as u32, key)
-        && o[i] != 0
-    {
-        return Ok(Some(o[i]));
-    }
-    if let NativeCell::Object(o) = receiver
-        && let Some(ext) = &o.extension
-        && let Some(slot) = extension::find(&c.image, o, key)?
-    {
-        return slot.read(&ext.words);
-    }
-    if let NativeCell::Object(o) = receiver
-        && let Some(slot) = Slot::find(&c.image, o, key)?
-    {
-        return slot.read(o);
-    }
-    Ok(c.vm
-        .native_cells
-        .members
-        .get(&base)
-        .and_then(|fields| fields.get(&key))
-        .copied())
+    Ok(access::extra(c, base, key))
 }
 
 pub(super) fn parent(c: &Calls<'_>, base: u64) -> u64 {
@@ -409,7 +418,7 @@ pub(super) fn parent(c: &Calls<'_>, base: u64) -> u64 {
     }
 }
 
-fn target_parent(c: &Calls<'_>, base: u64, cell: Option<&NativeCell>) -> u64 {
+pub(super) fn target_parent(c: &Calls<'_>, base: u64, cell: Option<&NativeCell>) -> u64 {
     use super::intrinsics::{ARRAY_PROTOTYPE, FUNCTION_PROTOTYPE, OBJECT_PROTOTYPE};
     if let Some(&next) = c.vm.native_cells.prototypes.get(&base) {
         return next;
@@ -479,7 +488,11 @@ pub(super) fn resolve(
         }
         let result = own_from(c, base, key, cell);
         if !matches!(result, Ok(None)) || needs_dynamic_lookup(c, base, cell) {
-            if let Some(value) = access::resolved_named(c, base, key, result)? {
+            let resolved = match result {
+                Ok(Some(value)) => Some(value),
+                other => access::resolved_named(c, base, key, other)?,
+            };
+            if let Some(value) = resolved {
                 if read && let Some([get, _]) = descriptors::accessor_for(c, base, key, value) {
                     if get == UNDEF {
                         return Ok(Some(UNDEF));
@@ -557,8 +570,9 @@ pub(super) fn set(
     value: u64,
     receiver: u64,
 ) -> Result<bool, String> {
+    let mut target = descriptors::write_target(c, base, key)?;
     for level in 0..256 {
-        let Some(p) = proxy::on_write(c, base, key)? else {
+        let descriptors::WriteTarget::Trap(p) = target else {
             break;
         };
         if level == 255 {
@@ -568,6 +582,7 @@ pub(super) fn set(
             return Ok(ok);
         }
         base = p.target;
+        target = descriptors::write_target(c, base, key)?;
     }
     if c.layout.lookup(&c.image, "__proto__") == Some(key) && own(c, base, key)?.is_none() {
         let mut ancestor = parent(c, base);
@@ -591,9 +606,11 @@ pub(super) fn set(
         }
     }
     if matches!(c.vm.native_cell(receiver), Some(NativeCell::Closure(_))) {
+        // Resolving a lazy function prototype may have created an own property.
         resolved_own(c, receiver, key)?;
+        target = descriptors::write_target(c, base, key)?;
     }
-    match descriptors::write_mode_for(c, base, key, receiver)? {
+    match target.mode(c, key, receiver)? {
         descriptors::Write::Store => {}
         descriptors::Write::Ignore => return Ok(true),
         descriptors::Write::Proxy => {
@@ -605,24 +622,25 @@ pub(super) fn set(
         descriptors::Write::Blocked => return Ok(false),
     }
     base = receiver;
-    if matches!(c.vm.native_cell(base), Some(NativeCell::Array(_))) {
+    let cell = c.vm.native_cell(base);
+    if matches!(cell, Some(NativeCell::Array(_))) {
         if let Some(i) = index(c, key) {
             return super::keyed::set_index(c, base, i, value);
         }
-        if c.layout.name(&c.image, key).as_deref() == Some("length") {
+        if c.layout.name_ref(&c.image, key).as_deref() == Some("length") {
             return super::keyed::set_length(c, base, value);
         }
     }
-    if let Some(handle) = super::typed::view(c, base)
+    if let Some(handle) = cell.and_then(super::typed::view_of)
         && let Some(i) = descriptors::typed_index(c, key)
     {
         super::typed::write(c, handle, i, value)?;
         return Ok(true);
     }
-    if let Some(&NativeCell::Host(_, handle)) = c.vm.native_cell(base)
+    if let Some(&NativeCell::Host(_, handle)) = cell
         && !c.vm.is_promise_handle(handle)
-        && own(c, base, key)?.is_none()
-        && let Some(name) = c.layout.name(&c.image, key)
+        && own_from(c, base, key, cell)?.is_none()
+        && let Some(name) = c.layout.name_ref(&c.image, key)
     {
         return c.vm.host_set(handle, &name, value);
     }
@@ -710,6 +728,10 @@ struct DeletableField {
     configurable: bool,
 }
 
+pub(super) fn field_row(c: &Calls<'_>, o: &Words, key: u32) -> Result<Option<[u8; 12]>, String> {
+    access::field_row(c, o, key, access::Location::Either)
+}
+
 fn deletion_field(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<DeletableField>, String> {
     let Some(NativeCell::Object(o)) = c.vm.native_cell(base) else {
         return Ok(None);
@@ -717,10 +739,7 @@ fn deletion_field(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<Deletable
     if Header::kind(o[0]) != ty::COMPILED_OBJECT || key > 0xff_ffff {
         return Ok(None);
     }
-    let Some(f) = fields(&c.image, shape(o))?
-        .chunks_exact(12)
-        .find(|f| f[4] & 0x40 == 0 && word(f, 0) & 0xff_ffff == key)
-    else {
+    let Some(f) = field_row(c, o, key)? else {
         return Ok(None);
     };
     let extension = f[4] & 2 != 0;
@@ -728,12 +747,12 @@ fn deletion_field(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<Deletable
         let Some(ext) = &o.extension else {
             return Ok(None);
         };
-        let Some(slot) = Slot::in_extension(f, ext.words[0])? else {
+        let Some(slot) = Slot::in_extension(&f, ext.words[0])? else {
             return Ok(None);
         };
         (slot, &ext.words)
     } else {
-        (Slot::parse(f, o.len())?, o)
+        (Slot::parse(&f, o.len())?, o)
     };
     Ok((!slot.absent(words)).then_some(DeletableField {
         slot,
@@ -1126,7 +1145,9 @@ mod tests {
             .unwrap();
         let child = vm.alloc_image_cell(NativeCell::string("last")).unwrap();
         let members = vm.native_cells.members.entry(owner.bits).or_default();
-        members.extend((0..8192).map(|key| (key, child)));
+        for key in 0..8192 {
+            members.insert(key, child);
+        }
         vm.pause_native_scan(owner.bits);
         let first = vm.alloc_image_cell(NativeCell::string("first")).unwrap();
         vm.native_cells

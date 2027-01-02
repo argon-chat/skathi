@@ -205,24 +205,6 @@ pub(super) fn extensible(c: &mut Calls<'_>, mut base: u64) -> Result<bool, Strin
     Ok(actual)
 }
 
-pub(super) fn on_write(c: &Calls<'_>, mut base: u64, key: u32) -> Result<Option<Proxy>, String> {
-    for _ in 0..256 {
-        if let Some(proxy) = of(c, base) {
-            return Ok(Some(proxy));
-        }
-        if descriptors::typed_element_in_bounds(c, base, key).is_some()
-            || objects::own(c, base, key)?.is_some()
-        {
-            return Ok(None);
-        }
-        base = objects::parent(c, base);
-        if base == NULL {
-            return Ok(None);
-        }
-    }
-    Err("AOT prototype chain is cyclic or too long.".into())
-}
-
 fn property(c: &mut Calls<'_>, key: u32) -> Result<u64, String> {
     if let Some(&symbol) = c.vm.native_cells.symbols.get(&key) {
         return Ok(symbol);

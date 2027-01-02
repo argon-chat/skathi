@@ -64,6 +64,36 @@ pub(super) fn record_creation(c: &mut Calls<'_>, base: u64, key: u32) {
         .push(key);
 }
 
+const FIELD_CACHE_SIZE: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Location {
+    Either,
+    Inline,
+    Extension,
+}
+
+#[derive(Clone, Copy)]
+struct CachedField {
+    shape: u32,
+    key: u32,
+    location: Location,
+    field: Option<Field>,
+}
+
+pub(in crate::aot::entry) struct FieldCache(
+    Box<[std::cell::Cell<Option<CachedField>>; FIELD_CACHE_SIZE]>,
+);
+
+impl Default for FieldCache {
+    fn default() -> Self {
+        Self(Box::new(std::array::from_fn(|_| {
+            std::cell::Cell::new(None)
+        })))
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Field {
     row: [u8; FIELD_SIZE],
     index: usize,
@@ -85,13 +115,46 @@ impl Field {
             .map(|(index, &row)| Self { row, index }))
     }
 
-    fn named(image: &Image<'_>, o: &Words, key: u32) -> Result<Option<Self>, String> {
+    fn named(c: &Calls<'_>, o: &Words, key: u32) -> Result<Option<Self>, String> {
+        Self::lookup(c, o, key, Location::Either)
+    }
+
+    fn lookup(
+        c: &Calls<'_>,
+        o: &Words,
+        key: u32,
+        location: Location,
+    ) -> Result<Option<Self>, String> {
         if key == 0 || key > NAME_MASK {
             return Ok(None);
         }
-        Self::find(image, o, |row| {
-            row[4] & PRIVATE == 0 && word(row, 0) & NAME_MASK == key
-        })
+        let shape = shape(o);
+        let hash = shape.wrapping_mul(31) ^ key ^ (location as u32 * 43);
+        let entry = &c.constants.fields.0[hash as usize % FIELD_CACHE_SIZE];
+        if let Some(hit) = entry.get()
+            && hit.shape == shape
+            && hit.key == key
+            && hit.location == location
+        {
+            return Ok(hit.field);
+        }
+        let field = Self::find(&c.image, o, |row| {
+            row[4] & PRIVATE == 0
+                && word(row, 0) & NAME_MASK == key
+                && match location {
+                    Location::Either => true,
+                    Location::Inline => row[4] & OUT_OF_LINE == 0,
+                    Location::Extension => row[4] & OUT_OF_LINE != 0,
+                }
+        })?;
+        // Only the image record is immutable. Storage and presence belong to each receiver.
+        entry.set(Some(CachedField {
+            shape,
+            key,
+            location,
+            field,
+        }));
+        Ok(field)
     }
 
     fn from_stub(c: &Calls<'_>, base: u64, header: u64, payload: u64) -> Result<Self, String> {
@@ -285,6 +348,15 @@ impl Field {
     }
 }
 
+pub(super) fn field_row(
+    c: &Calls<'_>,
+    o: &Words,
+    key: u32,
+    location: Location,
+) -> Result<Option<[u8; FIELD_SIZE]>, String> {
+    Ok(Field::lookup(c, o, key, location)?.map(|field| field.row))
+}
+
 pub(in crate::aot::entry) fn resolved_own(
     c: &mut Calls<'_>,
     base: u64,
@@ -314,7 +386,7 @@ pub(super) fn resolved_named(
     }
     if result.is_err()
         && let Ok(o) = object(c, base)
-        && let Some(field) = Field::named(&c.image, o, key)?
+        && let Some(field) = Field::named(c, o, key)?
         && !field.out_of_line()
         && let Some(slot) = field.slot(o)?
         && slot.needs_closure(o)
@@ -337,7 +409,7 @@ pub(super) fn store_named(
     if Header::kind(o[0]) != ty::COMPILED_OBJECT {
         return Ok(false);
     }
-    let field = Field::named(&c.image, o, key)?;
+    let field = Field::named(c, o, key)?;
     if let Some(entry) =
         c.vm.native_cells
             .members
@@ -474,7 +546,7 @@ fn named(c: &mut Calls<'_>, base: u64, key: u32, operation: usize) -> Result<u64
         }
         return Ok(extra(c, base, key).unwrap_or(UNDEF));
     }
-    let field = Field::named(&c.image, o, key)?;
+    let field = Field::named(c, o, key)?;
     if operation == op::HAS_EXTRA_PROPERTY {
         return Ok(u64::from(match field {
             Some(field) => {

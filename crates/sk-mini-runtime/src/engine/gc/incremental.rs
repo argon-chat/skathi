@@ -1,4 +1,5 @@
 use super::*;
+use crate::aot::cell::PROPERTY_BATCH;
 
 impl Vm {
     pub(in crate::engine) fn begin_mark(&mut self) {
@@ -27,9 +28,12 @@ impl Vm {
             Some(Cell::Aot(cell)) => {
                 if start == 0 {
                     let pos = cycle.properties.take().unwrap_or_default();
-                    cycle.properties =
-                        self.native_cells
-                            .trace_dynamic(cell.address(), &mut cycle.work, pos, 128);
+                    cycle.properties = self.native_cells.trace_dynamic(
+                        cell.address(),
+                        &mut cycle.work,
+                        pos,
+                        PROPERTY_BATCH,
+                    );
                     if cycle.properties.is_some() {
                         cycle.cursor = Some((i, 0));
                         return;

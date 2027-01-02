@@ -2,25 +2,49 @@ use super::{
     calls, descriptors, objects, properties, Calls, InstancePtr, NativeCell, OperationResult,
     ENTRY_COUNT, NULL, UNDEF,
 };
-use crate::aot::abi::op;
+use crate::aot::abi::{op, ty};
 use crate::aot::cell::{Header, Words};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 const PREFIX: usize = 8;
 
 pub(in crate::aot::entry) fn create(c: &mut Calls<'_>, mut base: u64) -> Result<u64, String> {
     let mut names = vec![];
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
+    let mut ordered = vec![];
     for _ in 0..256 {
         if matches!(base, NULL | UNDEF) {
             break;
         }
-        for prop in properties(c, base, true, false)? {
-            let key = prop.id(c)?;
-            if !seen.insert(key) || !descriptors::property_is_enumerable(c, base, key)? {
-                continue;
+        if let Some(cell @ NativeCell::Object(o)) = c.vm.native_cell(base)
+            && matches!(Header::kind(o[0]), ty::FINAL_OBJECT | ty::COMPILED_OBJECT)
+            && base != c.globals.object.bits
+        {
+            let mut keys = super::object_keys(c, base, cell, o)?;
+            super::merge_added(c, base, &mut keys);
+            for key in keys {
+                if c.image.is_symbol(key)
+                    || objects::own_from(c, base, key, Some(cell))?.is_none()
+                    || !seen.insert(key)
+                    || !descriptors::is_enumerable(c, base, key)
+                {
+                    continue;
+                }
+                let name = c.layout.name_ref(&c.image, key).ok_or(super::INVALID)?;
+                ordered.push((super::index(&name), key));
             }
-            names.push(prop.js_name(c)?);
+            ordered.sort_by_key(|&(index, _)| index);
+            for (_, key) in ordered.drain(..) {
+                names.push(c.property_name(key)?);
+            }
+        } else {
+            for prop in properties(c, base, true, false)? {
+                let key = prop.id(c)?;
+                if !seen.insert(key) || !descriptors::property_is_enumerable(c, base, key)? {
+                    continue;
+                }
+                names.push(prop.js_name(c)?);
+            }
         }
         base = objects::parent(c, base);
     }
@@ -30,7 +54,7 @@ pub(in crate::aot::entry) fn create(c: &mut Calls<'_>, mut base: u64) -> Result<
     words[1] = words.address() + PREFIX as u64 * 8;
     words[4] = names.len() as u64;
     words[PREFIX..].copy_from_slice(&names);
-    Ok(c.vm.alloc_native(NativeCell::Object(words))?.bits)
+    c.vm.alloc_image_cell(NativeCell::Object(words))
 }
 
 pub(in crate::aot::entry) fn advance(
@@ -47,7 +71,7 @@ pub(in crate::aot::entry) fn advance(
         let Some(&name) = names.get(position as usize) else {
             return Ok((0, names.len() as u64));
         };
-        let key = descriptors::property_key(c, name)?;
+        let key = descriptors::primitive_key(c, name)?;
         let mut current = super::super::boxed::object(c, base)?;
         for _ in 0..256 {
             if current == NULL {

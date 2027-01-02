@@ -34,7 +34,7 @@ fn address(c: &mut Calls<'_>, base: u64, key: u32, fields_only: bool) -> Option<
     let index = match Header::kind(o[0]) {
         ty::FINAL_OBJECT if !fields_only => c.layout.slot(o[0] as u32, key)?,
         ty::COMPILED_OBJECT if o[1] & super::access::FIELD_OUTSIDE_SLOT == 0 => {
-            Slot::find(&c.image, o, key).ok()??.boxed_word()?
+            Slot::find(c, o, key).ok()??.boxed_word()?
         }
         _ => return None,
     };
@@ -50,7 +50,7 @@ unsafe fn by_key(base: u64, property: u64, fields_only: u32) -> u64 {
     let c = unsafe { active_calls() };
     let Some(k) = key(c, property) else { return 0 };
     if fields_only != 0
-        && !matches!(c.vm.native_cell(base),Some(NativeCell::Object(o)) if Slot::find(&c.image,o,k).ok().flatten().is_some())
+        && !matches!(c.vm.native_cell(base),Some(NativeCell::Object(o)) if Slot::find(c,o,k).ok().flatten().is_some())
     {
         return 0;
     }

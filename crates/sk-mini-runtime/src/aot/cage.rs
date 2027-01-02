@@ -55,6 +55,8 @@ pub(super) fn base() -> u64 {
 }
 
 const SLOTS: usize = 1024;
+// Poisoned cells still have a GC handle, but image code must no longer see them.
+const POISONED: u32 = 1 << 31;
 
 struct Page {
     used: usize,
@@ -78,7 +80,7 @@ impl Default for Handles {
 
 impl Handles {
     #[inline]
-    pub(super) fn get(&self, address: u64) -> Option<u64> {
+    fn slot(&self, address: u64) -> Option<u32> {
         // Conservative stack scans pass arbitrary words, including interior pointers.
         let offset = address.wrapping_sub(self.start);
         if offset >= (RESERVE - PREFIX) as u64 || !offset.is_multiple_of(ALIGN as u64) {
@@ -86,8 +88,27 @@ impl Handles {
         }
         let index = offset as usize / ALIGN;
         let page = self.pages.get(index / SLOTS)?.as_ref()?;
-        let slot = page.slots[index % SLOTS];
+        Some(page.slots[index % SLOTS])
+    }
+
+    #[inline]
+    pub(super) fn get(&self, address: u64) -> Option<u64> {
+        let slot = self.slot(address)? & !POISONED;
         (slot != 0).then_some(crate::engine::BASE - 1 + u64::from(slot))
+    }
+
+    #[inline]
+    pub(super) fn live_index(&self, address: u64) -> Option<usize> {
+        let index = self.slot(address)?.wrapping_sub(1);
+        (index < POISONED - 1).then_some(index as usize)
+    }
+
+    pub(super) fn poison(&mut self, address: u64) {
+        let index = (address - self.start) as usize / ALIGN;
+        let page = self.pages[index / SLOTS].as_mut().unwrap();
+        let slot = &mut page.slots[index % SLOTS];
+        debug_assert_ne!(*slot, 0);
+        *slot |= POISONED;
     }
 
     pub(super) fn insert(&mut self, address: u64, handle: u64) -> bool {
@@ -106,7 +127,9 @@ impl Handles {
         let slot = &mut page.slots[index % SLOTS];
         let replaced = *slot != 0;
         page.used += usize::from(!replaced);
-        *slot = u32::try_from(handle - crate::engine::BASE + 1).unwrap();
+        let encoded = u32::try_from(handle - crate::engine::BASE + 1).unwrap();
+        assert!(encoded < POISONED);
+        *slot = encoded;
         replaced
     }
 
@@ -369,8 +392,15 @@ mod tests {
             address + WINDOW as u64,
         ] {
             assert_eq!(handles.get(word), None);
+            assert_eq!(handles.live_index(word), None);
         }
+        assert_eq!(handles.live_index(address), Some(0));
+        handles.poison(address);
+        assert_eq!(handles.live_index(address), None);
+        assert_eq!(handles.get(address), Some(BASE));
+        assert_eq!(handles.live_index(next), Some(1));
         assert!(handles.insert(address, BASE + 2));
+        assert_eq!(handles.live_index(address), Some(2));
         assert_eq!(handles.get(address), Some(BASE + 2));
         handles.remove(address);
         assert!(handles.pages[0].is_none());

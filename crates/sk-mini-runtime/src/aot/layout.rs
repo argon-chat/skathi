@@ -121,6 +121,29 @@ enum Kind {
     Compiled(u64),
 }
 
+#[derive(Eq, Hash, PartialEq)]
+struct Shape {
+    kind: Kind,
+    keys: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Guard {
+    #[default]
+    None,
+    HasGuard(u16),
+    GuardFor(u16),
+}
+
+const _: () = assert!(STRUCTURE_COUNT <= u16::MAX as usize + 1);
+
+#[derive(Clone, Default)]
+struct StructureInfo {
+    shape: Option<Rc<Shape>>,
+    row: u32,
+    guard: Guard,
+}
+
 struct PrototypeStructure {
     source: u32,
     parent: u64,
@@ -148,8 +171,8 @@ pub(super) struct Layout {
     cache_start: usize,
     first_index: usize,
     sites: Vec<u16>,
-    shapes: HashMap<(Kind, Vec<u32>), u32>,
-    next_structure: u32,
+    shapes: HashMap<Rc<Shape>, u32>,
+    structure_info: Vec<StructureInfo>,
     allocation_sites: Vec<u64>,
     pub(super) class_prototypes: Vec<u64>,
     pub(super) pinned_prototypes: HashMap<u32, super::Value>,
@@ -157,7 +180,6 @@ pub(super) struct Layout {
     private_places: Box<[u64; 64 * 4]>,
     property_caches: Box<PropertyCaches>,
     cache_epoch: u64,
-    guarded: HashMap<u32, u32>,
     prototype_structures: Vec<PrototypeStructure>,
     class_info: Box<[[u64; 3]; CLASS_SLOTS]>,
     classes: Box<[u64; CLASS_SLOTS]>,
@@ -364,7 +386,7 @@ impl Layout {
             structures,
             exhausted,
             shapes: HashMap::new(),
-            next_structure: FIRST_OBJECT,
+            structure_info: vec![StructureInfo::default(); FIRST_OBJECT as usize],
             allocation_sites: vec![0; 4 + allocations.div_ceil(2)],
             class_prototypes: vec![0; classes.max(1)],
             pinned_prototypes: HashMap::new(),
@@ -372,7 +394,6 @@ impl Layout {
             private_places: Box::new([0; 64 * 4]),
             property_caches,
             cache_epoch: 0,
-            guarded: HashMap::new(),
             prototype_structures: Vec::new(),
             recent_names: Box::new([CachedIdentifier::default(); RECENT_NAMES]),
             identifiers: None,
@@ -545,16 +566,30 @@ impl Layout {
         Ok(Header::compiled(index))
     }
 
+    fn push_structure(&mut self, info: StructureInfo, compiled: bool) -> Result<usize, String> {
+        let index = self.structure_info.len();
+        // CompiledStructure occupies 168 bytes. StructureIDs still use a 128-byte stride.
+        if index + 1 + usize::from(compiled) > self.structures.0.len() {
+            return Err("The AOT structure table is full.".into());
+        }
+        // Rust needs the original slot indices, but native stores must miss on guarded copies.
+        if !matches!(info.guard, Guard::GuardFor(_)) {
+            self.rows[index * 2] = info.row;
+        }
+        self.structure_info.push(info);
+        if compiled {
+            self.structure_info.push(StructureInfo::default());
+        }
+        Ok(index)
+    }
+
     fn structure(&mut self, kind: Kind, keys: Vec<u32>) -> Result<u32, String> {
-        let shape = (kind, keys);
-        let keys = &shape.1;
+        let shape = Shape { kind, keys };
+        let keys = &shape.keys;
         let index = if let Some(&index) = self.shapes.get(&shape) {
             index
         } else {
-            let index = self.next_structure;
-            // CompiledStructure occupies 168 bytes. StructureIDs still use a 128-byte stride.
-            let next = index + 1 + u32::from(matches!(kind, Kind::Compiled(_)));
-            if next as usize > self.structures.0.len() || keys.len() > u16::MAX as usize - 2 {
+            if keys.len() > u16::MAX as usize - 2 {
                 return Err("The AOT structure table is full.".into());
             }
             for (i, &key) in keys.iter().enumerate() {
@@ -586,40 +621,45 @@ impl Layout {
             if (start + self.width) * 8 > MAX_LAYOUT_BYTES {
                 return Err("The AOT property table is full.".into());
             }
+            let shape = Rc::new(shape);
+            let index = self.push_structure(
+                StructureInfo {
+                    shape: Some(shape.clone()),
+                    row: start as u32,
+                    guard: Guard::None,
+                },
+                matches!(kind, Kind::Compiled(_)),
+            )?;
             self.last_row = start;
-            self.rows[index as usize * 2] = start as u32;
             self.plane.resize(start + self.width, 0);
-            for (i, &key) in keys.iter().enumerate() {
+            for (i, &key) in shape.keys.iter().enumerate() {
                 if key != 0 {
                     self.plane[start + key as usize] = ((key as u64) << 48) | (i + 2) as u64;
                 }
             }
-            self.structures.0[index as usize][0x58 / 8] =
-                self.class_info[EMPTY_CLASS].as_ptr() as u64;
+            self.structures.0[index][0x58 / 8] = self.class_info[EMPTY_CLASS].as_ptr() as u64;
             if let Kind::Host(id) = kind {
                 let info = super::table::host_info(id)
                     .unwrap_or_else(|| self.class_info[id as usize].as_ptr() as u64);
                 self.classes[id as usize] = info;
-                self.structures.0[index as usize][0x58 / 8] = info;
+                self.structures.0[index][0x58 / 8] = info;
             }
             if let Kind::Compiled(layout) = kind {
-                self.structures.0[index as usize][0x78 / 8] = layout;
+                self.structures.0[index][0x78 / 8] = layout;
                 // Ask the freeze stub to invalidate the store cache through the VM.
-                self.structures.0[index as usize][2] |= 8 << 48;
+                self.structures.0[index][2] |= 8 << 48;
             }
             // A callback can grow the plane while native code still holds the instance.
             for offset in [0xd0, 0xe0, 0xf0] {
                 self.words[self.base + offset / 8] = self.plane.as_ptr() as u64;
             }
-            self.next_structure = next;
-            self.shapes.insert(shape, index);
-            index
+            self.shapes.insert(shape, index as u32);
+            index as u32
         };
         Ok(index)
     }
 
     pub(super) fn has_class(&self, structure: u32, class: u32) -> bool {
-        let structure = self.guarded.get(&structure).copied().unwrap_or(structure);
         let Some(row) = self.structures.0.get((structure / STRUCTURE_SIZE) as usize) else {
             return false;
         };
@@ -645,63 +685,60 @@ impl Layout {
         false
     }
 
+    #[inline]
+    fn info(&self, structure: u32) -> Option<&StructureInfo> {
+        if !structure.is_multiple_of(STRUCTURE_SIZE) {
+            return None;
+        }
+        self.structure_info
+            .get((structure / STRUCTURE_SIZE) as usize)
+    }
+
+    #[inline]
     pub(super) fn slot(&self, structure: u32, key: u32) -> Option<usize> {
         if key == 0 || key as usize >= self.width {
             return None;
         }
-        let mut row = *self.rows.get(structure as usize >> 6)? as usize;
+        let row = self.info(structure)?.row as usize;
         if row == 0 {
-            let original = *self.guarded.get(&structure)?;
-            row = self.rows[original as usize >> 6] as usize;
-            if row == 0 {
-                return None;
-            }
+            return None;
         }
         let slot = self.plane[row + key as usize];
         (slot >> 48 == u64::from(key)).then_some(slot as u16 as usize)
     }
 
     pub(super) fn inline_keys(&self, structure: u32) -> Option<&[u32]> {
-        let structure = self.guarded.get(&structure).copied().unwrap_or(structure);
-        self.shapes.iter().find_map(|((_, keys), &i)| {
-            (i * STRUCTURE_SIZE == structure).then_some(keys.as_slice())
-        })
+        Some(&self.info(structure)?.shape.as_ref()?.keys)
     }
 
-    // A distinct structure with no fast property rows invalidates existing store
-    // caches. Rust retains the original slot indices for descriptor-aware access.
     pub(super) fn guard_stores(&mut self, o: &mut Words) -> Result<(), String> {
         let before = o[0] as u32;
-        if self.guarded.contains_key(&before) {
-            return Ok(());
-        }
-        let new_id = if let Some((&id, _)) = self.guarded.iter().find(|&(_, &old)| old == before) {
-            id
-        } else {
-            let count = if Header::kind(o[0]) == ty::COMPILED_OBJECT {
-                2
-            } else {
-                1
-            };
-            let index = self.next_structure as usize;
-            if index + count > self.structures.0.len() {
-                return Err("The AOT structure table is full.".into());
+        let old = (before / STRUCTURE_SIZE) as usize;
+        let info = self.info(before).ok_or("Invalid AOT structure ID.")?;
+        let index = match info.guard {
+            Guard::GuardFor(_) => return Ok(()),
+            Guard::HasGuard(index) => usize::from(index),
+            Guard::None => {
+                let compiled = Header::kind(o[0]) == ty::COMPILED_OBJECT;
+                let mut info = info.clone();
+                info.guard = Guard::GuardFor(old as u16);
+                let index = self.push_structure(info, compiled)?;
+                self.structure_info[old].guard = Guard::HasGuard(index as u16);
+                self.structures
+                    .0
+                    .copy_within(old..old + 1 + usize::from(compiled), index);
+                // A FinalObject integrity check otherwise assumes it is extensible.
+                self.structures.0[index][2] |= CHECK_INTEGRITY;
+                index
             }
-            let old = (before / STRUCTURE_SIZE) as usize;
-            self.structures.0.copy_within(old..old + count, index);
-            // A FinalObject integrity check otherwise assumes it is extensible.
-            self.structures.0[index][2] |= CHECK_INTEGRITY;
-            let id = self.next_structure * STRUCTURE_SIZE;
-            self.next_structure += count as u32;
-            self.guarded.insert(id, before);
-            id
         };
-        o[0] = (o[0] & !u64::from(u32::MAX)) | u64::from(new_id);
+        o[0] = (o[0] & !u64::from(u32::MAX)) | u64::from(index as u32 * STRUCTURE_SIZE);
         Ok(())
     }
 
     pub(super) fn guarded(&self, id: u32) -> bool {
-        self.guarded.contains_key(&id)
+        self.info(id)
+            .is_some_and(|info| matches!(info.guard, Guard::GuardFor(_)))
     }
 
     pub(super) fn set_compiled_parent(
@@ -721,8 +758,13 @@ impl Layout {
             return Ok(());
         }
         let header = o[0];
-        let guarded = self.guarded.get(&(header as u32)).copied();
-        let before = guarded.unwrap_or(header as u32);
+        let info = self
+            .info(header as u32)
+            .ok_or("Invalid AOT structure ID.")?;
+        let before = match info.guard {
+            Guard::GuardFor(index) => u32::from(index) * STRUCTURE_SIZE,
+            _ => header as u32,
+        };
         let source = self
             .prototype_structures
             .iter()
@@ -746,24 +788,24 @@ impl Layout {
                     .any(|&v| v == row.parent)
         }) {
             row.parent = parent;
-            self.structures.0[(row.id / STRUCTURE_SIZE) as usize][7] = parent;
-            for (&guarded, &original) in &self.guarded {
-                if original == row.id {
-                    self.structures.0[(guarded / STRUCTURE_SIZE) as usize][7] = parent;
-                }
+            let index = (row.id / STRUCTURE_SIZE) as usize;
+            self.structures.0[index][7] = parent;
+            if let Guard::HasGuard(guarded) = self.structure_info[index].guard {
+                self.structures.0[usize::from(guarded)][7] = parent;
             }
             row.id
         } else {
-            let index = self.next_structure as usize;
-            if index + 2 > self.structures.0.len() {
-                return Err("The AOT structure table is full.".into());
-            }
             let old = (source / STRUCTURE_SIZE) as usize;
+            let index = self.push_structure(
+                StructureInfo {
+                    row: self.structure_info[old].row,
+                    ..StructureInfo::default()
+                },
+                true,
+            )?;
             self.structures.0.copy_within(old..old + 2, index);
             self.structures.0[index][7] = parent;
-            self.rows[index * 2] = self.rows[old * 2];
-            let id = self.next_structure * STRUCTURE_SIZE;
-            self.next_structure += 2;
+            let id = index as u32 * STRUCTURE_SIZE;
             self.prototype_structures
                 .push(PrototypeStructure { source, parent, id });
             id
@@ -772,7 +814,7 @@ impl Layout {
             return Err("AOT receiver disappeared during prototype change.".into());
         };
         o[0] = (header & !u64::from(u32::MAX)) | u64::from(id);
-        if guarded.is_some()
+        if before != header as u32
             && let Err(error) = self.guard_stores(o)
         {
             o[0] = header;
@@ -790,13 +832,15 @@ impl Layout {
         if key == 0 {
             return Err("Missing AOT property name.".into());
         }
-        let (kind, mut keys) = self
-            .shapes
-            .iter()
-            .find_map(|(shape, &i)| (i * STRUCTURE_SIZE == structure).then(|| shape.clone()))
+        let shape = self
+            .info(structure)
+            .filter(|info| !matches!(info.guard, Guard::GuardFor(_)))
+            .and_then(|info| info.shape.as_deref())
             .ok_or("Unsupported AOT property receiver.")?;
+        let mut keys = Vec::with_capacity(shape.keys.len() + 1);
+        keys.extend_from_slice(&shape.keys);
         keys.push(key);
-        let index = self.structure(kind, keys)?;
+        let index = self.structure(shape.kind, keys)?;
         object.append(value)?;
         object[0] = (object[0] & !u64::from(u32::MAX)) | u64::from(index * STRUCTURE_SIZE);
         Ok(())
@@ -1198,6 +1242,61 @@ mod tests {
         assert_eq!(layout.slot(guarded, 4), Some(3));
         assert_eq!(layout.slot(guarded, 3), None);
         assert_eq!(layout.slot(original, 2), Some(2));
+        assert_eq!(layout.inline_keys(guarded), Some(&[2, 4][..]));
+        assert!(layout.store(&mut object, 3, 11).is_err());
+        let mut other = layout.object(None, vec![2], &[7]).unwrap();
+        layout.store(&mut other, 4, 9).unwrap();
+        assert_eq!(other[0] as u32, original);
+        assert!(!layout.guarded(original));
+        layout.guard_stores(&mut other).unwrap();
+        layout.guard_stores(&mut other).unwrap();
+        assert_eq!(other[0] as u32, guarded);
+        assert!(layout.guarded(guarded));
+        assert_eq!(layout.slot(Header::array().bits() as u32, 4), None);
+        assert_eq!(layout.inline_keys(original + 1), None);
+        assert_eq!(layout.slot(u32::MAX, 4), None);
+    }
+
+    #[test]
+    fn guarded_compiled_structures_follow_reused_prototype_rows() {
+        use crate::aot::cell::NativeCell;
+
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        let mut vm = crate::Vm::from_image(crate::engine::Image::load(&[0xc3]).unwrap()).unwrap();
+        let mut words = Words::new(4);
+        words[0] = layout
+            .compiled_header(&[0; 48], vec![0, 4], 13)
+            .unwrap()
+            .bits();
+        layout.guard_stores(&mut words).unwrap();
+        let object = vm.alloc_native(NativeCell::Object(words)).unwrap();
+        let mut previous = None;
+        for _ in 0..2 {
+            let parent = vm
+                .alloc_native(NativeCell::Object(
+                    layout.object(None, vec![], &[]).unwrap(),
+                ))
+                .unwrap();
+            layout
+                .set_compiled_parent(&mut vm, object.bits, parent.bits)
+                .unwrap();
+            let Some(NativeCell::Object(o)) = vm.native_cell(object.bits) else {
+                panic!()
+            };
+            let id = o[0] as u32;
+            assert_eq!(*previous.get_or_insert(id), id);
+            assert!(layout.guarded(id));
+            assert_eq!(layout.slot(id, 4), Some(3));
+            let index = (id / STRUCTURE_SIZE) as usize;
+            assert_eq!(layout.rows[index * 2], 0);
+            assert_eq!(layout.structures.0[index][7], parent.bits);
+            assert_eq!(layout.structures.0[index + 1][2], 13 << 32);
+        }
     }
 
     #[test]

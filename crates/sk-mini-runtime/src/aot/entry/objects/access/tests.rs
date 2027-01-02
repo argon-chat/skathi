@@ -13,11 +13,36 @@ fn frame<T>(m: &mut Instance<'_>, f: impl FnOnce(&mut Calls<'_>) -> Result<T, St
 
 fn stub(c: &Calls<'_>, base: u64, key: u32) -> (u64, u64) {
     let o = object(c, base).unwrap();
-    let field = Field::named(&c.image, o, key).unwrap().unwrap();
+    let field = Field::named(c, o, key).unwrap().unwrap();
     let header = u64::from(o[0] as u32)
         | (u64::from(slot_kind::FIELD) << 32)
         | (u64::from(field.out_of_line()) << 40);
     (header, u64::from(word(&field.row, 8)))
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn cached_fields_distinguish_misses_storage_and_live_receivers() {
+    fixture("(x:unknown){return {x,y:2};}", |m, f| {
+        let key = m.layout.key(&m.image, "x").unwrap();
+        for n in [7, 42] {
+            // SAFETY: the fixture creates a record with an inline boxed field.
+            let record = unsafe { m.call(f, &[Value::number(n as f64)]) }.unwrap();
+            frame(m, |c| {
+                let o = object(c, record.bits)?;
+                let x = Field::lookup(c, o, key, Location::Inline)?.unwrap();
+                assert!(Field::lookup(c, o, key, Location::Extension)?.is_none());
+                let collision = key + FIELD_CACHE_SIZE as u32;
+                assert!(Field::lookup(c, o, collision, Location::Inline)?.is_none());
+                let again = Field::lookup(c, o, key, Location::Inline)?.unwrap();
+                assert_eq!(again.row, x.row);
+                assert_eq!(again.slot(o)?.unwrap().read(o)?, Some(enc_i32(n)));
+                Ok(())
+            });
+            drop(record);
+            m.collect(true);
+        }
+    });
 }
 
 #[test]
@@ -89,7 +114,7 @@ fn a_deferred_method_captures_an_environment_once_and_survives_gc() {
             let key = m.layout.key(&m.image, "get").unwrap();
             let bits = frame(m, |c| {
                 let o = object(c, base)?;
-                let field = Field::named(&c.image, o, key)?.unwrap();
+                let field = Field::named(c, o, key)?.unwrap();
                 assert!(field.slot(o)?.unwrap().needs_closure(o));
                 let (header, payload) = stub(c, base, key);
                 c.run_native(|p| {
