@@ -221,7 +221,6 @@ pub(super) struct State {
     evaluation: Option<(u32, Result<(), String>)>,
     ranges: Vec<Range<usize>>,
     clear: Vec<Range<usize>>,
-    roots: Vec<Value>,
 }
 
 impl State {
@@ -262,7 +261,6 @@ impl State {
             evaluation: None,
             ranges: ranges(ROOTS)?,
             clear: ranges(CACHES)?,
-            roots: vec![],
         })
     }
 
@@ -278,15 +276,7 @@ impl State {
     }
 
     pub(super) fn refresh(&mut self, vm: &mut Vm, layout: &mut Layout) -> Result<(), String> {
-        let mut roots = std::mem::take(&mut self.roots);
-        roots.clear();
-        for bits in self.statics(layout) {
-            if vm.native_cells.handle(bits).is_some() {
-                roots.push(vm.native_cells.root(bits)?);
-            }
-        }
-        self.roots = roots;
-        Ok(())
+        vm.native_cells.refresh_statics(self.statics(layout))
     }
 }
 

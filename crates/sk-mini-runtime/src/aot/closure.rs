@@ -163,7 +163,7 @@ impl Closure {
             // SAFETY: the full JSFunction prefix has a scope word at index 2.
             closure.words[2] = unsafe { *base.add(2) };
         }
-        let copy = vm.alloc_native(NativeCell::Closure(closure))?.bits;
+        let copy = vm.alloc_image_cell(NativeCell::Closure(closure))?;
         if let Some(ptr) = cache {
             // SAFETY: the mutator owns this frame until the allocation stub returns.
             unsafe {

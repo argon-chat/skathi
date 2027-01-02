@@ -125,7 +125,7 @@ impl Calls<'_> {
             return Err("Object.create requires an object or null prototype.".into());
         }
         let words = self.layout.object(None, vec![], &[])?;
-        let bits = self.vm.alloc_native(NativeCell::Object(words))?.bits;
+        let bits = self.vm.alloc_image_cell(NativeCell::Object(words))?;
         self.vm.native_cells.prototypes.insert(bits, proto);
         Ok(bits)
     }
@@ -138,17 +138,18 @@ impl Calls<'_> {
                 a == b
             };
         }
-        if let (Some(NativeCell::String(a)), Some(NativeCell::String(b))) =
-            (self.vm.native_cell(a), self.vm.native_cell(b))
-        {
-            return a.len() == b.len() && (0..a.len() as usize).all(|i| a.unit(i) == b.unit(i));
+        if a == b {
+            return true;
         }
-        if let (Some(NativeCell::BigInt(x)), Some(NativeCell::BigInt(y))) =
-            (self.vm.native_cell(a), self.vm.native_cell(b))
-        {
-            return x[0] == y[0] && x[2..] == y[2..];
+        match (self.vm.native_cell(a), self.vm.native_cell(b)) {
+            (Some(NativeCell::String(a)), Some(NativeCell::String(b))) => {
+                a.len() == b.len() && (0..a.len() as usize).all(|i| a.unit(i) == b.unit(i))
+            }
+            (Some(NativeCell::BigInt(x)), Some(NativeCell::BigInt(y))) => {
+                x[0] == y[0] && x[2..] == y[2..]
+            }
+            _ => false,
         }
-        a == b
     }
 
     pub(super) fn intrinsic(

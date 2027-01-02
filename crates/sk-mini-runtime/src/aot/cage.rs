@@ -54,6 +54,75 @@ pub(super) fn base() -> u64 {
     ARENA.with(|arena| arena.base as u64)
 }
 
+const SLOTS: usize = 1024;
+
+struct Page {
+    used: usize,
+    slots: [u32; SLOTS],
+}
+
+// Each VM indexes only the blocks it published, even when several VMs share the arena.
+pub(super) struct Handles {
+    start: u64,
+    pages: Vec<Option<Box<Page>>>,
+}
+
+impl Default for Handles {
+    fn default() -> Self {
+        Self {
+            start: base() + PREFIX as u64,
+            pages: Vec::new(),
+        }
+    }
+}
+
+impl Handles {
+    #[inline]
+    pub(super) fn get(&self, address: u64) -> Option<u64> {
+        // Conservative stack scans pass arbitrary words, including interior pointers.
+        let offset = address.wrapping_sub(self.start);
+        if offset >= (RESERVE - PREFIX) as u64 || !offset.is_multiple_of(ALIGN as u64) {
+            return None;
+        }
+        let index = offset as usize / ALIGN;
+        let page = self.pages.get(index / SLOTS)?.as_ref()?;
+        let slot = page.slots[index % SLOTS];
+        (slot != 0).then_some(crate::engine::BASE - 1 + u64::from(slot))
+    }
+
+    pub(super) fn insert(&mut self, address: u64, handle: u64) -> bool {
+        let offset = address.wrapping_sub(self.start);
+        assert!(offset < (RESERVE - PREFIX) as u64 && offset.is_multiple_of(ALIGN as u64));
+        let index = offset as usize / ALIGN;
+        if index / SLOTS >= self.pages.len() {
+            self.pages.resize_with(index / SLOTS + 1, || None);
+        }
+        let page = self.pages[index / SLOTS].get_or_insert_with(|| {
+            Box::new(Page {
+                used: 0,
+                slots: [0; SLOTS],
+            })
+        });
+        let slot = &mut page.slots[index % SLOTS];
+        let replaced = *slot != 0;
+        page.used += usize::from(!replaced);
+        *slot = u32::try_from(handle - crate::engine::BASE + 1).unwrap();
+        replaced
+    }
+
+    pub(super) fn remove(&mut self, address: u64) {
+        let index = (address - self.start) as usize / ALIGN;
+        let page = self.pages[index / SLOTS].as_mut().unwrap();
+        let slot = &mut page.slots[index % SLOTS];
+        debug_assert_ne!(*slot, 0);
+        *slot = 0;
+        page.used -= 1;
+        if page.used == 0 {
+            self.pages[index / SLOTS] = None;
+        }
+    }
+}
+
 pub(super) fn usage() -> (usize, usize) {
     ARENA.with(|arena| {
         let state = arena.state.borrow();
@@ -278,6 +347,36 @@ impl<T> Drop for Local<T> {
 mod tests {
     use super::*;
     use crate::aot::cell::Words;
+    use crate::engine::BASE;
+
+    #[test]
+    fn handles_require_exact_addresses_in_the_publishing_vm() {
+        let mut handles = Handles::default();
+        let other = Handles::default();
+        let address = handles.start;
+        let next = address + (ALIGN * SLOTS) as u64;
+        assert!(!handles.insert(address, BASE));
+        assert!(!handles.insert(next, BASE + 1));
+        assert_eq!(other.get(address), None);
+        for word in [
+            0,
+            u64::MAX,
+            address - 16,
+            address + 1,
+            address + 8,
+            address + 16,
+            address + (1 << 32),
+            address + WINDOW as u64,
+        ] {
+            assert_eq!(handles.get(word), None);
+        }
+        assert!(handles.insert(address, BASE + 2));
+        assert_eq!(handles.get(address), Some(BASE + 2));
+        handles.remove(address);
+        assert!(handles.pages[0].is_none());
+        assert_eq!(handles.get(address), None);
+        assert_eq!(handles.get(next), Some(BASE + 1));
+    }
 
     #[test]
     fn cached_blocks_are_reused_without_growing_the_arena() {

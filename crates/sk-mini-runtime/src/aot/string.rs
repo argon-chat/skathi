@@ -113,6 +113,13 @@ impl FlatString {
         }
     }
 
+    pub(super) fn ascii(&self) -> Option<&str> {
+        match &self.characters {
+            Characters::Latin1(s) if s.is_ascii() => std::str::from_utf8(s).ok(),
+            _ => None,
+        }
+    }
+
     pub(super) fn try_text(&self) -> Option<String> {
         match &self.characters {
             Characters::Latin1(s) => Some(s.iter().copied().map(char::from).collect()),

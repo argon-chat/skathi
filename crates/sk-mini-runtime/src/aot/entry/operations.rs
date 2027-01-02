@@ -49,17 +49,14 @@ unsafe fn new_closure(
 ) -> u64 {
     // SAFETY: execution is stopped in the allocating stub. No collection occurs here.
     let calls = unsafe { calls(instance) };
-    match Closure::from_request(
+    Closure::from_request(
         &calls.image,
         request,
         &[a, b, c, d],
         calls.globals.object.bits,
     )
-    .and_then(|closure| calls.vm.alloc_native(NativeCell::Closure(closure)))
-    {
-        Ok(v) => v.bits,
-        Err(e) => calls.fail(e),
-    }
+    .and_then(|closure| calls.vm.alloc_image_cell(NativeCell::Closure(closure)))
+    .unwrap_or_else(|e| calls.fail(e))
 }
 
 #[skathi_macros::aot_fn]

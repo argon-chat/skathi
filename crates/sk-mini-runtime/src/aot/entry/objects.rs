@@ -281,10 +281,12 @@ pub(super) fn index(c: &Calls<'_>, key: u32) -> Option<usize> {
 
 pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, String> {
     c.vm.native_cells.check_lifetime(base)?;
-    if proxy::of(c, base).is_some() {
+    let receiver = c.vm.native_cell(base);
+    if matches!(receiver, Some(NativeCell::Object(o)) if Header::kind(o[0]) == ty::PROXY_OBJECT) {
         return Err("Proxy property lookup requires a checked descriptor operation.".into());
     }
-    if let Some(handle) = super::typed::view(c, base)
+    if matches!(receiver, Some(NativeCell::Host(..)))
+        && let Some(handle) = super::typed::view(c, base)
         && let Some(i) = descriptors::typed_index(c, key)
     {
         return Ok(c.vm.aot_typed_get(handle, i));
@@ -295,7 +297,9 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     if let Some(value) = super::module::export(c, base, key) {
         return value.map(Some);
     }
-    if let Some((value, _)) = super::boxed::own(c, base, key) {
+    if matches!(receiver, Some(NativeCell::Boxed(_)))
+        && let Some((value, _)) = super::boxed::own(c, base, key)
+    {
         return Ok(Some(value));
     }
     if redjs::webapi::util::dec_f64(base).is_some()
@@ -303,7 +307,7 @@ pub(super) fn own(c: &Calls<'_>, base: u64, key: u32) -> Result<Option<u64>, Str
     {
         return Ok(None);
     }
-    let receiver = c.vm.native_cell(base).ok_or_else(|| {
+    let receiver = receiver.ok_or_else(|| {
         format!(
             "Cannot read AOT property {:?} on {}{}.",
             c.layout
@@ -438,7 +442,7 @@ pub(super) fn resolve(
             return super::typed::read(c, handle, index);
         }
         if let Some(value) = access::resolved_own(c, base, key)? {
-            if read && let Some([get, _]) = descriptors::accessor(c, base, key) {
+            if read && let Some([get, _]) = descriptors::accessor_for(c, base, key, value) {
                 if get == UNDEF {
                     return Ok(Some(UNDEF));
                 }

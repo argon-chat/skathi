@@ -37,7 +37,7 @@ pub const N: V = TAG + 1;
 const F: V = TAG + 2;
 const T: V = TAG + 3;
 const ABS: V = TAG + 4;
-const BASE: V = TAG + 16;
+pub(crate) const BASE: V = TAG + 16;
 pub fn boolean(x: bool) -> V {
     if x {
         T

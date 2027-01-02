@@ -137,7 +137,7 @@ fn part(c: &mut Calls<'_>, subject: u64, from: i32, to: i32) -> Result<u64, Stri
         Some(NativeCell::String(s)) => s
             .substring(from, to)
             .ok_or_else(|| format!("Invalid AOT substring range {from}..{to}."))
-            .and_then(|part| c.vm.alloc_native(NativeCell::String(part)).map(|v| v.bits)),
+            .and_then(|part| c.vm.alloc_image_cell(NativeCell::String(part))),
         _ => Err("Expected a flat string for AOT substring.".into()),
     }
 }
@@ -187,12 +187,12 @@ fn split_string(
             let part = s
                 .substring(start as i32, end as i32)
                 .ok_or("Invalid AOT split range.")?;
-            c.vm.alloc_native(NativeCell::String(part))?.bits
+            c.vm.alloc_image_cell(NativeCell::String(part))?
         };
         result.put(i as usize, part)?;
         start = next;
     }
-    Ok(c.vm.alloc_native(NativeCell::Array(result))?.bits)
+    c.vm.alloc_image_cell(NativeCell::Array(result))
 }
 
 #[skathi_macros::aot_fn]
@@ -228,8 +228,7 @@ fn convert_case(c: &mut Calls<'_>, base: u64, upper: bool) -> Result<u64, String
     let units =
         crate::collections::change_case((0..s.len() as usize).map(|i| s.unit(i).unwrap()), upper);
     let result = FlatString::from_utf16(super::Header::string(), units.into_iter());
-    c.vm.alloc_native(NativeCell::String(result))
-        .map(|v| v.bits)
+    c.vm.alloc_image_cell(NativeCell::String(result))
 }
 
 #[skathi_macros::aot_fn]
@@ -366,7 +365,7 @@ pub(super) fn from_codes(c: &mut Calls<'_>, points: bool, args: &[u64]) -> Resul
         }
     }
     let string = FlatString::from_utf16(super::Header::string(), units.into_iter());
-    Ok(c.vm.alloc_native(NativeCell::String(string))?.bits)
+    c.vm.alloc_image_cell(NativeCell::String(string))
 }
 
 #[skathi_macros::aot_fn]

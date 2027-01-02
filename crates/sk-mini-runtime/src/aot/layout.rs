@@ -609,10 +609,16 @@ impl Layout {
     }
 
     pub(super) fn slot(&self, structure: u32, key: u32) -> Option<usize> {
-        let structure = self.guarded.get(&structure).copied().unwrap_or(structure);
-        let row = *self.rows.get(structure as usize >> 6)? as usize;
-        if row == 0 || key == 0 || key as usize >= self.width {
+        if key == 0 || key as usize >= self.width {
             return None;
+        }
+        let mut row = *self.rows.get(structure as usize >> 6)? as usize;
+        if row == 0 {
+            let original = *self.guarded.get(&structure)?;
+            row = self.rows[original as usize >> 6] as usize;
+            if row == 0 {
+                return None;
+            }
         }
         let slot = self.plane[row + key as usize];
         (slot >> 48 == u64::from(key)).then_some(slot as u16 as usize)
@@ -1133,6 +1139,26 @@ mod tests {
         layout.sync_cell_caches(1);
         assert_eq!(layout.property_caches.0[0][3], 0);
         assert_eq!(layout.property_cache_bytes(), capacity);
+    }
+
+    #[test]
+    fn guarded_structures_keep_their_own_slots_out_of_the_inline_cache() {
+        let image = Image {
+            bytes: &image_bytes(),
+            code: &[],
+            modules: &[],
+        };
+        let mut layout = Layout::new(&image).unwrap();
+        let mut object = layout.object(None, vec![2, 4], &[7, 9]).unwrap();
+        let original = object[0] as u32;
+        assert_eq!(layout.slot(original, 4), Some(3));
+        layout.guard_stores(&mut object).unwrap();
+        let guarded = object[0] as u32;
+        assert_ne!(guarded, original);
+        assert_eq!(layout.rows[guarded as usize >> 6], 0);
+        assert_eq!(layout.slot(guarded, 4), Some(3));
+        assert_eq!(layout.slot(guarded, 3), None);
+        assert_eq!(layout.slot(original, 2), Some(2));
     }
 
     #[test]
