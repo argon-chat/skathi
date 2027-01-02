@@ -157,6 +157,72 @@ fn jsc_parity_dynamic_property_reads() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_property_writes_through_prototypes() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        const proto = { label: "proto", set x(v: number) { trace.push("set:" + v + ":" + this.label); }, y: 1 };
+        const proxy = new Proxy(proto, {
+            set(target, key, value, receiver) {
+                trace.push("trap:" + String(key));
+                return Reflect.set(target, key, value, receiver);
+            }
+        });
+        const child = Object.create(proxy);
+        Object.defineProperty(child, "label", { value: "child" });
+        child.x = 7;
+        child.y = 3;
+        child.y++;
+        trace.push([child.y, proto.y, Object.hasOwn(child, "y")].join());
+        Object.freeze(child);
+        trace.push([Reflect.set(child, "y", 9), child.y].join());
+        const receiver = { label: "receiver" };
+        trace.push(String(Reflect.set(proxy, "x", 4, receiver)));
+        const forwarding = new Proxy(Object.create(proto), {});
+        trace.push(String(Reflect.set(forwarding, "x", 5, receiver)));
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        10,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_enumeration_shadowing_and_key_order() {
+    compare_with_jsc(
+        r#"
+        const proto = { hidden: 1, inherited: 2, shadow: 3 };
+        const child = Object.create(proto);
+        const trace: string[] = [];
+        child.first = 0;
+        child["11"] = 1;
+        child["2"] = 2;
+        child["01"] = 3;
+        child.shadow = 4;
+        child[Symbol("skip")] = 5;
+        Object.defineProperty(child, "hidden", { value: 6, configurable: true });
+        Object.defineProperty(child, "last", { enumerable: true, get() { trace.push("getter"); return 7; } });
+        function visit(o: object) {
+            const keys: string[] = [];
+            for (const k in o) keys.push(k);
+            return keys.join(",");
+        }
+        trace.push(visit(child));
+        delete child.hidden;
+        delete child.first;
+        child.first = 8;
+        trace.push(visit(child));
+        const row = { other: 0, "20": 1, "5": 3, text: 4 };
+        trace.push(visit(row));
+        trace.push(visit(new Proxy(child, {})));
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        4,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn jsc_parity_function_prototypes() {
     compare_with_jsc(
         r#"

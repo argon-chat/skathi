@@ -1,4 +1,4 @@
-use super::{fields, shape, word, Image, Words};
+use super::{access, word, Calls, Words};
 use crate::aot::{abi::ty, cage, cell::Header};
 use redjs::webapi::util::{dec_f64, enc_bool, enc_f64, enc_i32, is_cell, FALSE, NULL, TRUE, UNDEF};
 
@@ -146,18 +146,12 @@ impl Slot {
         })
     }
 
-    pub(super) fn find(
-        image: &Image<'_>,
-        object: &Words,
-        key: u32,
-    ) -> Result<Option<Self>, String> {
+    pub(super) fn find(c: &Calls<'_>, object: &Words, key: u32) -> Result<Option<Self>, String> {
         if Header::kind(object[0]) != ty::COMPILED_OBJECT || key == 0 || key > 0xff_ffff {
             return Ok(None);
         }
-        fields(image, shape(object))?
-            .chunks_exact(12)
-            .find(|f| f[4] & 0x42 == 0 && word(f, 0) & 0xff_ffff == key)
-            .map(|field| Self::parse(field, object.len()))
+        access::field_row(c, object, key, access::Location::Inline)?
+            .map(|field| Self::parse(&field, object.len()))
             .transpose()
     }
 

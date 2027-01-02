@@ -27,10 +27,7 @@ fn field_attributes(c: &Calls<'_>, cell: Option<&NativeCell>, key: u32) -> Optio
     if Header::kind(o[0]) != ty::COMPILED_OBJECT {
         return None;
     }
-    let field = objects::fields(&c.image, objects::shape(o))
-        .ok()?
-        .chunks_exact(12)
-        .find(|f| f[4] & 0x40 == 0 && crate::aot::word(f, 0) & 0xff_ffff == key)?;
+    let field = objects::field_row(c, o, key).ok()??;
     // The image stores ReadOnly, DontEnum and DontDelete in FieldData::flags bits 11..13.
     Some(!(field[5] >> 3) & DEFAULT)
 }
@@ -52,7 +49,10 @@ pub(super) fn frozen(c: &Calls<'_>, base: u64) -> bool {
 }
 
 fn attributes(c: &Calls<'_>, base: u64, key: u32) -> u8 {
-    let cell = c.vm.native_cell(base);
+    attributes_from(c, base, key, c.vm.native_cell(base))
+}
+
+fn attributes_from(c: &Calls<'_>, base: u64, key: u32, cell: Option<&NativeCell>) -> u8 {
     if let Some(NativeCell::Boxed(o)) = cell
         && let Some((_, attrs)) = super::boxed::own(c, o, key)
     {
@@ -125,67 +125,95 @@ pub(super) enum Write {
     Setter(u64),
 }
 
-pub(super) fn write_mode(c: &Calls<'_>, base: u64, key: u32) -> Result<Write, String> {
-    write_mode_for(c, base, key, base)
+pub(super) enum WriteTarget {
+    Trap(super::proxy::Proxy),
+    Property { owner: u64, value: u64 },
+    Element { owner: u64, in_bounds: bool },
+    Namespace,
+    Missing,
 }
 
-pub(super) fn write_mode_for(
-    c: &Calls<'_>,
-    mut base: u64,
-    key: u32,
-    receiver: u64,
-) -> Result<Write, String> {
+pub(super) fn write_target(c: &Calls<'_>, mut base: u64, key: u32) -> Result<WriteTarget, String> {
     for _ in 0..256 {
+        let cell = c.vm.native_cell(base);
+        if let Some(proxy) = cell.and_then(super::proxy::from_cell) {
+            return Ok(WriteTarget::Trap(proxy));
+        }
         if c.is_namespace(base) {
-            return Ok(Write::Blocked);
+            return Ok(WriteTarget::Namespace);
         }
-        if let Some(in_bounds) = typed_element_in_bounds(c, base, key) {
-            // Only a direct write coerces the value even when the index is invalid.
-            return if base == receiver {
-                Ok(Write::Store)
-            } else if in_bounds {
-                receiver_store(c, receiver, key)
-            } else {
-                Ok(Write::Ignore)
-            };
+        if let Some(in_bounds) = typed_bounds(c, cell, key) {
+            return Ok(WriteTarget::Element {
+                owner: base,
+                in_bounds,
+            });
         }
-        if let Some(value) = objects::own(c, base, key)? {
-            if let Some([_, setter]) = accessor_for(c, base, key, value) {
-                return Ok(if setter == UNDEF {
-                    Write::Blocked
-                } else {
-                    Write::Setter(setter)
-                });
-            }
-            if attributes(c, base, key) & WRITABLE == 0 {
-                return Ok(Write::Blocked);
-            }
-            if base == receiver {
-                return Ok(Write::Store);
-            }
-            return receiver_store(c, receiver, key);
+        if let Some(value) = objects::own_from(c, base, key, cell)? {
+            return Ok(WriteTarget::Property { owner: base, value });
         }
-        base = objects::parent(c, base);
+        base = objects::target_parent(c, base, cell);
         if base == NULL {
-            return receiver_store(c, receiver, key);
+            return Ok(WriteTarget::Missing);
         }
     }
     Err("AOT prototype chain is cyclic or too long.".into())
 }
 
+pub(super) fn write_mode(c: &Calls<'_>, base: u64, key: u32) -> Result<Write, String> {
+    write_target(c, base, key)?.mode(c, key, base)
+}
+
+impl WriteTarget {
+    pub(super) fn mode(self, c: &Calls<'_>, key: u32, receiver: u64) -> Result<Write, String> {
+        match self {
+            Self::Trap(_) => {
+                return Err("Proxy property lookup requires a checked descriptor operation.".into())
+            }
+            Self::Namespace => return Ok(Write::Blocked),
+            Self::Element { owner, in_bounds } => {
+                // A direct write coerces the value even when the index is invalid.
+                if owner == receiver {
+                    return Ok(Write::Store);
+                }
+                if !in_bounds {
+                    return Ok(Write::Ignore);
+                }
+            }
+            Self::Property { owner, value } => {
+                if let Some([_, setter]) = accessor_for(c, owner, key, value) {
+                    return Ok(if setter == UNDEF {
+                        Write::Blocked
+                    } else {
+                        Write::Setter(setter)
+                    });
+                }
+                if attributes(c, owner, key) & WRITABLE == 0 {
+                    return Ok(Write::Blocked);
+                }
+                if owner == receiver {
+                    return Ok(Write::Store);
+                }
+            }
+            Self::Missing => {}
+        }
+        receiver_store(c, receiver, key)
+    }
+}
+
 fn receiver_store(c: &Calls<'_>, receiver: u64, key: u32) -> Result<Write, String> {
-    if super::proxy::of(c, receiver).is_some() {
+    let cell = c.vm.native_cell(receiver);
+    if cell.and_then(super::proxy::from_cell).is_some() {
         return Ok(Write::Proxy);
     }
-    let allowed = if !numbers::is_object(c, receiver) || c.is_namespace(receiver) {
+    let allowed = if !cell.is_some_and(NativeCell::is_object) || c.is_namespace(receiver) {
         false
-    } else if let Some(in_bounds) = typed_element_in_bounds(c, receiver, key) {
+    } else if let Some(in_bounds) = typed_bounds(c, cell, key) {
         in_bounds
-    } else if let Some(value) = objects::own(c, receiver, key)? {
+    } else if let Some(value) = objects::own_from(c, receiver, key, cell)? {
         accessor_for(c, receiver, key, value).is_none()
-            && attributes(c, receiver, key) & WRITABLE != 0
+            && attributes_from(c, receiver, key, cell) & WRITABLE != 0
     } else {
-        extensible(c, receiver)
+        level(c, receiver) == Integrity::Extensible
     };
     Ok(if allowed {
         Write::Store
@@ -607,8 +635,8 @@ pub(super) fn define_native(
         .map(|_| ())
 }
 
-pub(super) fn typed_element_in_bounds(c: &Calls<'_>, base: u64, key: u32) -> Option<bool> {
-    let handle = super::typed::view(c, base)?;
+fn typed_bounds(c: &Calls<'_>, cell: Option<&NativeCell>, key: u32) -> Option<bool> {
+    let handle = super::typed::view_of(cell?)?;
     let index = typed_index(c, key)?;
     Some(c.vm.typed_len(handle).is_some_and(|len| index < len))
 }
@@ -730,8 +758,18 @@ impl Own {
 }
 
 pub(super) fn own(c: &mut Calls<'_>, base: u64, key: u32) -> Result<Option<Own>, String> {
-    if let Some(proxy) = super::proxy::of(c, base) {
+    let cell = c.vm.native_cell(base);
+    if let Some(proxy) = cell.and_then(super::proxy::from_cell) {
         return proxy.descriptor(c, key);
+    }
+    if matches!(cell, Some(NativeCell::Object(_) | NativeCell::Array(_)))
+        && let Ok(value) = objects::own_from(c, base, key, cell)
+    {
+        return Ok(value.map(|value| Own {
+            value,
+            attrs: attributes_from(c, base, key, cell),
+            pair: accessor_for(c, base, key, value),
+        }));
     }
     if let Some(value) = objects::resolved_own(c, base, key)? {
         return Ok(Some(Own {

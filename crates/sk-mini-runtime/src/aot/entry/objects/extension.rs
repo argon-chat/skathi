@@ -1,6 +1,6 @@
 use super::{
-    calls, fields, layout, references, shape, word, Image, InstancePtr, NativeCell, Slot, Words,
-    PROGRAM_TABLES,
+    access, calls, layout, references, shape, word, Calls, Image, InstancePtr, NativeCell, Slot,
+    Words, PROGRAM_TABLES,
 };
 use crate::aot::{
     abi::ty,
@@ -8,17 +8,14 @@ use crate::aot::{
     wide,
 };
 
-pub(super) fn find(image: &Image<'_>, o: &Words, key: u32) -> Result<Option<Slot>, String> {
+pub(super) fn find(c: &Calls<'_>, o: &Words, key: u32) -> Result<Option<Slot>, String> {
     let Some(ext) = &o.extension else {
         return Ok(None);
     };
-    let Some(f) = fields(image, shape(o))?
-        .chunks_exact(12)
-        .find(|f| f[4] & 0x42 == 2 && word(f, 0) & 0xff_ffff == key)
-    else {
+    let Some(f) = access::field_row(c, o, key, access::Location::Extension)? else {
         return Ok(None);
     };
-    Slot::in_extension(f, ext.words[0])
+    Slot::in_extension(&f, ext.words[0])
 }
 
 pub(super) fn grow(image: &Image<'_>, o: &mut Words, requested: u64) -> Result<(), String> {

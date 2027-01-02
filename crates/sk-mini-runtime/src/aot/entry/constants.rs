@@ -4,8 +4,8 @@ use super::{
 };
 use crate::aot::abi::op;
 use crate::aot::{string::FlatString, word, PROGRAM_TABLES};
+use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 pub(super) mod coded;
 
@@ -116,15 +116,16 @@ impl Image<'_> {
 }
 
 pub(super) struct Constants {
+    pub(super) fields: super::objects::FieldCache,
     pub(super) checks: super::checks::State,
     pub(super) short_text: Box<[u64; 17]>,
     pub(super) narrow_subject: Box<[u8; 96]>,
-    pub(super) pairs: HashMap<u32, u64>,
+    pub(super) pairs: FxHashMap<u32, u64>,
     pub(super) bigints: Vec<u64>,
-    strings: HashMap<u32, Value>,
-    keys: HashMap<u32, Value>,
-    functions: HashMap<u32, Value>,
-    templates: HashMap<(u32, u32), Value>,
+    strings: FxHashMap<u32, Value>,
+    keys: FxHashMap<u32, Value>,
+    functions: FxHashMap<u32, Value>,
+    templates: FxHashMap<(u32, u32), Value>,
     _roots: Vec<Value>,
     pub(super) characters: Box<[u64; 256]>,
     _key_cache: Vec<u32>,
@@ -209,15 +210,16 @@ impl Constants {
         let bigints = super::bigint::constants(vm, image, &mut roots)?;
         layout.words[base + 0x2398 / 8] = bigints.as_ptr() as u64;
         Ok(Self {
+            fields: Default::default(),
             checks: super::checks::State::default(),
             short_text: Box::new([0; 17]),
             narrow_subject: Box::new([0; 96]),
-            pairs: HashMap::new(),
+            pairs: FxHashMap::default(),
             bigints,
-            strings: HashMap::new(),
-            keys: HashMap::new(),
-            functions: HashMap::new(),
-            templates: HashMap::new(),
+            strings: FxHashMap::default(),
+            keys: FxHashMap::default(),
+            functions: FxHashMap::default(),
+            templates: FxHashMap::default(),
             _roots: roots,
             characters,
             _key_cache: key_cache,
