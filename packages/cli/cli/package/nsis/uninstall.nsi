@@ -99,6 +99,15 @@ FunctionEnd
 Section "Uninstall"
   SetDetailsPrint none
   SetOutPath $TEMP
+!ifmacrodef customUnInstall
+  ${If} $Registered = 1
+    ClearErrors
+    !insertmacro customUnInstall
+    ${If} ${Errors}
+      Call un.GiveUp
+    ${EndIf}
+  ${EndIf}
+!endif
   StrCpy $AppDir $INSTDIR
   Call un.CloseApp
 

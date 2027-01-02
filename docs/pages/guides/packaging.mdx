@@ -274,6 +274,48 @@ export async function installUpdate(setup: string): Promise<void> {
 
 A one-click setup waits for the app to quit, installs the new version and starts it. Do not start the setup with [`skathi:process`](/std/process/), whose programs end with the app, and compare the file with a checksum from your server before you open it.
 
+### NSIS hooks
+
+Set `package.windows.nsis.include` to the path of a trusted `.nsh` file. Skathi resolves it from the app root, even with `--config` elsewhere. NSIS reads it twice, once for the uninstaller and once for the setup. The file can run commands at build time, and its hooks run with the installer's privileges.
+
+```json
+{
+  "package": {
+    "windows": {
+      "formats": ["nsis"],
+      "nsis": { "include": "build/installer.nsh" }
+    }
+  }
+}
+```
+
+Define any of these macros without arguments. They run in one-click, wizard and silent installations.
+
+| Macro              | When it runs                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `customPreInstall` | After choosing the folder and scope, before closing any app processes or replacing files.                           |
+| `customInstall`    | After placing the new files, before changing the registration or shortcuts.                                         |
+| `customUnInstall`  | Before closing processes or removing files, only when uninstalling the registered copy. An upgrade skips this hook. |
+
+`$INSTDIR` is the destination folder and `$ForAll` is `1` for all users or `0` for the current user. Both install hooks also get `$OldDir`, the registered folder before the upgrade. It can differ from `$INSTDIR` when moving the app. On a first install the two are equal.
+
+For example, an app that ships a helper can run it from `build/installer.nsh` and reject the installation if it fails.
+
+```nsis
+!macro customInstall
+  ExecWait '"$INSTDIR\prepare.exe" --quiet' $0
+  ${If} $0 != 0
+    SetErrors
+  ${EndIf}
+!macroend
+```
+
+Treat the installer variables as read-only, balance the stack and restore any changes to the registry view, shell context or output directory. Use absolute paths, respect `/S` and close files before the hook ends. Let execution reach the end of the macro. `Abort`, `Quit` and `Return` can bypass cleanup.
+
+Skathi clears the NSIS error flag before each hook. Use `ClearErrors` after handling a recoverable error. Leave the flag set with `SetErrors` to stop with exit code `2`. A failed `customInstall` rolls back the file replacement, including a move to a new folder. Your script must undo its own changes, such as a service it registered or files it created.
+
+The uninstaller normally relaunches from a temporary copy so it can delete itself. The copy that runs the hook returns the error code. The original process can exit before the hook runs.
+
 ### From a script
 
 | Switch                        | What it does                                                                                                                     |

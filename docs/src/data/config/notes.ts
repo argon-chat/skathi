@@ -484,6 +484,12 @@ export const notes: Readonly<Record<string, ConfigNote>> = {
   },
   "package.windows.nsis.allowToChangeInstallationDirectory": { beside: { oneClick: false } },
   "package.windows.nsis.license": { example: "LICENSE.txt", beside: { oneClick: false } },
+  "package.windows.nsis.include": {
+    example: "build/installer.nsh",
+    notes: [
+      "Both the setup and the uninstaller compile this file. A hook that leaves the error flag set stops the operation with exit code 2.",
+    ],
+  },
   "package.windows.nsis.fileName": { example: "Notes-Setup-{arch}.exe" },
   "package.windows.nsis.makensis": { example: "C:/Program Files (x86)/NSIS/makensis.exe" },
   "package.windows.msix.appInstaller.url": { example: "https://downloads.example.com/notes" },

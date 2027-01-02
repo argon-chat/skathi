@@ -32,6 +32,7 @@ export const NSIS_KEYS = [
   "runAfterFinish",
   "deleteAppDataOnUninstall",
   "license",
+  "include",
   "fileName",
   "makensis",
 ] as const;
@@ -89,6 +90,7 @@ function parseOptions(raw: Record<string, unknown>, ctx: OptionsContext, problem
     runAfterFinish: flag("runAfterFinish", true),
     deleteAppDataOnUninstall: flag("deleteAppDataOnUninstall", false),
     license: path("license"),
+    include: path("include"),
     fileName: text("fileName"),
     makensis: path("makensis"),
   };
@@ -112,6 +114,11 @@ function validate(ctx: PackageCheckContext): Problem[] {
   if (o.license && !/^\.(txt|rtf)$/i.test(extname(o.license))) {
     error("license", `${o.license} must be a .txt or an .rtf file`);
   } else if (o.license && !existsSync(o.license)) error("license", `${o.license} does not exist`);
+  if (o.include) {
+    if (extname(o.include).toLowerCase() !== ".nsh") error("include", `${o.include} must be a .nsh file`);
+    else if (!existsSync(o.include)) error("include", `${o.include} does not exist`);
+    else if (!statSync(o.include).isFile()) error("include", `${o.include} is not a file`);
+  }
   if (o.makensis && !existsSync(o.makensis)) error("makensis", `${o.makensis} does not exist`);
   if (!ctx.config.identity.publisher) {
     problems.push({
@@ -263,7 +270,13 @@ async function compiler(o: NsisOptions, work: string, log: PackageContext["log"]
   return join(root, "makensis.exe");
 }
 
-async function compile(makensis: string, script: string, work: string, defines: Record<string, string>): Promise<void> {
+async function compile(
+  makensis: string,
+  script: string,
+  work: string,
+  defines: Record<string, string>,
+  include: string | null,
+): Promise<void> {
   // An installed NSIS points these at itself.
   const { NSISDIR: _dir, NSISCONFDIR: _conf, ...env } = process.env;
   const p = Bun.spawn(
@@ -274,14 +287,20 @@ async function compile(makensis: string, script: string, work: string, defines: 
       "/NOCD",
       "/INPUTCHARSET",
       "UTF8",
+      "/OUTPUTCHARSET",
+      "UTF8",
       ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`),
+      // The preprocessor expands ${...} and $%...% even in a quoted !include path.
+      ...(include ? [`/DPROJECT_INCLUDE=${include.replaceAll("$", "${U+24}")}`] : []),
       join(SCRIPTS, script),
     ],
     { cwd: work, env, stdout: "pipe", stderr: "pipe", windowsHide: true },
   );
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0)
-    throw new Error(`makensis failed on ${script} (exit ${code}):\n${`${out}\n${err}`.trim().slice(-4000)}`);
+  if (code !== 0) {
+    const source = include ? ` with "package.windows.nsis.include" ${include}` : "";
+    throw new Error(`makensis failed on ${script}${source} (exit ${code}):\n${`${out}\n${err}`.trim().slice(-4000)}`);
+  }
 }
 
 async function write(ctx: PackageContext): Promise<Artifact[]> {
@@ -371,13 +390,13 @@ async function write(ctx: PackageContext): Promise<Artifact[]> {
   if (o.deleteAppDataOnUninstall) defines.DELETE_DATA = "1";
 
   const makensis = await compiler(o, work, ctx.log);
-  await compile(makensis, "uninstall.nsi", work, defines);
+  await compile(makensis, "uninstall.nsi", work, defines, o.include);
   if (ctx.sign) await ctx.sign(join(work, UNINSTALLER), "nsis");
 
   const fileName = (o.fileName ?? `${name}-${identity.version}-{arch}-setup.exe`).replace("{arch}", arch.toLowerCase());
   const draft = join(work, "installer.exe");
   ctx.log.info(`compressing ${(size / 2 ** 20).toFixed(1)} MiB`);
-  await compile(makensis, "setup.nsi", work, defines);
+  await compile(makensis, "setup.nsi", work, defines, o.include);
   if (ctx.sign) await ctx.sign(draft, "nsis");
   else ctx.log.warn(`${fileName} is unsigned: Windows warns whoever downloads it. Use sk sign or "windows.sign".`);
   const out = join(ctx.outDir, fileName);

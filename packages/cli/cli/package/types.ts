@@ -52,6 +52,8 @@ export interface NsisOptions {
   deleteAppDataOnUninstall: boolean;
   /** Absolute path of a `.txt` or `.rtf` the wizard asks to accept; null: no such page. */
   license: string | null;
+  /** Absolute path of a trusted NSIS include with the app's install and uninstall hooks. */
+  include: string | null;
   /** Default: `<displayName>-<version>-<arch>-setup.exe`. */
   fileName: string | null;
   /** A local makensis.exe instead of the pinned download, for offline builds; null: download. */

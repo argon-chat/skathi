@@ -654,6 +654,15 @@ Section
     StrCpy $OldDir $INSTDIR
   ${EndIf}
 
+!ifmacrodef customPreInstall
+  ClearErrors
+  !insertmacro customPreInstall
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!endif
+
   ; Asked before the long part; a silent setup closes the app only when the new version is ready.
   StrCpy $AppDir $OldDir
   ${IfNot} ${Silent}
@@ -667,6 +676,13 @@ Section
 
   Call CloseApp
   !insertmacro Insist Replace
+!ifmacrodef customInstall
+  ClearErrors
+  !insertmacro customInstall
+  ${If} ${Errors}
+    Call GiveUp
+  ${EndIf}
+!endif
   Call Unregister
   !insertmacro EachFile ListFile
 
