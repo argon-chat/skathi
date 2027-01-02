@@ -72,6 +72,40 @@ describe.skipIf(!compiler)("the sequencer template", () => {
   );
 
   test(
+    "switching patterns updates row lengths and keeps edits in their own pattern",
+    async () => {
+      const slots = app!.locator(".slot");
+      const active = app!.locator(".step.on");
+      const outside = app!.locator(".step.out");
+      const kick = app!.locator(".row:nth-child(1) .step").nth(1);
+      await expect(active).toHaveCount(24);
+      await slots.nth(1).click();
+      await expect(active).toHaveCount(36);
+      await expect(outside).toHaveCount(4);
+      await kick.click();
+      await expect(active).toHaveCount(37);
+      await slots.nth(0).click();
+      await expect(active).toHaveCount(24);
+      await expect(outside).toHaveCount(0);
+      await slots.nth(1).click();
+      await expect(active).toHaveCount(37);
+      await kick.click();
+      await expect(active).toHaveCount(36);
+      await app!.locator(".pair .key").nth(1).click();
+      await expect(app!.locator(".slot.shown")).toHaveText("C");
+      await expect(active).toHaveCount(36);
+      await expect(outside).toHaveCount(4);
+      await kick.click();
+      await expect(active).toHaveCount(37);
+      await slots.nth(1).click();
+      await expect(active).toHaveCount(36);
+      await slots.nth(0).click();
+      await expect(active).toHaveCount(24);
+    },
+    T,
+  );
+
+  test(
     "a press turns a step on and another press turns it off",
     async () => {
       const second = app!.locator(".row:nth-child(2) .step").nth(1);

@@ -344,72 +344,74 @@ export function appendImageSections(
   return appendImages(bytes, [{ image, names, kernels }]);
 }
 
-/** The file's exception directory: its RUNTIME_FUNCTION entries, sorted by address. */
-function exceptionEntries(pe: Pe): Uint8Array {
+function unwindSection(pe: Pe, firstCode: number, extra: number) {
   const exception = pe.directory(DIRECTORY_EXCEPTION);
   if (!exception) throw new Error("the PE file has no exception directory entry");
-  if (!exception.size) return new Uint8Array(0);
-  const holder = pe
-    .sections()
-    .find(
-      (s) =>
-        exception.address >= s.virtualAddress && exception.address + exception.size <= s.virtualAddress + s.rawSize,
-    );
-  if (!holder || exception.size % 12) throw new Error("the exception directory lies outside the file's sections");
-  const at = holder.rawOffset + (exception.address - holder.virtualAddress);
-  return pe.bytes.slice(at, at + exception.size);
+  const size = exception.size + extra;
+  let at = 0;
+  if (exception.size) {
+    const holder = pe
+      .sections()
+      .find(
+        (s) =>
+          exception.address >= s.virtualAddress && exception.address + exception.size <= s.virtualAddress + s.rawSize,
+      );
+    if (!holder || exception.size % 12) throw new Error("the exception directory lies outside the file's sections");
+    at = holder.rawOffset + (exception.address - holder.virtualAddress);
+    const end = at + exception.size;
+    if (end > pe.bytes.length) throw new Error("the exception directory runs past the end of the file");
+    if (pe.u32(end - 8) > firstCode) throw new Error("the exception directory covers code after the image's");
+
+    // Only the file-alignment padding of a dedicated .pdata section is free, even if other bytes are zero.
+    if (
+      holder.name === ".pdata" &&
+      holder.virtualAddress === exception.address &&
+      holder.virtualSize === exception.size &&
+      pe.u32(holder.at + 36) === (SCN_INITIALIZED_DATA | SCN_READ) &&
+      holder.rawSize === alignUp(holder.virtualSize, pe.fileAlignment) &&
+      size <= holder.rawSize &&
+      at + size <= pe.bytes.length &&
+      pe.bytes.subarray(end, at + size).every((b) => b === 0)
+    ) {
+      pe.set32(holder.at + 8, size);
+      return { out: pe, section: holder };
+    }
+  }
+  const data = new Uint8Array(size);
+  data.set(pe.bytes.subarray(at, at + exception.size));
+  const out = appendSections(pe, [
+    { name: exception.size ? ".skpdata" : ".pdata", data, flags: SCN_INITIALIZED_DATA | SCN_READ },
+  ]);
+  return { out, section: out.sections().at(-1)! };
 }
 
-/**
- * A copy of the PE file `bytes` whose exception directory also covers the code of each image `images` names: one frame
- * whose prologue is `push rbp; mov rbp, rsp`, as JavaScriptCore registers for its JIT pool. For code in a loaded
- * module the unwinder reads only that module's static table (a dynamic one is not consulted for an address inside a
- * module that has one), so without it debuggers, crash dumps and SEH stop at the first frame of the image. A file
- * that already has a table (an exe) gets a copy of it with the image entries after it, in a section of its own: the
- * image sections come after every other, so the table stays sorted.
- */
+/** Extend the module's static exception directory so Windows can unwind through the embedded images. */
 export function withUnwindTable(bytes: Uint8Array, images: ImageSectionNames[]): Uint8Array {
-  const pe = withoutCertificate(new Pe(bytes.slice()));
+  const pe = withoutCertificate(new Pe(new Uint8Array(bytes)));
   checkAlignment(pe);
-  const existing = exceptionEntries(pe);
+  const sections = pe.sections();
   const ranges = images
-    .map((names) => pe.sections().find((s) => s.name === names.code))
+    .map((names) => sections.find((s) => s.name === names.code))
     .filter((s) => s !== undefined)
     .sort((a, b) => a.virtualAddress - b.virtualAddress);
   if (!ranges.length) throw new Error("the PE file has none of the images' code sections");
-  if (existing.length) {
-    const last = new DataView(existing.buffer).getUint32(existing.length - 8, true);
-    if (last > ranges[0]!.virtualAddress) throw new Error("the exception directory covers code after the image's");
-  }
-  const unwindAt = existing.length + ranges.length * 12;
-  const table = new Uint8Array(unwindAt + 8);
-  table.set(existing);
-  const view = new DataView(table.buffer);
-  const address = alignUp(
-    Math.max(...pe.sections().map((s) => s.virtualAddress + Math.max(s.virtualSize, s.rawSize))),
-    PAGE,
-  );
-  ranges.forEach((code, index) => {
-    const at = existing.length + index * 12;
-    view.setUint32(at, code.virtualAddress, true);
-    view.setUint32(at + 4, code.virtualAddress + code.virtualSize, true);
-    view.setUint32(at + 8, address + unwindAt, true);
-  });
-  // UNWIND_INFO version 1, no handler; a 4-byte prologue; frame register rbp at offset 0; its codes in reverse
-  // order: UWOP_SET_FPREG at 4, UWOP_PUSH_NONVOL rbp at 1.
-  table.set([1, 4, 2, 5], unwindAt);
-  view.setUint16(unwindAt + 4, 4 | (3 << 8), true);
-  view.setUint16(unwindAt + 6, 1 | ((0 | (5 << 4)) << 8), true);
-  const out = appendSections(pe, [
-    {
-      name: existing.length ? ".skpdata" : ".pdata",
-      data: table,
-      flags: SCN_INITIALIZED_DATA | SCN_READ,
-    },
-  ]);
+  const entriesSize = ranges.length * 12;
+  const { out, section } = unwindSection(pe, ranges[0]!.virtualAddress, entriesSize + 8);
   const directory = out.directory(DIRECTORY_EXCEPTION)!;
-  out.set32(directory.at, address);
-  out.set32(directory.at + 4, unwindAt);
+  const size = directory.size + entriesSize;
+  ranges.forEach((code, index) => {
+    const at = section.rawOffset + directory.size + index * 12;
+    out.set32(at, code.virtualAddress);
+    out.set32(at + 4, code.virtualAddress + code.virtualSize);
+    out.set32(at + 8, section.virtualAddress + size);
+  });
+  // Shared UNWIND_INFO for `push rbp; mov rbp, rsp` follows the RUNTIME_FUNCTION array, outside its byte count.
+  const unwindAt = section.rawOffset + size;
+  out.bytes.set([1, 4, 2, 5], unwindAt);
+  out.set16(unwindAt + 4, 4 | (3 << 8)); // UWOP_SET_FPREG
+  out.set16(unwindAt + 6, 1 | (5 << 12)); // UWOP_PUSH_NONVOL rbp
+  out.set32(directory.at, section.virtualAddress);
+  out.set32(directory.at + 4, size);
   return withChecksum(out);
 }
 

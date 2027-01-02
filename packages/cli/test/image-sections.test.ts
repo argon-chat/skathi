@@ -10,8 +10,11 @@ import { join } from "node:path";
 import {
   APP_SECTIONS,
   appendImageSections,
+  appendImages,
   imageLayout,
   PAGE,
+  Pe,
+  peChecksum,
   readImageSections,
   withUnwindTable,
 } from "../cli/image-sections";
@@ -38,6 +41,88 @@ function image(pages: number, code: number, fill: number): Uint8Array<ArrayBuffe
 }
 
 const wide = (s: string) => new Uint8Array(Buffer.from(s + "\0", "utf16le"));
+
+function hostWithImages(records = 40) {
+  const host = new Pe(
+    appendImageSections(new Uint8Array(Buffer.from(TEMPLATE, "base64")), image(3, 1, 0), {
+      header: ".host",
+      code: ".text",
+      data: ".pdata",
+    }),
+  );
+  const pdata = host.sections().at(-1)!;
+  const code = host.sections().find((s) => s.name === ".text")!;
+  const directory = host.directory(3)!;
+  host.set32(directory.at, pdata.virtualAddress);
+  host.set32(directory.at + 4, records * 12);
+  host.set32(pdata.at + 8, records * 12);
+  host.set32(pdata.at + 16, host.fileAlignment);
+  host.bytes.fill(0, pdata.rawOffset);
+  for (let i = 0; i < records; i++) {
+    const at = pdata.rawOffset + 12 * i;
+    host.set32(at, code.virtualAddress + 16 * i);
+    host.set32(at + 4, code.virtualAddress + 16 * (i + 1));
+    host.set32(at + 8, PAGE);
+  }
+  return new Pe(
+    appendImages(host.bytes, [
+      { image: image(3, 1, 1), names: APP_SECTIONS },
+      { image: image(4, 2, 2), names: SECOND_SECTIONS },
+    ]),
+  );
+}
+
+test("the images' sorted entries and shared unwind info fit exactly in .pdata padding", () => {
+  const host = hostWithImages();
+  const before = Buffer.from(host.bytes);
+  const pe = new Pe(withUnwindTable(before, [SECOND_SECTIONS, APP_SECTIONS]));
+  expect(before.equals(host.bytes)).toBe(true);
+  expect(pe.bytes.length).toBe(host.bytes.length);
+  expect(pe.count).toBe(host.count);
+  const pdata = pe.sections().find((s) => s.name === ".pdata")!;
+  const directory = pe.directory(3)!;
+  expect(directory.address).toBe(host.directory(3)!.address);
+  expect(directory.size).toBe(42 * 12);
+  expect(pdata.virtualSize).toBe(512);
+  expect(pdata.rawSize).toBe(512);
+  const start = pdata.rawOffset;
+  const end = start + 40 * 12;
+  expect(pe.bytes.subarray(start, end)).toEqual(host.bytes.subarray(start, end));
+  for (const [i, names] of [APP_SECTIONS, SECOND_SECTIONS].entries()) {
+    const code = pe.sections().find((s) => s.name === names.code)!;
+    const at = end + 12 * i;
+    expect(pe.u32(at)).toBe(code.virtualAddress);
+    expect(pe.u32(at + 4)).toBe(code.virtualAddress + code.virtualSize);
+    expect(pe.u32(at + 8)).toBe(pdata.virtualAddress + directory.size);
+  }
+  expect([...pe.bytes.subarray(start + directory.size, start + pdata.virtualSize)]).toEqual([1, 4, 2, 5, 4, 3, 1, 80]);
+  expect(pe.u32(pe.optional + 64)).toBe(peChecksum(pe.bytes, pe.optional + 64));
+});
+
+for (const reason of ["too small", "nonzero", "inside VirtualSize", "writable"]) {
+  test(`the exception table moves when .pdata padding is ${reason}`, () => {
+    const host = hostWithImages(reason === "too small" ? 41 : 40);
+    const old = host.sections().find((s) => s.name === ".pdata")!;
+    if (reason === "nonzero") host.bytes[old.rawOffset + old.rawSize - 1] = 1;
+    if (reason === "inside VirtualSize") host.set32(old.at + 8, old.rawSize);
+    if (reason === "writable") host.set32(old.at + 36, 0xc0000040);
+    const pe = new Pe(withUnwindTable(host.bytes, [APP_SECTIONS, SECOND_SECTIONS]));
+    const added = pe.sections().at(-1)!;
+    expect(added.name).toBe(".skpdata");
+    const directory = pe.directory(3)!;
+    expect(directory.address).toBe(added.virtualAddress);
+    expect(directory.size).toBe(old.virtualSize + 24);
+    expect(added.virtualSize).toBe(directory.size + 8);
+    const original = host.bytes.subarray(old.rawOffset, old.rawOffset + old.rawSize);
+    const kept = pe.sections().find((s) => s.name === ".pdata")!;
+    expect(pe.bytes.subarray(kept.rawOffset, kept.rawOffset + kept.rawSize)).toEqual(original);
+    expect(pe.bytes.subarray(added.rawOffset, added.rawOffset + old.virtualSize)).toEqual(
+      original.subarray(0, old.virtualSize),
+    );
+    expect(pe.u32(added.rawOffset + directory.size - 4)).toBe(added.virtualAddress + directory.size);
+    expect(pe.u32(pe.optional + 64)).toBe(peChecksum(pe.bytes, pe.optional + 64));
+  });
+}
 
 describe.skipIf(!isWindows)("image sections", () => {
   const kernel = isWindows
@@ -238,7 +323,9 @@ describe.skipIf(!isWindows)("image sections", () => {
       }
       throw new Error(name);
     };
-    expect(view.getUint32(pe + 24 + 112 + 3 * 8, true)).toBe(address(".skpdata"));
+    const directory = new Pe(bytes).directory(3)!;
+    expect(directory.size).toBe(new Pe(original).directory(3)!.size + 12 * images.length);
+    if (directory.address !== address(".pdata")) expect(directory.address).toBe(address(".skpdata"));
     const module = kernel!.symbols.LoadLibraryExW(ptr(wide(path)), null, 0x1); // DONT_RESOLVE_DLL_REFERENCES
     expect(module).toBeTruthy();
     try {

@@ -167,7 +167,7 @@ impl Collector {
 
     pub(super) fn charge(&mut self, bytes: usize) {
         self.allocated = self.allocated.saturating_add(bytes);
-        self.images.pending |= self.allocated >= self.threshold;
+        self.images.pending |= self.image_allocation_due();
     }
 
     pub(super) fn request_image_poll(&mut self) {

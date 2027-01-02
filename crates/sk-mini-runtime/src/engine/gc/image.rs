@@ -18,6 +18,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Images {
     pub(super) pending: bool,
+    defer_allocation_poll: usize,
     pub(super) released: bool,
     pub(super) host_pass: bool,
     pub(super) interrupted: bool,
@@ -25,6 +26,12 @@ pub(super) struct Images {
     positions: Vec<u32>,
     entries: Vec<Entry>,
     published: bool,
+}
+
+impl Collector {
+    pub(super) fn image_allocation_due(&self) -> bool {
+        self.allocated >= self.threshold && self.allocated >= self.images.defer_allocation_poll
+    }
 }
 
 impl Images {
@@ -45,6 +52,11 @@ impl Vm {
 
     pub(crate) fn enter_image_scope(&mut self) {
         let gc = &mut self.gc;
+        // A short call can hand its garbage to a young collection at the host boundary.
+        // Inside the image a poll pins the caller snapshot and starts a full traversal.
+        if gc.images.entries.is_empty() && gc.majors != 0 && !gc.stress && !gc.slice_stress {
+            gc.images.defer_allocation_poll = gc.allocated.min(gc.threshold) + MAX_DEBT / 2;
+        }
         // The enclosing native loop publishes its accumulated results between callbacks.
         // Prefer that boundary over freezing all previous temporaries on each short call.
         let defer_until = if gc.images.entries.last().is_some_and(|e| e.callback_loop) {
@@ -72,7 +84,11 @@ impl Vm {
 
     pub(crate) fn leave_image_scope(&mut self) {
         let images = &mut self.gc.images;
-        let Some(start) = images.entries.pop().unwrap().start else {
+        let entry = images.entries.pop().unwrap();
+        if images.entries.is_empty() {
+            images.defer_allocation_poll = 0;
+        }
+        let Some(start) = entry.start else {
             return;
         };
         images.roots.truncate(start);
@@ -164,6 +180,7 @@ impl Vm {
 
     pub(crate) fn collect_image(&mut self, roots: &[V], words: usize, start: Instant) {
         assert!(self.image_poll_due());
+        self.gc.images.defer_allocation_poll = 0;
         let atomic =
             self.gc.every_guard || self.gc.atomic || self.gc.full_only || self.full_requested();
         let pressure = self.gc.allocated.saturating_sub(self.gc.threshold) >= MAX_DEBT;
@@ -198,6 +215,41 @@ impl Vm {
 mod tests {
     use super::*;
     use crate::engine::Image;
+
+    #[test]
+    fn short_image_calls_leave_young_garbage_for_the_host() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        vm.gc.verify = true;
+        vm.collect(true);
+        vm.gc.charge(vm.gc.threshold - 1);
+        vm.enter_image_scope();
+        let garbage = vm.array(vec![]);
+        vm.enter_image_scope();
+        vm.gc.charge(128 * 1024);
+        vm.leave_image_scope();
+        assert!(!vm.gc.images.pending);
+        vm.leave_image_scope();
+        vm.end_turn_gc();
+        assert!(vm.cell(garbage).is_none());
+        assert_eq!((vm.gc.majors, vm.gc.minors), (1, 1));
+    }
+
+    #[test]
+    fn repeated_image_entries_cannot_defer_polls_indefinitely() {
+        let mut vm = Vm::from_image(Image::load(&[0xc3]).unwrap()).unwrap();
+        vm.collect(true);
+        vm.gc.charge(vm.gc.threshold - 1);
+        for _ in 0..4 {
+            vm.enter_image_scope();
+            vm.gc.charge(MAX_DEBT / 8);
+            vm.leave_image_scope();
+        }
+        assert!(!vm.gc.images.pending);
+        vm.enter_image_scope();
+        vm.gc.charge(1);
+        assert!(vm.gc.images.pending);
+        vm.leave_image_scope();
+    }
 
     #[test]
     fn partial_snapshots_resume_without_promoting_later_allocations() {
