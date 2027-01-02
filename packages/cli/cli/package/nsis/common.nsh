@@ -70,6 +70,10 @@ Var Session
 ; 1 when a file could not be moved.
 Var Failed
 
+!ifdef PROJECT_INCLUDE
+  !include "${PROJECT_INCLUDE}"
+!endif
+
 !macro UseScope ALL
   StrCpy $ForAll ${ALL}
   !if ${ALL} = 1

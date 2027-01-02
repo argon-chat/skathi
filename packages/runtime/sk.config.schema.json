@@ -839,6 +839,11 @@
                   "type": "string",
                   "pattern": "\\.([tT][xX][tT]|[rR][tT][fF])\\s*$"
                 },
+                "include": {
+                  "description": "A trusted .nsh file relative to the app root. It can define the parameterless macros customPreInstall, customInstall and customUnInstall.",
+                  "type": "string",
+                  "pattern": "\\.[nN][sS][hH]\\s*$"
+                },
                 "fileName": {
                   "description": "The setup's file name; {arch} is replaced by x64 or arm64. Default: \"<displayName>-<version>-{arch}-setup.exe\".",
                   "type": "string",

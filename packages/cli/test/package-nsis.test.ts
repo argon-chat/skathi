@@ -17,7 +17,7 @@ import { dirname, join, relative } from "node:path";
 import { loadAppConfig } from "../cli/config";
 import { encodePng } from "../cli/icon";
 import { packageApp } from "../cli/package/command";
-import { parsePackageConfig } from "../cli/package/config";
+import { packageProblems, parsePackageConfig } from "../cli/package/config";
 import { copyPe, powershell, signatureThumbprints, signingFixture } from "./authenticode-fixture";
 
 const dirs: string[] = [];
@@ -37,6 +37,38 @@ test("a setup is written only when the formats name it", () => {
   };
   expect(formats({ nsis: { oneClick: false } })).toEqual(["msix"]);
   expect(formats({ formats: ["nsis"] })).toEqual(["nsis"]);
+});
+
+test("the NSIS include is a project file even with an external config", async () => {
+  const root = tmp();
+  const configPath = join(tmp(), "outside.json");
+  writeFileSync(join(root, "main.ts"), "");
+  mkdirSync(join(root, "build", "folder.nsh"), { recursive: true });
+  writeFileSync(join(root, "build", "installer.NSH"), "");
+  const check = (include?: unknown) => {
+    const windows = { formats: ["nsis"], nsis: { include } };
+    writeFileSync(configPath, JSON.stringify({ id: "com.example.notes", package: { windows } }));
+    return packageProblems(loadAppConfig(root, { configPath }), ["windows"]);
+  };
+  expect(check().config.windows.nsis.include).toBeNull();
+  const valid = check("build/installer.NSH");
+  expect(valid.config.windows.nsis.include).toBe(join(root, "build", "installer.NSH"));
+  expect(valid.problems.filter((p) => p.severity === "error")).toEqual([]);
+  for (const [value, why] of [
+    [true, "non-empty string"],
+    ["  ", "non-empty string"],
+    ["main.ts", ".nsh file"],
+    ["build/folder.nsh", "not a file"],
+    ["build/missing.nsh", "does not exist"],
+  ] as const) {
+    const errors = check(value).problems.filter((p) => p.severity === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: "SK8001", key: "package.windows.nsis.include" });
+    expect(errors[0]!.message).toContain(why);
+    await expect(packageApp({ target: root, configPath, platform: "windows", build: false })).rejects.toThrow(
+      errors[0]!.message,
+    );
+  }
 });
 
 type Hive = "HKCU" | "HKLM";
@@ -296,3 +328,103 @@ test.skipIf(!installs)(
   120_000,
 );
 test.skipIf(!elevated)("a signed setup does the same for every user", () => installUpgradeUninstall("HKLM"), 120_000);
+
+function hookProject() {
+  const root = tmp();
+  const build = join(root, "release");
+  const hooks = join(root, "build");
+  const include = "build/installer ${APP_KEY} $%TEMP% 日本.nsh";
+  const id = `com.example.sk${randomUUID().slice(0, 8)}`;
+  mkdirSync(build);
+  mkdirSync(hooks);
+  writeFileSync(join(root, "main.ts"), "");
+  copyPe("ping.exe", join(build, "Notes.exe"));
+  const pack = async (version: string, script: string) => {
+    const nsis = { include, runAfterFinish: false, createDesktopShortcut: false, createStartMenuShortcut: false };
+    const windows = { formats: ["nsis"], nsis };
+    writeFileSync(join(root, "sk.config.json"), JSON.stringify({ id, version, package: { windows } }));
+    writeFileSync(join(root, include), script);
+    writeFileSync(join(build, "version.txt"), version);
+    const { artifacts } = await packageApp({ target: root, from: build, exe: "Notes.exe" });
+    return artifacts[0]!.path;
+  };
+  return { hooks, include: join(root, include), pack };
+}
+
+test.skipIf(!installs)(
+  "makensis reports the include and the failing hook in each compiler pass",
+  async () => {
+    const { include, pack } = hookProject();
+    for (const [hook, script] of [
+      ["customPreInstall", "setup.nsi"],
+      ["customInstall", "setup.nsi"],
+      ["customUnInstall", "uninstall.nsi"],
+    ] as const) {
+      const result = pack("1.0.0", `!macro ${hook}\n  !error "failed in ${hook}"\n!macroend`);
+      await expect(result).rejects.toThrow(`${script} with "package.windows.nsis.include" ${include}`);
+      await expect(result).rejects.toThrow(`failed in ${hook}`);
+    }
+    expect(existsSync(await pack("1.0.0", "!macro customInstall\n  ClearErrors\n!macroend"))).toBe(true);
+  },
+  30_000,
+);
+
+test.skipIf(!installs)(
+  "NSIS hooks can stop a move or uninstall and only run for the registered copy",
+  async () => {
+    const { hooks, pack } = hookProject();
+    const script = readFileSync(join(import.meta.dir, "fixtures/nsis/installer.nsh"), "utf8");
+    const first = await pack("1.0.0", script);
+    const second = await pack("2.0.0", script);
+    const old = join(tmp(), "old folder");
+    const dest = join(tmp(), "new folder");
+    const stop = join(hooks, "stop");
+    const log = (hook: string) => readFileSync(join(hooks, hook), "utf16le");
+    const version = (dir: string) => readFileSync(join(dir, "version.txt"), "utf8");
+    try {
+      expect(await run(first, `/S /D=${old}`)).toBe(0);
+      expect(log("pre")).toBe(`0|${old}|${old}|`);
+      expect(log("post")).toBe(`0|${old}|${old}|1.0.0`);
+
+      mkdirSync(dest);
+      writeFileSync(stop, "pre");
+      expect(await run(second, `/S /D=${dest}`)).toBe(2);
+      expect(log("pre")).toBe(`0|${dest}|${old}|1.0.0`);
+      expect(log("post")).toBe(`0|${old}|${old}|1.0.0`);
+      expect(readdirSync(dest)).toEqual([]);
+
+      writeFileSync(join(dest, "version.txt"), "already here");
+      writeFileSync(stop, "post");
+      expect(await run(second, `/S /D=${dest}`)).toBe(2);
+      expect(log("post")).toBe(`0|${dest}|${old}|2.0.0`);
+      expect(version(old)).toBe("1.0.0");
+      expect(readdirSync(dest)).toEqual(["version.txt"]);
+      expect(version(dest)).toBe("already here");
+
+      rmSync(stop);
+      expect(await run(second, `/S /D=${dest}`)).toBe(0);
+      expect(log("pre")).toBe(`0|${dest}|${old}|1.0.0`);
+      expect(existsSync(old)).toBe(false);
+      const copy = join(tmp(), "copy");
+      cpSync(dest, copy, { recursive: true });
+      await uninstall(copy);
+      expect(existsSync(copy)).toBe(false);
+      expect(existsSync(join(hooks, "uninstall"))).toBe(false);
+
+      writeFileSync(stop, "uninstall");
+      // _?= keeps the uninstaller in this process so we can read its exit code.
+      expect(await run(join(dest, "uninstall.exe"), `/S _?=${dest}`)).toBe(2);
+      expect(log("uninstall")).toBe(`0|${dest}|${dest}|2.0.0`);
+      expect(version(dest)).toBe("2.0.0");
+      rmSync(stop);
+      rmSync(join(hooks, "uninstall"));
+      await uninstall(dest);
+      expect(log("uninstall")).toBe(`0|${dest}|${dest}|2.0.0`);
+      expect(existsSync(dest)).toBe(false);
+    } finally {
+      rmSync(stop, { force: true });
+      for (const dir of [old, dest]) if (existsSync(join(dir, "uninstall.exe"))) await uninstall(dir);
+    }
+  },
+  60_000,
+);
