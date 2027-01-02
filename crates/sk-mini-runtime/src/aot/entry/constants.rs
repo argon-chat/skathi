@@ -116,6 +116,7 @@ impl Image<'_> {
 }
 
 pub(super) struct Constants {
+    pub(super) allocations: Box<[Option<(u32, super::objects::Allocation)>; 64]>,
     pub(super) fields: super::objects::FieldCache,
     pub(super) checks: super::checks::State,
     pub(super) short_text: Box<[u64; 17]>,
@@ -210,6 +211,7 @@ impl Constants {
         let bigints = super::bigint::constants(vm, image, &mut roots)?;
         layout.words[base + 0x2398 / 8] = bigints.as_ptr() as u64;
         Ok(Self {
+            allocations: Box::new(std::array::from_fn(|_| None)),
             fields: Default::default(),
             checks: super::checks::State::default(),
             short_text: Box::new([0; 17]),

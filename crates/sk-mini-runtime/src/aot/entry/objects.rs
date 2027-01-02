@@ -44,9 +44,9 @@ pub(super) fn fields<'a>(image: &Image<'a>, shape: u32) -> Result<&'a [u8], Stri
         .ok_or_else(|| "Invalid AOT field records.".into())
 }
 
-struct Allocation {
+pub(super) struct Allocation {
     header: Header,
-    parent: Option<u64>,
+    constructed: bool,
     order_and_shape: u64,
     len: usize,
     kind: u8,
@@ -149,14 +149,9 @@ impl Allocation {
                 u64::from(shape.wrapping_neg() & unmarked) << 32 | u64::from(word(form, 0));
             c.layout.compiled_header(record, keys, extension)?
         };
-        let parent = if form[7] & 2 != 0 {
-            super::classes::allocation_prototype(c, number)?
-        } else {
-            None
-        };
         Ok(Self {
             header,
-            parent,
+            constructed: form[7] & 2 != 0,
             kind,
             len,
             order_and_shape,
@@ -165,10 +160,26 @@ impl Allocation {
         })
     }
 
+    fn for_site<'a>(c: &'a mut Calls<'_>, number: u32) -> Result<&'a Self, String> {
+        let index = number as usize % c.constants.allocations.len();
+        if !matches!(&c.constants.allocations[index], Some((site, _)) if *site == number) {
+            let allocation = Self::read(c, number)?;
+            c.constants.allocations[index] = Some((number, allocation));
+        }
+        Ok(&c.constants.allocations[index].as_ref().unwrap().1)
+    }
+
     fn allocate(c: &mut Calls<'_>, number: u32, body: Option<&[u8]>) -> Result<u64, String> {
-        let allocation = Self::read(c, number)?;
-        let parent = allocation.parent;
-        let address = c.vm.alloc_image_cell(allocation.cell(body)?)?;
+        let allocation = Self::for_site(c, number)?;
+        let constructed = allocation.constructed;
+        let cell = allocation.cell(body)?;
+        // A constructor's prototype can change between allocations at the same site.
+        let parent = if constructed {
+            super::classes::allocation_prototype(c, number)?
+        } else {
+            None
+        };
+        let address = c.vm.alloc_image_cell(cell)?;
         #[cfg(feature = "gc-profile")]
         c.vm.record_allocation_site(address, number);
         if let Some(proto) = parent {
@@ -177,7 +188,7 @@ impl Allocation {
         Ok(address)
     }
 
-    fn cell(self, body: Option<&[u8]>) -> Result<NativeCell, String> {
+    fn cell(&self, body: Option<&[u8]>) -> Result<NativeCell, String> {
         if self.kind == CLOSURE {
             if body.is_some() {
                 return Err("Unsupported template for an AOT function.".into());
@@ -187,7 +198,7 @@ impl Allocation {
         let first = if self.kind == ENVIRONMENT { 1 } else { 2 };
         let mut words = Words::new(self.len);
         words[0] = self.header.bits();
-        words.narrow_fields(self.narrow);
+        words.narrow_fields(self.narrow.clone());
         if first == 2 {
             words[1] = self.order_and_shape;
         }
@@ -199,7 +210,7 @@ impl Allocation {
                 *slot = u64::from_le_bytes(*bytes);
             }
         } else {
-            for slot in self.empty_slots {
+            for slot in &self.empty_slots {
                 slot.write(&mut words, 0)?;
             }
         }
@@ -257,7 +268,7 @@ unsafe fn allocate_template(instance: InstancePtr, number: u32, body: usize) -> 
 unsafe fn allocation_header(instance: InstancePtr, number: u32) -> u64 {
     // SAFETY: the requesting stub belongs to this instance.
     let c = unsafe { calls(instance) };
-    Allocation::read(c, number)
+    Allocation::for_site(c, number)
         .map(|a| a.header.bits())
         .unwrap_or_else(|e| c.fail(e))
 }
@@ -1171,7 +1182,7 @@ mod tests {
         record[44..48].copy_from_slice(&12u32.to_le_bytes());
         let allocation = Allocation {
             header: Header::environment(1),
-            parent: None,
+            constructed: false,
             order_and_shape: 0,
             len: 2,
             kind: ENVIRONMENT,
