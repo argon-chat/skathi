@@ -611,6 +611,7 @@ fn transition(
         || location != o.len()
         || c.layout.guarded(before)
         || c.layout.guarded(after)
+        || c.vm.native_cells.added_keys.contains_key(&base)
         || payload >> 32 != 0
         || !descriptors::extensible(c, base)
     {

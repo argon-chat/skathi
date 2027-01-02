@@ -544,7 +544,7 @@ impl Description {
         }
         match c.vm.native_cell_mut(base) {
             Some(NativeCell::Object(o)) => {
-                // A new side-table property cannot alias any cached slot on a plain object.
+                // Plain objects with new side properties only need to invalidate additions.
                 if (after != DEFAULT || pair.is_some())
                     && (Header::kind(o[0]) != ty::FINAL_OBJECT
                         || c.layout.slot(o[0] as u32, key).is_some())

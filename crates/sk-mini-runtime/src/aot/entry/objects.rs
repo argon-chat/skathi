@@ -752,6 +752,12 @@ pub(super) fn store_with_descriptor(
             return c.layout.store(o, key, value);
         }
     }
+    if !has_added
+        && let NativeCell::Object(o) = receiver
+        && Header::kind(o[0]) == ty::FINAL_OBJECT
+    {
+        c.layout.guard_additions(o)?;
+    }
     let old =
         c.vm.native_cells
             .members

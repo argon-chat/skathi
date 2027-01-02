@@ -143,6 +143,7 @@ struct StructureInfo {
     shape: Option<Rc<Shape>>,
     row: u32,
     guard: Guard,
+    with_extras: Option<u16>,
 }
 
 struct PrototypeStructure {
@@ -627,7 +628,7 @@ impl Layout {
                 StructureInfo {
                     shape: Some(shape.clone()),
                     row: start as u32,
-                    guard: Guard::None,
+                    ..StructureInfo::default()
                 },
                 matches!(kind, Kind::Compiled(_)),
             )?;
@@ -710,6 +711,27 @@ impl Layout {
 
     pub(super) fn inline_keys(&self, structure: u32) -> Option<&[u32]> {
         Some(&self.info(structure)?.shape.as_ref()?.keys)
+    }
+
+    pub(super) fn guard_additions(&mut self, o: &mut Words) -> Result<(), String> {
+        let before = o[0] as u32;
+        let old = (before / STRUCTURE_SIZE) as usize;
+        let info = self.info(before).ok_or("Invalid AOT structure ID.")?;
+        if matches!(info.guard, Guard::GuardFor(_)) {
+            return Ok(());
+        }
+        // Existing inline slots keep their offsets, but an addition must miss the old structure.
+        let index = if let Some(index) = info.with_extras {
+            usize::from(index)
+        } else {
+            let index = self.push_structure(info.clone(), false)?;
+            self.structures.0[index] = self.structures.0[old];
+            self.structure_info[old].with_extras = Some(index as u16);
+            self.structure_info[index].with_extras = Some(index as u16);
+            index
+        };
+        o[0] = (o[0] & !u64::from(u32::MAX)) | u64::from(index as u32 * STRUCTURE_SIZE);
+        Ok(())
     }
 
     pub(super) fn guard_stores(&mut self, o: &mut Words) -> Result<(), String> {

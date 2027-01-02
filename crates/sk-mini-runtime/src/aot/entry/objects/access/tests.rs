@@ -193,6 +193,54 @@ fn moving_a_compressed_field_to_extra_properties_preserves_the_value() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn side_properties_stop_cached_additions_but_keep_existing_slots() {
+    let source = "(o:{first:number,last?:number}, key:string){
+        Object.defineProperty(o,key,{value:3,enumerable:true});
+        o.first++;
+        return o.last;
+    }";
+    fixture(source, |m, f| {
+        let src = m.object(&[("first", Value::number(1.))]).unwrap();
+        let dst = m
+            .object(&[("first", Value::number(1.)), ("last", Value::NULL)])
+            .unwrap();
+        let structure = |m: &Instance<'_>, v: &Value| match m.vm.native_cell(v.bits) {
+            Some(NativeCell::Object(o)) => o[0] as u32,
+            _ => panic!(),
+        };
+        let before = structure(m, &src);
+        let after = structure(m, &dst);
+        let header = u64::from(before) | (u64::from(slot_kind::TRANSITION) << 32) | (3u64 << 48);
+        let first = m.layout.key(&m.image, "first").unwrap();
+        frame(m, |c| {
+            transition(c, src.bits, header, u64::from(after), TRUE)
+        });
+        assert_eq!(structure(m, &src), after);
+        let mut side = None;
+        for name in ["last", "middle"] {
+            let object = m.object(&[("first", Value::number(1.))]).unwrap();
+            assert_eq!(structure(m, &object), before);
+            let key = m.string(name).unwrap();
+            // SAFETY: the fixture defines one side property on the supplied object.
+            unsafe { m.call(f, &[object.clone(), key]) }.unwrap();
+            let id = structure(m, &object);
+            assert_ne!(id, before, "{name}");
+            assert_eq!(id, *side.get_or_insert(id));
+            assert_eq!(m.layout.slot(id, first), Some(2));
+            assert!(!m.layout.guarded(id));
+            frame(m, |c| {
+                assert!(transition(c, object.bits, header, u64::from(after), TRUE).is_err());
+                let current = (header & !u64::from(u32::MAX)) | u64::from(id);
+                assert!(transition(c, object.bits, current, u64::from(after), TRUE).is_err());
+                assert_eq!(objects::get(c, object.bits, first)?, Some(enc_i32(2)));
+                Ok(())
+            });
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn cached_transition_installs_the_destination_layout_and_traces_its_child() {
     fixture("(o:{x:unknown}){return o.x;}", |m, f| {
         let src = m.object(&[]).unwrap();

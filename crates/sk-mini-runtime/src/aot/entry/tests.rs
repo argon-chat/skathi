@@ -160,6 +160,38 @@ fn jsc_parity_plain_object_slots_beside_descriptors() {
 
 #[test]
 #[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
+fn jsc_parity_warm_additions_beside_side_properties() {
+    compare_with_jsc(
+        r#"
+        const trace: string[] = [];
+        function make() {
+            const o = Object.create(null);
+            o.first = 1;
+            return o;
+        }
+        function add(o: {last?: number}) { o.last = 2; }
+        for (let i = 0; i < 2048; ++i) add(make());
+        const setter = make();
+        Object.defineProperty(setter, "last", {
+            set(v: number) { trace.push([this === setter, v].join()); }
+        });
+        add(setter);
+        const locked = make();
+        Object.defineProperty(locked, "last", {value: 7, writable: false});
+        try { add(locked); } catch (e) { trace.push(String(e instanceof TypeError)); }
+        trace.push(String(locked.last));
+        const ordered = make();
+        Object.defineProperty(ordered, "middle", {value: 3, enumerable: true});
+        add(ordered);
+        trace.push([Object.keys(ordered), ordered.last].join());
+        globalThis.__sk_aot_probe = JSON.stringify(trace);
+        "#,
+        4,
+    );
+}
+
+#[test]
+#[ignore = "requires the SDK's sk-aot in SK_AOT_COMPILER"]
 fn jsc_parity_warm_record_sites() {
     compare_with_jsc(
         r#"
